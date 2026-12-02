@@ -27,12 +27,7 @@
 
 **开发者** —— 改代码、加平台插件
 1. 环境搭建（待编写）
-2. 理解需求与设计：[产品与规格](docs/product/README.md) → [领域模型](docs/domain/README.md) → [交互设计](docs/interaction/README.md)
-3. [架构总览](docs/explanation/architecture.md) · [贡献规范](docs/contributing/contributing.zh-CN.md)
-
-**Coding Agent** —— 自主推进阶段开发
-1. [AGENTS.md](AGENTS.md)（红线）→ [Agent 交付工作流](docs/how-to-guides/developer/agent-delivery-workflow.md)
-2. 领取阶段包：[docs/phases/](docs/phases/README.md)
+2. [架构总览](docs/explanation/architecture.md) · [贡献规范](docs/contributing/contributing.zh-CN.md)
 
 **贡献者** —— 报告问题、提交功能
 1. [贡献指南](CONTRIBUTING.md)
@@ -58,7 +53,7 @@ pnpm install                             # 安装 UI 层依赖
 
 ## 文档
 
-文档分五层：[产品定义](docs/product/README.md)（做什么）→ [领域模型](docs/domain/README.md)（业务如何运转）→ [交互设计](docs/interaction/README.md)（怎么用）→ [阶段交付包](docs/phases/README.md)（分阶段落地）→ [原理与决策](docs/explanation/README.md)（为什么）。开发者与用户文档按 [Diátaxis](https://diataxis.fr/) 组织，入口见 [docs/README.md](docs/README.md)。
+文档按 [Diátaxis](https://diataxis.fr/) 四象限组织（教程/指南/参考/原理），入口见 [docs/README.md](docs/README.md)。
 
 ## 贡献
 

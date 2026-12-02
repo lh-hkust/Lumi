@@ -2,8 +2,6 @@
 
 > 立项期的调研、选型、命名对比等一次性材料**不进 `docs/`**，归档到外部知识库。
 > 本文件记录决策索引与结论去向，供后续查阅。
->
-> **取代关系**：外部 `lumicatch-project/` 的旧 PRD v1.0 与 requirements/ 目录是立项期草稿（其中 Python sidecar 方案已被推翻），已被本仓库的规格体系取代（`docs/product/` + `docs/domain/` + `docs/interaction/` + `docs/phases/`）。外部材料仅作历史查阅，不得作为开发依据。
 
 ## 决策索引
 
@@ -11,8 +9,8 @@
 |------|------|------------|
 | 项目命名 | 拾光 / LumiCatch（轻盈拾取，流光归仓） | `D:\Onebox\AI-Builder\lumicatch-project\项目命名与设计理念.md` |
 | 技术选型 | Tauri v2 + 纯 Rust 单进程（非 GPUI/Electron/Python sidecar） | `D:\Onebox\AI-Builder\lumicatch-project\技术选型调研报告.md` |
-| 仓库策略 | 新建仓库，签名算法 Rust 原生重写（参考 jiji262/douyin-downloader, MIT） | `D:\Onebox\AI-Builder\lumicatch-project\requirements\03-技术架构.md` |
-| 需求文档 | 分层系列文件，6 阶段交付 | `D:\Onebox\AI-Builder\lumicatch-project\requirements\`（**已被仓库内规格体系取代**：`docs/product/`、`docs/domain/`、`docs/interaction/`、`docs/phases/`） |
+| 仓库策略 | 新建仓库，签名算法 Rust 原生重写（参考 jiji262/douyin-downloader, MIT） | `D:\Onebox\AI-Builder\lumicatch-project\archive\requirements\03-技术架构.md`（立项期草稿，已归档） |
+| 需求文档 | 分层系列文件，6 阶段交付（立项期草稿，已归档） | `D:\Onebox\AI-Builder\lumicatch-project\archive\requirements\` |
 
 ## 关键结论摘要
 
@@ -35,11 +33,11 @@
 ### 差异化方向
 
 - **多账号管理**：9 个竞品均不支持，核心差异化机会
-- **定时增量下载**：行业空白，固定频率 + 闲时自动调度
+- **定时增量归档**：行业空白，固定频率 + 闲时自动调度
 
 ### 合规边界
 
-- 只下载公开内容，不碰付费/DRM 加密内容
+- 只收藏公开内容，不碰付费/DRM 加密内容
 - 不绕过平台反爬风控
 - downkyi（24.3k Star）因 B 站律师函关停是前车之鉴
 
@@ -47,29 +45,10 @@
 
 ```
 D:\Onebox\AI-Builder\lumicatch-project\
-├── 项目命名与设计理念.md
-├── 技术选型调研报告.md
-└── requirements\
-    ├── 00-索引.md
-    ├── 01-产品概述.md
-    ├── 02-用户画像与场景.md
-    ├── 03-技术架构.md
-    ├── 04-功能需求总览.md
-    ├── 05-数据模型.md
-    ├── 06-非功能需求.md
-    ├── phases\
-    │   ├── phase-0-基础设施.md
-    │   ├── phase-1-核心下载引擎.md
-    │   ├── phase-2-批量与增量.md
-    │   ├── phase-3-高级功能.md
-    │   ├── phase-4-产品化.md
-    │   └── phase-5-平台扩展.md
-    ├── appendix\
-    │   ├── A-术语表.md
-    │   ├── B-参考项目与竞品.md
-    │   ├── C-公共功能经验.md
-    │   ├── D-开发与交付规范.md
-    │   └── E-合规与风险.md
-    └── templates\
-        └── coding-agent-handoff.md
+├── 项目命名与设计理念.md          （保留）
+├── 技术选型调研报告.md            （保留）
+├── 作品下载器-前期分析.md          （保留，立项原始输入）
+└── archive\                        （立项期草稿归档）
+    ├── 产品需求文档-v1.0.md        （旧 PRD，含已推翻的 Python sidecar 方案）
+    └── requirements\               （原 00-06 + phases + appendix + templates 树）
 ```
