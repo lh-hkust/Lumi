@@ -1,6 +1,6 @@
 # AGENTS.md
 
-LumiCatch（拾光）：桌面端多媒体作品下载器。用户粘贴链接，应用跨平台采集、增量归档到本地。
+LumiCatch（拾光）：桌面端社交平台作品收藏器。用户粘贴链接，应用跨平台采集、归档到本地收藏库。
 贯穿一切变更的原则：**让下载静默、让管理可信、让 UI 不阻塞。**
 
 ## Facts that change how you edit
@@ -32,6 +32,8 @@ LumiCatch（拾光）：桌面端多媒体作品下载器。用户粘贴链接�
 - 引入 Python 运行时或任何 sidecar 进程。
 - 硬编码签名盐值——从 `sign_config.toml` 加载。
 - 日志输出 Cookie/Token 明文——走 `redact` 过滤。
+- 发明统一语言之外的业务术语——先在 [ubiquitous-language.md](docs/domain/ubiquitous-language.md) 入表，再写码。
+- 绕过规格实现"代码特例"——发现规则冲突先修 `docs/domain/` 或 `docs/product/feature-spec/` 文档。
 - `git add .` / `git add -A`——必须暂存特定文件，避免误提交临时文件和构建产物。
 - 在 `main` 分支直接提交——必须走特性分支 + PR + Squash Merge。
 - 用 `127.0.0.1` 做浏览器测试——本机代理可能拦截，使用 `localhost`。
@@ -42,6 +44,13 @@ LumiCatch（拾光）：桌面端多媒体作品下载器。用户粘贴链接�
 
 | Task | Start here |
 |---|---|
+| 统一语言（业务术语，先查再写码） | [ubiquitous-language.md](docs/domain/ubiquitous-language.md) |
+| 需求与验收场景（FR-*） | [feature-spec/](docs/product/feature-spec/README.md) |
+| 任务/调度/增量规则（TSK-*） | [task-model.md](docs/domain/task-model.md) |
+| 库与账号不变式（INV-*/ACC-*） | [library-and-account-model.md](docs/domain/library-and-account-model.md) |
+| 交互旅程与错误 UX（J*） | [interaction/](docs/interaction/README.md) |
+| 当前阶段交付包（自包含任务） | [phases/](docs/phases/README.md) |
+| Agent 自主交付流程 | [agent-delivery-workflow.md](docs/how-to-guides/developer/agent-delivery-workflow.md) |
 | 架构总览 | [architecture.md](docs/explanation/architecture.md) |
 | 技术选型决策 | [tech-stack-decision.md](docs/explanation/tech-stack-decision.md) |
 | 签名引擎设计 | [sign-engine-design.md](docs/explanation/sign-engine-design.md) |
