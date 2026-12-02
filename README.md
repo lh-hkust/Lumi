@@ -2,11 +2,11 @@
 
 **轻盈拾取，流光归仓 — Catch the light, keep the moments.**
 
-桌面端多媒体作品下载与管理工具。从抖音、TikTok、视频号等平台下载短视频、长视频、图片作品，支持单作品下载、账号全量下载、定时增量归档、多账号管理。
+桌面端社交平台作品收藏器。从抖音、TikTok、视频号等平台采集短视频、长视频、图片作品，支持单作品采集、账号全量采集、定时增量归档、收藏库管理（浏览/搜索/标签/分组）、多账号管理。
 
 | 你是谁 | 你会得到什么 |
 |---|---|
-| **普通用户** | 粘贴链接即下载，系统托盘静默运行，不干扰前台工作 |
+| **普通用户** | 粘贴链接即收藏，系统托盘静默运行，不干扰前台工作 |
 | **内容收藏者** | 按账号批量下载、点赞/收藏列表下载、定时增量自动归档 |
 | **内容创作者** | 全量备份自己的作品，定时增量持续追踪新作品 |
 
@@ -22,13 +22,17 @@
 ## 三条上手路径
 
 **用户** —— 装好就用
-1. 下载安装包 → 粘贴链接 → 下载
+1. 下载安装包 → 粘贴链接 → 收藏第一个作品
 2. 快速上手指南（待编写）
 
 **开发者** —— 改代码、加平台插件
 1. 环境搭建（待编写）
-2. [架构总览](docs/explanation/architecture.md)
-3. [贡献规范](docs/contributing/contributing.zh-CN.md)
+2. 理解需求与设计：[产品与规格](docs/product/README.md) → [领域模型](docs/domain/README.md) → [交互设计](docs/interaction/README.md)
+3. [架构总览](docs/explanation/architecture.md) · [贡献规范](docs/contributing/contributing.zh-CN.md)
+
+**Coding Agent** —— 自主推进阶段开发
+1. [AGENTS.md](AGENTS.md)（红线）→ [Agent 交付工作流](docs/how-to-guides/developer/agent-delivery-workflow.md)
+2. 领取阶段包：[docs/phases/](docs/phases/README.md)
 
 **贡献者** —— 报告问题、提交功能
 1. [贡献指南](CONTRIBUTING.md)
@@ -37,7 +41,7 @@
 ## 三分钟跑起来
 
 ```bash
-pnpm install                             # 安装前端依赖
+pnpm install                             # 安装 UI 层依赖
 ./scripts/dev.sh                         # 开发模式启动
 ```
 
@@ -46,15 +50,15 @@ pnpm install                             # 安装前端依赖
 | 层 | 技术 |
 |---|---|
 | 桌面框架 | Tauri v2 |
-| 后端 | Rust + tokio |
-| 前端 | React 19 + TypeScript + shadcn/ui + TailwindCSS |
+| 核心引擎 | Rust + tokio |
+| UI 层 | React 19 + TypeScript + shadcn/ui + TailwindCSS |
 | 数据库 | SQLite (rusqlite) |
 | HTTP | reqwest (async) |
 | 签名引擎 | Rust 原生（参考 jiji262/douyin-downloader, MIT） |
 
 ## 文档
 
-文档按 [Diátaxis](https://diataxis.fr/) 四象限组织，入口见 [docs/README.md](docs/README.md)。
+文档分五层：[产品定义](docs/product/README.md)（做什么）→ [领域模型](docs/domain/README.md)（业务如何运转）→ [交互设计](docs/interaction/README.md)（怎么用）→ [阶段交付包](docs/phases/README.md)（分阶段落地）→ [原理与决策](docs/explanation/README.md)（为什么）。开发者与用户文档按 [Diátaxis](https://diataxis.fr/) 组织，入口见 [docs/README.md](docs/README.md)。
 
 ## 贡献
 

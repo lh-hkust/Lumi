@@ -50,9 +50,9 @@
 
 | 依赖 | 版本要求 | 用途 |
 |------|----------|------|
-| Rust | stable (1.75+) | 后端核心引擎 |
-| Node.js | 18+ | 前端构建 |
-| pnpm | 9+ | 前端依赖管理 |
+| Rust | stable (1.75+) | 核心引擎 |
+| Node.js | 18+ | UI 层构建 |
+| pnpm | 9+ | UI 层依赖管理 |
 | Git | 2.20+ | 版本控制 |
 
 ### 初始化
@@ -70,8 +70,8 @@ pnpm install
 
 | 路径 | 说明 |
 |------|------|
-| `src-tauri/` | Tauri Rust 后端（核心引擎、签名、存储、平台插件） |
-| `src/` | React 前端 |
+| `src-tauri/` | Tauri Rust 核心引擎（签名、存储、平台插件） |
+| `src/` | React UI 层 |
 | `docs/` | Diátaxis 文档 |
 | `sign_config.toml` | 签名盐值与平台参数配置（外部化，换盐改这里） |
 | `scripts/` | 封装脚本（check/dev/build） |
@@ -194,7 +194,7 @@ main
 | `wechat` | 视频号平台插件 |
 | `storage` | SQLite / Manifest / 文件管理 |
 | `account` | 账号管理 |
-| `ui` | 前端 UI |
+| `ui` | UI 层 |
 | `docs` | 文档 |
 | `config` | 配置文件 |
 | `tray` | 系统托盘 |
@@ -236,7 +236,7 @@ main
 | 自动清理 | 默认保留 30 天，用户可配置 |
 | 敏感信息 | Cookie/Token 自动脱敏（`[REDACTED]`） |
 | Span | 使用 `#[instrument]` 标注函数 span，携带 task_id/item_id 上下文 |
-| 前端 | React Error Boundary + 统一错误上报，不裸 `console.error` |
+| UI 层 | React Error Boundary + 统一错误上报，不裸 `console.error` |
 | crash 日志 | 有大小上限和自动轮转，不无限增长 |
 
 ### TypeScript / React
@@ -265,7 +265,7 @@ main
 ./scripts/check.sh
 ```
 
-脚本按顺序执行：`cargo fmt --check` → `cargo clippy -- -D warnings` → `cargo test` → `pnpm test`（如涉及前端）→ `pnpm tauri build`（如涉及架构变更）。
+脚本按顺序执行：`cargo fmt --check` → `cargo clippy -- -D warnings` → `cargo test` → `pnpm test`（如涉及 UI 层）→ `pnpm tauri build`（如涉及架构变更）。
 
 ### 暂存规则
 

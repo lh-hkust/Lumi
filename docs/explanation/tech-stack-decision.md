@@ -7,8 +7,8 @@
 | 维度 | 选定方案 |
 |------|---------|
 | 桌面框架 | Tauri v2 |
-| 后端语言 | Rust（纯 Rust，无 Python sidecar） |
-| 前端框架 | React 19 + TypeScript |
+| 核心引擎语言 | Rust（纯 Rust，无 Python sidecar） |
+| UI 框架 | React 19 + TypeScript |
 | UI 组件库 | shadcn/ui + TailwindCSS |
 | 数据库 | SQLite (rusqlite) |
 | 签名引擎 | Rust 原生（参考 jiji262/douyin-downloader, MIT） |
@@ -32,12 +32,12 @@ Tauri v2 是唯一在四项硬需求上全部内置解决的框架：
 | 安装包 | ~147MB | **3-10MB** | ~96MB |
 | 运行内存 | 200-400MB | **50-100MB** | ~440MB* |
 
-> *GPUI 的 440MB 是 Cap 录屏场景实测（含视频解码），非下载器场景。
+> *GPUI 的 440MB 是 Cap 录屏场景实测（含视频解码），非收藏器场景。
 
 ### 为什么不选 GPUI
 
 1. GPUI 缺少系统托盘、安装器、多语言三项硬需求的内置支持
-2. GPUI 的性能优势在下载器场景不明显——下载器无视频解码负载
+2. GPUI 的性能优势在收藏器场景不明显——无视频解码负载
 3. Tauri v2 的内存(50-100MB)和安装包(3-10MB)反而优于 GPUI(440MB/96MB)
 4. Tauri v2 可未来渐进式迁移到 GPUI——Cap 已证明 Tauri→GPUI 迁移路径可行
 

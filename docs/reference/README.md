@@ -6,7 +6,7 @@
 
 | 文档 | 内容 | 状态 |
 |------|------|------|
-| IPC 命令 | Tauri IPC 命令接口（Rust ↔ Web 前端） | 待编写 |
+| IPC 命令 | Tauri IPC 命令接口（Rust ↔ Web UI） | 待编写 |
 | 签名配置 | `sign_config.toml` 字段说明 | 待编写 |
 | 数据库表结构 | SQLite 表结构参考 | 待编写 |
 | Manifest 格式 | Manifest JSONL 字段说明 | 待编写 |
