@@ -9,15 +9,16 @@
 1. [如何贡献](#如何贡献)
 2. [开发环境搭建](#开发环境搭建)
 3. [仓库结构](#仓库结构)
-4. [分支管理规范](#分支管理规范)
+4. [分支管理与 Worktree 隔离](#分支管理与-worktree-隔离)
 5. [提交规范](#提交规范)
 6. [代码规范](#代码规范)
 7. [提交前检查](#提交前检查)
 8. [Pull Request 流程](#pull-request-流程)
-9. [文档规范](#文档规范)
-10. [AI Agent 协作规范](#ai-agent-协作规范)
-11. [测试规范](#测试规范)
-12. [审查方法论](#审查方法论)
+9. [版本管理与发布](#版本管理与发布)
+10. [文档规范](#文档规范)
+11. [AI Agent 协作规范](#ai-agent-协作规范)
+12. [测试规范](#测试规范)
+13. [审查方法论](#审查方法论)
 
 ---
 
@@ -79,7 +80,7 @@ pnpm install
 
 ---
 
-## 分支管理规范
+## 分支管理与 Worktree 隔离
 
 ### 分支模型
 
@@ -92,14 +93,59 @@ pnpm install
 | `refactor/` | 重构 | `refactor/<kebab-case-desc>` | `refactor/queue-manager` |
 | `chore/` | 杂项 | `chore/<kebab-case-desc>` | `chore/update-deps` |
 
-### 规则
+### Worktree 隔离规范
+
+并行开发使用 Git Worktree 隔离，避免分支间互相切换干扰：
+
+```bash
+# 创建 worktree（基于特性分支）
+git worktree add .worktrees/sign-engine feature/sign-engine
+
+# 在 worktree 中开发
+cd .worktrees/sign-engine
+# ... 开发、提交 ...
+
+# 开发完成后合入特性分支并推送
+git push origin feature/sign-engine
+
+# 清理 worktree
+cd ..
+git worktree remove .worktrees/sign-engine
+```
+
+**Worktree 规则**：
+
+| 规则 | 说明 |
+|------|------|
+| 目录位置 | `.worktrees/` 目录下，不在其他路径创建 |
+| 命名 | 使用特性分支名（kebab-case），**不带日期时间** |
+| 隔离 | 不同 worktree 不互相切换分支 |
+| 清理 | 开发完成合并后清理 worktree 和构建缓存 |
+| 复用 | 非并行开发可复用同一 worktree 目录 |
+
+### 公共分支
+
+系列并行需求使用**公共分支**作为各 worktree 的公共基座：
+
+```
+main
+ └── feature/infrastructure（公共分支）
+      ├── .worktrees/config-bootstrap → feature/config-bootstrap
+      ├── .worktrees/tray-system     → feature/tray-system
+      └── .worktrees/logging          → feature/logging
+```
+
+- 各 worktree 基于公共分支的最新进展开始
+- 开发完成后合入公共分支并推送，以便其他并行任务能看到成果
+- 公共分支最终合入 `main`
+
+### 合并策略
 
 1. **所有变更通过 PR 合入 `main`**，禁止直接推送
 2. **使用 Squash Merge**，保持 `main` 历史线性
-3. 分支命名使用 **kebab-case**
-4. **Worktree** 在 `.worktrees/` 目录下，名称不带日期时间
-5. 合并前 `fetch` 远程更新，将 `main` 内容 merge/rebase 到特性分支
-6. 合并后检查全部成果，无遗漏在临时分支
+3. **合并前 fetch**：`git fetch origin && git rebase origin/main`
+4. **合并后检查**：确认全部成果已提交，无遗漏在临时开发分支
+5. 合并后特性分支不删除，推送远程
 
 ---
 
@@ -141,7 +187,7 @@ pnpm install
 
 | Scope | 范围 |
 |-------|------|
-| `core` | 核心引擎（调度、队列、限速、重试） |
+| `core` | 核心引擎（调度、限速、重试） |
 | `sign` | 签名引擎 |
 | `douyin` | 抖音平台插件 |
 | `tiktok` | TikTok 平台插件 |
@@ -172,13 +218,26 @@ pnpm install
 |------|------|
 | 异步运行时 | tokio，所有 I/O 用 async |
 | 错误处理 | `Result<T, E>`，不 panic（除非不可恢复） |
-| 日志 | `tracing` crate，不用 `println!` |
+| 日志 | `tracing` crate（span + structured logging），不用 `println!` |
 | 并发控制 | tokio `Semaphore`（支持运行时 `add_permits` 动态调整） |
 | HTTP | `reqwest`（async） |
 | 文件 I/O | `tokio::fs`（async） |
-| 日志脱敏 | Cookie/Token 走 `redact` 过滤 |
+| 日志脱敏 | Cookie/Token 走 `redact` 过滤，不输出明文 |
 | Clippy | 零告警（`-D warnings`） |
 | 格式化 | `cargo fmt` |
+
+### 日志规范
+
+| 规则 | 说明 |
+|------|------|
+| 分级 | DEBUG / INFO / WARN / ERROR 四级 |
+| 输出 | 同时输出到文件和 console（开发模式） |
+| 文件归档 | 按日期滚动，存放在 `logs/` 目录 |
+| 自动清理 | 默认保留 30 天，用户可配置 |
+| 敏感信息 | Cookie/Token 自动脱敏（`[REDACTED]`） |
+| Span | 使用 `#[instrument]` 标注函数 span，携带 task_id/item_id 上下文 |
+| 前端 | React Error Boundary + 统一错误上报，不裸 `console.error` |
+| crash 日志 | 有大小上限和自动轮转，不无限增长 |
 
 ### TypeScript / React
 
@@ -242,6 +301,74 @@ git add -A
 
 ---
 
+## 版本管理与发布
+
+### 语义化版本
+
+遵循 [SemVer](https://semver.org/) 规范：`MAJOR.MINOR.PATCH`
+
+| 版本变更 | 触发条件 | 示例 |
+|---------|---------|------|
+| MAJOR | 不兼容的 API 变更 | 1.0.0 → 2.0.0 |
+| MINOR | 向下兼容的新功能 | 1.0.0 → 1.1.0 |
+| PATCH | 向下兼容的 Bug 修复 | 1.0.0 → 1.0.1 |
+
+### 版本号同步
+
+版本号在以下文件中必须一致，发布前由脚本统一更新：
+
+| 文件 | 字段 |
+|------|------|
+| `src-tauri/Cargo.toml` | `version` |
+| `src-tauri/tauri.conf.json` | `version` |
+| `package.json` | `version` |
+| 安装脚本 | 版本变量 |
+
+### 发布流程
+
+```
+1. 确认所有 PR 已合并，main 分支绿色
+2. 运行 ./scripts/check.sh 确认全量通过
+3. 更新版本号（所有文件同步）
+4. 更新 Change Log（双语）
+5. 提交版本号变更：chore: bump version to x.y.z
+6. 打 Tag：git tag vx.y.z
+7. 推送 Tag：git push origin vx.y.z
+8. 构建发布制品（NSIS / DMG）
+9. 刷新文档（README / Roadmap 双语）
+10. 发布 Release（附制品和 Change Log）
+```
+
+### 发布前检查清单（DoD）
+
+- [ ] `./scripts/check.sh` 全量通过
+- [ ] 版本号四处同步一致
+- [ ] Change Log 已更新（双语）
+- [ ] Tag 已打并推送
+- [ ] 发布制品已构建
+- [ ] 文档已刷新（README / Roadmap）
+- [ ] 无遗漏在临时分支的代码
+
+### Change Log 格式
+
+```markdown
+## [x.y.z] - YYYY-MM-DD
+
+### Added
+- 新功能描述
+
+### Changed
+- 变更描述
+
+### Fixed
+- 修复描述
+
+### Removed
+- 移除描述
+```
+
+---
+
 ## 文档规范
 
 ### 语言
@@ -252,6 +379,7 @@ git add -A
 | 代码注释 | 英文 |
 | Commit Message | 英文 |
 | PR 描述 | 中文 |
+| Change Log | 双语 |
 
 ### Diátaxis 框架
 
@@ -263,6 +391,18 @@ git add -A
 | Explanation | 原理与决策 | `docs/explanation/` |
 
 过程性文档（代码审查报告、缺陷报告）不进 `docs/`，归档到外部知识库。`docs/` 只保留规划、决策、方法论相关的内容。
+
+### 文档刷新要求
+
+特性归档后必须刷新相关文档：
+
+| 文档 | 刷新时机 | 要求 |
+|------|---------|------|
+| README.md | 功能变更 | 双语 |
+| Change Log | 每次发布 | 双语 |
+| Roadmap | 里程碑达成 | 双语 |
+| AGENTS.md | 架构变更 | 英文 |
+| explanation/ | 设计决策变更 | 中文 |
 
 ---
 
@@ -287,19 +427,46 @@ git add -A
 | 跳过 hooks | 禁止 `--no-verify` |
 | 引入 Python 依赖 | 纯 Rust 架构 |
 | 硬编码签名盐值 | 从 `sign_config.toml` 加载 |
+| 在 main 分支直接提交 | 必须走特性分支 + PR |
+| 用 `127.0.0.1` 做浏览器测试 | 本机代理可能拦截，使用 `localhost` |
 
 ---
 
 ## 测试规范
 
-| 类型 | 方法 |
-|------|------|
-| 单元测试 | `cargo test` + React 组件测试 |
-| 集成测试 API | subagent 基于 API |
-| 集成测试 UI | subagent 基于浏览器操作页面（用 `localhost`） |
-| 回归测试 | 新功能 + 已有功能回归 |
-| 签名一致性 | Rust 输出与 Python 原版逐字节对比 |
-| 视觉验证 | 生成 → 渲染 → 截图 → 分析 → 修正 |
+### 测试类型
+
+| 类型 | 方法 | 工具 |
+|------|------|------|
+| 单元测试 | Rust `cargo test` + React 组件测试 | `cargo test` / `pnpm test` |
+| 集成测试 API | 基于 API 的端到端测试 | `reqwest` + 断言 |
+| 集成测试 UI | 基于浏览器操作页面 | `localhost`（不用 `127.0.0.1`，避免代理拦截） |
+| 回归测试 | 新功能 + 已有功能回归 | 每个问题登记 Issue |
+| 签名一致性 | Rust 输出与 Python 原版逐字节对比 | 独立测试用例 |
+| 视觉验证 | 生成 → 渲染 → 截图 → 分析 → 修正 | 截图 + 视觉分析 |
+
+### 交付流程
+
+每个特性/阶段的完整交付流程：
+
+```
+1. 创建特性分支 + worktree
+2. 开发（含 pre-review）
+3. subagent 交叉审视设计合理性/完整性/边界情况
+4. 修复审视发现的问题
+5. 2 轮集成测试（API + 浏览器 UI）
+6. 回归测试（新功能 + 已有功能回归）
+7. 每个问题登记 Issue + 输出测试报告
+8. 全部通过后刷新文档（双语）
+9. 合入特性分支/公共分支，推送远程
+10. 归档（Squash 合并到 main，推送远程）
+```
+
+### 测试注意
+
+- 浏览器测试使用 `localhost`，不用 `127.0.0.1`（本机代理可能拦截 IP 请求）
+- 测试需控制并发度，避免大量重复进程同时启动导致系统过载
+- 每轮缺陷处理后应正确构建和重启服务，再验证
 
 ---
 

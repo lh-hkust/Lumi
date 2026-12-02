@@ -22,9 +22,10 @@ LumiCatch（拾光）：桌面端多媒体作品下载器。用户粘贴链接�
 
 ## Design stance
 
-1. **静默优先**：关闭窗口 = 最小化到托盘，不退出。仅托盘运行时内存 <80MB、CPU <1%。
-2. **增量是默认**：所有批量下载默认增量（SQLite 判重 + 磁盘文件校验）。
-3. **签名盐值是配置**：`sign_config.toml` 外部化，换盐改配置无需重新编译。
+1. **极低资源消耗**
+2. **静默无干扰**: 对用户的前台任务干扰极小，根据主机负载自适应调节并发
+3. **增量是默认**：所有批量下载默认增量（数据库判重 + 磁盘文件校验）。
+3. **配置与源码分离**：签名盐值是配置 `sign_config.toml` 外部化，换盐改配置无需重新编译。
 
 ## Do not
 
@@ -32,8 +33,10 @@ LumiCatch（拾光）：桌面端多媒体作品下载器。用户粘贴链接�
 - 硬编码签名盐值——从 `sign_config.toml` 加载。
 - 日志输出 Cookie/Token 明文——走 `redact` 过滤。
 - `git add .` / `git add -A`——必须暂存特定文件，避免误提交临时文件和构建产物。
-- 直接推送 `main`——所有变更走 PR + Squash Merge。
+- 在 `main` 分支直接提交——必须走特性分支 + PR + Squash Merge。
+- 用 `127.0.0.1` 做浏览器测试——本机代理可能拦截，使用 `localhost`。
 - 碰付费/DRM 加密内容——检测到即拒绝下载并提示用户。
+
 
 ## Go deeper
 
@@ -44,6 +47,8 @@ LumiCatch（拾光）：桌面端多媒体作品下载器。用户粘贴链接�
 | 签名引擎设计 | [sign-engine-design.md](docs/explanation/sign-engine-design.md) |
 | 数据模型与存储 | [data-model.md](docs/explanation/data-model.md) |
 | 设计系统与 UI 原则 | [design-principles.md](docs/explanation/design-principles.md) |
+| 日志规范 | [logging-standards.md](docs/explanation/logging-standards.md) |
+| 版本管理与发布流程 | [release-process.md](docs/explanation/release-process.md) |
 | 缺陷审查方法论 | [audit-methodology.md](docs/explanation/audit-methodology.md) |
 | 贡献规范（人类） | [CONTRIBUTING.md](CONTRIBUTING.md) → [contributing.zh-CN.md](docs/contributing/contributing.zh-CN.md) |
 | 文档结构说明 | [docs/README.md](docs/README.md) |
