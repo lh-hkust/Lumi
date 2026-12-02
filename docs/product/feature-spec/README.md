@@ -15,8 +15,8 @@
 
 | 域 | 文件 | 覆盖 |
 |----|------|------|
-| 下载 | [download.md](download.md) | FR-DL-01…11 单作品/批量/我的/关注选择/内容配置/画质/无水印/付费拒绝 |
-| 收藏库 | [library.md](library.md) | FR-LB-01…11 三层存储/目录命名/Manifest/浏览搜索/导入恢复/判重/对账/清理/标签/分组 |
+| 采集（供给收藏，前缀 DL 沿用） | [download.md](download.md) | FR-DL-01…11 单作品/批量/我的/关注选择/内容配置/画质/无水印/付费拒绝 |
+| 收藏库 | [library.md](library.md) | FR-LB-01…12 三层存储/目录命名/Manifest/浏览搜索/导入恢复/判重/对账/清理/标签/分组/预览 |
 | 账号 | [accounts.md](accounts.md) | FR-AC-01…07 登录/多账号/登录态维护/失效提醒/任务绑定 |
 | 调度 | [scheduling.md](scheduling.md) | FR-SC-01…08 手动/固定间隔/闲时/增量/互斥合并/补跑/管理/负载收缩 |
 | 应用壳 | [shell.md](shell.md) | FR-SH-01…13 托盘/安装更新/i18n/激活/日志/设置/通知/单实例 |
@@ -52,6 +52,7 @@
 | FR-LB-09 | 库条目清理 | P2 | M4 | 规划中 |
 | FR-LB-10 | 作品标签 | P2 | M4 | 规划中 |
 | FR-LB-11 | 收藏分组 | P2 | M4 | 规划中 |
+| FR-LB-12 | 库内预览 | P2 | M4 | 规划中 |
 | FR-AC-01 | WebView 浏览器登录 | P0 | M1 | 规划中 |
 | FR-AC-02 | 手动粘贴 Cookie | P1 | M3 | 规划中 |
 | FR-AC-03 | cookies.txt 导入 | P2 | M4 | 规划中 |
@@ -69,7 +70,7 @@
 | FR-SC-08 | 自适应负载收缩 | P2 | M4 | 规划中 |
 | FR-SH-01 | 系统托盘 | P0 | M0 | 规划中 |
 | FR-SH-02 | 关闭到托盘/后台静默 | P0 | M0 | 规划中 |
-| FR-SH-03 | 剪贴板监听粘贴下载 | P1 | M4 | 规划中 |
+| FR-SH-03 | 剪贴板监听粘贴收藏 | P1 | M4 | 规划中 |
 | FR-SH-04 | 安装器 | P0 | M4 | 规划中 |
 | FR-SH-05 | 便携版 | P1 | M4 | 规划中 |
 | FR-SH-06 | 自动更新 | P1 | M4 | 规划中 |
@@ -87,4 +88,4 @@
 | FR-PL-05 | 小红书支持 | P2 | M5 | 规划中 |
 | FR-PL-06 | 平台插件机制（接入轨） | P0 | M1 | 规划中 |
 
-共 56 条 FR（P0×25、P1×23、P2×8）；非功能需求 27 条（NFR-*）见 [non-functional-requirements.md](../non-functional-requirements.md)。
+共 57 条 FR（P0×25、P1×23、P2×9）；非功能需求 27 条（NFR-*）见 [non-functional-requirements.md](../non-functional-requirements.md)。

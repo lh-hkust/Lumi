@@ -77,12 +77,12 @@
 - **验收**：FR-DL-01/08/09 场景；补充：只勾封面时仅落盘封面 + 元数据；失败时预览卡显示原因不白屏。
 - **测试策略**：管线集成测试（mock 适配器 + mock HTTP，全离线）；选项快照表驱动。
 
-### T 1.9 下载页 UI 与基础 WebView 登录
+### T 1.9 收藏页智能条 UI 与基础 WebView 登录
 - **目标**：J1 旅程 UI 全链路；FR-AC-01 基础登录。
-- **要点**：粘贴框聚焦居中、页面内 Ctrl+V；预览卡（封面/标题/作者/类型徽章）；配置抽屉（开关/画质/命名预览）；进行中条目（字节进度）+ 完成 toast（打开文件夹/查看详情）；E1 内联提示不弹窗、E2 付费禁用；WebView 独立登录窗口：轮询关键 Cookie → 加密入库（密钥派生自 OS 凭据库）→ 关窗，放弃不留残数据。
-- **引用**：FR-AC-01（../product/feature-spec/accounts.md）；旅程 J1（[核心旅程](../interaction/core-journeys.md)）；[设计系统](../explanation/design-principles.md)（仅 App\* 组件）。
-- **验收**：J1 全部步骤与 E1/E2；粘贴到下载启动 ≤2 次交互；Cookie 密文落库、明文不落盘不进日志。
-- **测试策略**：L3 场景驱动（粘贴样本 → UI 状态流转）；L4 截图 3 张（空态/预览/下载中）入 `evidence/m1/`；Cookie 密文 + 日志模式扫描断言。
+- **要点**：首页=收藏页（[信息架构](../interaction/information-architecture.md)）：常驻智能粘贴条 + "最近添加"网格（本阶段网格可为空态占位，库浏览完整版 → Phase 2）；全局 Ctrl+V 无需聚焦；预览卡（封面/标题/作者/类型徽章）内联展开于智能条下方；配置抽屉（开关/画质/命名预览）；进行中条目（字节进度）+ 完成 toast"已收藏 · 打开文件夹"（打开文件夹/查看详情）；E1 内联提示不弹窗、E2 付费禁用；WebView 独立登录窗口：轮询关键 Cookie → 加密入库（密钥派生自 OS 凭据库）→ 关窗，放弃不留残数据。
+- **引用**：FR-AC-01（../product/feature-spec/accounts.md）；旅程 J1（[核心旅程](../interaction/core-journeys.md)）；[信息架构](../interaction/information-architecture.md)；[设计系统](../explanation/design-principles.md)（仅 App\* 组件）。
+- **验收**：J1 全部步骤与 E1/E2；粘贴到收藏启动 ≤2 次交互；Cookie 密文落库、明文不落盘不进日志。
+- **测试策略**：L3 场景驱动（粘贴样本 → UI 状态流转）；L4 截图 3 张（空态/预览/进行中）存 `evidence/m1/`；Cookie 密文 + 日志模式扫描断言。
 
 ## 四、技术要点与约束
 

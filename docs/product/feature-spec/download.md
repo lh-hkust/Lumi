@@ -1,5 +1,6 @@
-# 下载域功能规格（FR-DL）
+# 采集域功能规格（FR-DL）
 
+> 采集是收藏的供给侧：用户语言中的"收藏一个作品/归档一个账号"，系统内即本域的采集与下载作业。
 > 规则见[任务模型](../../domain/task-model.md)（TSK-*）与[库与账号模型](../../domain/library-and-account-model.md)；旅程与错误枚举见[核心旅程](../../interaction/core-journeys.md)、[错误处理](../../interaction/error-handling.md)。
 
 ### FR-DL-01 单作品下载

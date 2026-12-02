@@ -6,7 +6,7 @@
 |------|-----|
 | 版本目标 | v1.0.0 |
 | 前置依赖 | Phase 3（v0.5.0 已合入 main） |
-| 涉及需求 | FR-SH-03 剪贴板 · FR-SH-04 安装器 · FR-SH-05 便携版 · FR-SH-06 自动更新 · FR-SH-07 开机自启 · FR-SH-09 激活码 · FR-SH-12 通知 · FR-SC-08 自适应收缩（P2） · FR-LB-09 条目清理（P2） · FR-LB-10 标签（P2） · FR-LB-11 分组（P2） · FR-AC-03 cookies.txt（P2） |
+| 涉及需求 | FR-SH-03 剪贴板 · FR-SH-04 安装器 · FR-SH-05 便携版 · FR-SH-06 自动更新 · FR-SH-07 开机自启 · FR-SH-09 激活码 · FR-SH-12 通知 · FR-SC-08 自适应收缩（P2） · FR-LB-09 条目清理（P2） · FR-LB-10 标签（P2） · FR-LB-11 分组（P2） · FR-LB-12 库内预览（P2） · FR-AC-03 cookies.txt（P2） |
 | 状态 | 规划中 |
 
 ## 一、阶段目标
@@ -15,7 +15,7 @@
 
 ## 二、范围
 
-**做**：FR-SH-03 剪贴板监听（托盘"粘贴并下载"激活）；FR-SH-12 通知（通知三问过滤）；FR-SH-04 安装器（NSIS/DMG）；FR-SH-05 便携版（portable 标记）；FR-SH-07 开机自启；FR-SH-06 自动更新（双通道）；FR-SH-09 激活码（设备指纹 + 离线验证）；FR-SC-08 自适应收缩（TSK-13，P2）；FR-LB-09 条目清理（P2）；FR-LB-10 标签与 FR-LB-11 分组（P2，纯 SQLite 逻辑视图）；FR-AC-03 cookies.txt（P2）；性能实测与发布审查（NFR-RES/FLW、崩溃演练、L5 冒烟、[缺陷审查方法论](../explanation/audit-methodology.md) 双维度审查）。
+**做**：FR-SH-03 剪贴板监听（托盘"粘贴并收藏"激活）；FR-SH-12 通知（通知三问过滤）；FR-SH-04 安装器（NSIS/DMG）；FR-SH-05 便携版（portable 标记）；FR-SH-07 开机自启；FR-SH-06 自动更新（双通道）；FR-SH-09 激活码（设备指纹 + 离线验证）；FR-SC-08 自适应收缩（TSK-13，P2）；FR-LB-09 条目清理（P2）；FR-LB-10 标签、FR-LB-11 分组与 FR-LB-12 库内预览（P2；标签/分组为纯 SQLite 逻辑视图，预览用 WebView HTML5 video）；FR-AC-03 cookies.txt（P2）；性能实测与发布审查（NFR-RES/FLW、崩溃演练、L5 冒烟、[缺陷审查方法论](../explanation/audit-methodology.md) 双维度审查）。
 
 **不做**：新平台（→ Phase 5）；业务功能新增（功能面冻结）；语言扩充（→ v1.x）；sign_config 远程分发（预留不实现）。
 
@@ -78,12 +78,12 @@
 - **验收**：FR-LB-09/FR-AC-03 场景；补充：清理后对账复跑无残留标记。
 - **测试策略**：Netscape 表驱动解析（注释/HttpOnly/坏行）；清理事务回滚测试。
 
-### T 4.9 标签与分组（P2）
-- **目标**：FR-LB-10 标签 + FR-LB-11 分组。
-- **要点**：纯 SQLite 逻辑视图（tag/tag_entry/group/group_entry 表），不触碰文件路径（LIB-DIR-03 不受影响）；分组侧栏 + 标签筛选器进收藏库页；批量打标（按作者/标签入组）；删除分组/清理标签不影响条目与文件（IA-05 防呆）。
-- **引用**：FR-LB-10/11（../product/feature-spec/library.md）；[信息架构](../interaction/information-architecture.md) 收藏库页。
-- **验收**：FR-LB-10/11 场景；补充：打标签前后路径逐字节一致；千条库打标签后筛选 <100ms。
-- **测试策略**：筛选/重命名/多分组归属表驱动；路径确定性回归（复用 FR-LB-02-A1 用例）。
+### T 4.9 标签、分组与库内预览（P2）
+- **目标**：FR-LB-10 标签 + FR-LB-11 分组 + FR-LB-12 库内预览。
+- **要点**：标签/分组为纯 SQLite 逻辑视图（tag/tag_entry/group/group_entry 表），不触碰文件路径（INV-LIB-06/07）；分组侧栏 + 标签筛选器进收藏页；批量打标（按作者/标签入组）；删除分组/清理标签不影响条目与文件（IA-05 防呆）。库内预览：卡片详情侧滑面板（J8 步 2b）——视频 WebView HTML5 `<video>` 播放本地文件、图集翻页、元数据摘要 + 文件位置；文件缺失态接对账入口。
+- **引用**：FR-LB-10/11/12（../product/feature-spec/library.md）；[信息架构](../interaction/information-architecture.md) 收藏页；旅程 J8（../interaction/core-journeys.md）。
+- **验收**：FR-LB-10/11/12 场景；补充：打标签前后路径逐字节一致；千条库打标签后筛选 <100ms；预览面板打开 <100ms。
+- **测试策略**：筛选/重命名/多分组归属表驱动；路径确定性回归（复用 FR-LB-02-A1 用例）；预览播放/翻页/缺失态 L3 场景 + L4 截图。
 
 ### T 4.10 性能实测与发布审查
 - **目标**：NFR 达标证据化 + 发布门禁。
@@ -99,13 +99,13 @@
 - **性能实测硬门禁**：release 实测，dev 数据不算证据；不达标走"修复 → 复测"，不削减指标。
 - **通知三问**为构造期约束：无法回答三问的通知不允许编写（PR 评审项）。
 - 便携/安装数据互踩以"标记优先"探测规则统一裁决，写入 release-process。
-- M4 功能面冻结：除 P2 五项（FR-SC-08、FR-LB-09/10/11、FR-AC-03）外不新增业务功能。
+- M4 功能面冻结：除 P2 六项（FR-SC-08、FR-LB-09..12、FR-AC-03）外不新增业务功能。
 
 ## 五、里程碑验收清单
 
 - [ ] M4 DoD（[milestones.md](../product/milestones.md)）：安装/卸载/升级/便携版/自动更新/激活码/通知；三平台资源指标全达标（release 实测）；崩溃恢复演练。
 - [ ] 发布审查：按 [缺陷审查方法论](../explanation/audit-methodology.md) 双维度审查，结论归档。
-- [ ] FR-SH-03..07/09/12、FR-SC-08、FR-LB-09/10/11、FR-AC-03 验收场景全过（P2 项完成或显式延期记录）。
+- [ ] FR-SH-03..07/09/12、FR-SC-08、FR-LB-09..12、FR-AC-03 验收场景全过（P2 项完成或显式延期记录）。
 - [ ] L5 全链路冒烟记录（平台、链接样例、时间、结果）齐备。
 - [ ] 通知三问合规抽查（全 skipped 不通知等）通过。
 - [ ] 版本号同步 + Tag v1.0.0 + NSIS/DMG 制品 + Change Log（双语）。
