@@ -37,6 +37,35 @@ pub async fn set_setting<R: tauri::Runtime>(
     run_db_task(app, move |store| store.set_string(&key, &value)).await
 }
 
+/// Reads one setting as an integer; `null` when the key has no stored value.
+///
+/// The typed variant for numeric settings (T 0.8, per the T 0.3 review
+/// suggestion): values are stored as decimal text and parsed strictly, so
+/// a corrupted value surfaces as a readable type-mismatch error instead
+/// of silently reaching the UI as text.
+#[tauri::command]
+pub async fn get_setting_i64<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    key: String,
+) -> Result<Option<i64>, String> {
+    run_db_task(app, move |store| store.get_i64(&key)).await
+}
+
+/// Writes one setting as an integer (decimal text), typed companion of
+/// [`get_setting_i64`].
+///
+/// Range validation is the caller's (UI) concern — e.g. the settings page
+/// clamps `log.retention_days` to 1..365 before saving; downstream
+/// consumers already tolerate out-of-range values defensively.
+#[tauri::command]
+pub async fn set_setting_i64<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    key: String,
+    value: i64,
+) -> Result<(), String> {
+    run_db_task(app, move |store| store.set_i64(&key, value)).await
+}
+
 /// Runs a settings operation on the blocking pool.
 ///
 /// The `AppHandle` is `Clone + 'static`, so it can move into the blocking

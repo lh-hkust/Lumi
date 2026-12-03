@@ -217,11 +217,8 @@ fn stack_console_only(directive: &str) -> (impl Subscriber + Send + Sync + 'stat
 fn bootstrap_file_logging<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<(PathBuf, DailyFileWriter), String> {
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("cannot resolve the application data directory: {error}"))?;
-    let logs_dir = data_dir.join(LOGS_DIR_NAME);
+    let logs_dir = resolve_logs_dir(app)
+        .ok_or_else(|| "cannot resolve the application data directory".to_owned())?;
     fs::create_dir_all(&logs_dir).map_err(|error| {
         format!(
             "cannot create the logs directory {}: {error}",
@@ -235,6 +232,23 @@ fn bootstrap_file_logging<R: Runtime>(
         )
     })?;
     Ok((logs_dir, appender))
+}
+
+// ---------------------------------------------------------------------------
+// Logs directory resolution
+// ---------------------------------------------------------------------------
+
+/// The canonical logs directory: `<app data dir>/logs`.
+///
+/// Single source for the location both [`bootstrap_file_logging`] (which
+/// creates it) and the `ui::logging::get_log_directory` IPC command (which
+/// displays it read-only on the settings page, T 0.8) — the display path can
+/// never drift from the path the appender writes to. Pure resolution: does
+/// not create the directory; `None` only when the data dir itself cannot be
+/// resolved (the degraded-boot condition).
+pub(crate) fn resolve_logs_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
+    let data_dir = app.path().app_data_dir().ok()?;
+    Some(data_dir.join(LOGS_DIR_NAME))
 }
 
 // ---------------------------------------------------------------------------

@@ -36,6 +36,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             crate::ui::settings::get_setting,
             crate::ui::settings::set_setting,
+            crate::ui::settings::get_setting_i64,
+            crate::ui::settings::set_setting_i64,
+            crate::ui::logging::get_log_directory,
             crate::ui::tray::refresh_tray_menu
         ])
         .run(tauri::generate_context!())

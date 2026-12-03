@@ -12,13 +12,17 @@
     "tasks": { "title": "任务", "description": "任务占位页——作业进度与历史在后续阶段实现。" },
     "accounts": { "title": "账号", "description": "账号占位页——平台账号管理在后续阶段实现。" },
     "schedules": { "title": "计划", "description": "计划占位页——定时任务管理在后续阶段实现。" },
-    "settings": { "title": "设置", "description": "设置占位页——全局配置在后续阶段实现。" },
+    "settings": {
+      "title": "设置",
+      "description": "偏好集中管理——修改即时生效，并跨重启保持。"
+    },
     "design": {
       "title": "设计系统",
       "description": "三层原语陈列——令牌/适配器/原语的视觉基线，供深浅两主题视觉回归对照。",
       "sections": {
         "button": "AppButton 按钮",
         "input": "AppInput 输入框",
+        "select": "AppSelect 选择器",
         "dialog": "AppDialog 对话框",
         "table": "AppTable 表格",
         "switch": "AppSwitch 开关"
@@ -29,6 +33,13 @@
         "state_default": "默认状态",
         "state_disabled": "禁用状态",
         "state_invalid": "校验错误状态"
+      },
+      "select": {
+        "state_default": "默认状态",
+        "state_disabled": "禁用状态",
+        "state_invalid": "校验错误状态",
+        "option_a": "示例选项甲",
+        "option_b": "示例选项乙"
       },
       "switch": { "state_on": "开启状态", "state_off": "关闭状态", "state_disabled": "禁用状态" },
       "dialog": {
@@ -49,9 +60,36 @@
   },
   "settings": {
     "language": "语言",
-    "languageOptions": { "zh-CN": "简体中文", "en-US": "English" },
+    "language_options": { "zh-CN": "简体中文", "en-US": "English" },
     "theme": "主题",
-    "theme_options": { "light": "浅色", "dark": "深色", "system": "跟随系统" }
+    "theme_options": { "light": "浅色", "dark": "深色", "system": "跟随系统" },
+    "sections": {
+      "general": "通用",
+      "download": "下载",
+      "content": "内容",
+      "account": "账号",
+      "schedules": "定时",
+      "notifications": "通知",
+      "logs": "日志",
+      "about": "关于"
+    },
+    "placeholder_note": "该分区的设置项将在后续版本提供。",
+    "general": {
+      "description": "语言与外观偏好，修改即时生效并持久化。",
+      "language_hint": "切换后界面与托盘菜单同步更新。",
+      "theme_hint": "“跟随系统”随操作系统外观自动切换。"
+    },
+    "logs": {
+      "description": "日志保留与位置。",
+      "retention_days": "保留天数",
+      "retention_days_hint": "1–365 之间的整数；未设置时默认 30 天。",
+      "retention_days_invalid": "请输入 1–365 之间的整数。",
+      "save": "保存",
+      "saved": "已保存",
+      "directory": "日志目录",
+      "directory_hint": "只读展示，由应用自动解析；自定义目录将在后续版本提供。",
+      "directory_unavailable": "日志目录暂不可用。"
+    }
   },
   "actions": { "close": "关闭", "cancel": "取消" },
   "tray": {

@@ -1,27 +1,87 @@
 #!/usr/bin/env bash
-# LumiCatch pre-commit check chain — Phase 0 / T 0.1 minimal chain.
+# LumiCatch pre-commit check chain — full chain (Phase 0 / T 0.8).
 #
-# Full chain (fmt + clippy + test + build) is completed in T 0.8.
-# Each step can be run separately; commands are split below.
+# Order: cargo fmt → cargo clippy → cargo test → cargo build → pnpm build
+# → i18n gate. Every step prints a pass/fail line with its duration; any
+# failure stops the chain with a non-zero exit. This is the local gate
+# that stands in for CI (the "clean clone runs green in one command"
+# acceptance of T 0.8).
 #
 # Usage:
 #   ./scripts/check.sh
 #
-# Split commands (run from src-tauri/):
-#   cargo fmt --check
-#   cargo clippy -- -D warnings
-# T 0.8 adds: cargo test, pnpm test, pnpm tauri build.
+# Split commands (each runnable alone):
+#   From src-tauri/:
+#     cargo fmt --check
+#     cargo clippy --all-targets -- -D warnings
+#     cargo test
+#     cargo build
+#   From the repo root:
+#     pnpm build              (tsc -b && vite build)
+#     ./scripts/check-i18n.sh
+#
+# Prerequisites (checked up front, never installed automatically):
+#   cargo  — Rust toolchain (this repo pins rustc 1.87; https://rustup.rs)
+#   pnpm   — frontend package manager (Corepack: `corepack enable`,
+#            or zero-install: `npx -y pnpm@10.28.2 <command>`)
+#   node   — required by pnpm and by the i18n gate script
+#   node_modules/ — frontend dependencies; when missing install them
+#            from the repo root with: npx -y pnpm@10.28.2 install
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$SCRIPT_DIR/.."
 
-echo "==> [check 1/2] cargo fmt --check"
-(cd "$ROOT_DIR/src-tauri" && cargo fmt --check)
+# Runs one step: `step <label> <description> <command...>`. Prints the
+# pass/fail summary line with elapsed seconds; on failure the chain exits
+# with the failing command's status.
+step() {
+  local label="$1" description="$2"
+  shift 2
+  echo "==> [check ${label}] ${description}"
+  local start=$SECONDS
+  if "$@"; then
+    echo "    ok ($((SECONDS - start))s)"
+  else
+    local status=$?
+    echo "    FAILED ($((SECONDS - start))s) — exit ${status}" >&2
+    exit "${status}"
+  fi
+}
+
+echo "==> [check] preflight"
+if ! command -v cargo >/dev/null 2>&1; then
+  echo "    cargo not found. Install the Rust toolchain (rustup; this repo pins rustc 1.87) and retry." >&2
+  exit 1
+fi
+if ! command -v pnpm >/dev/null 2>&1; then
+  echo "    pnpm not found. Enable Corepack or use the zero-install fallback: npx -y pnpm@10.28.2 <command>." >&2
+  exit 1
+fi
+if ! command -v node >/dev/null 2>&1; then
+  echo "    node not found. Install Node.js (LTS) and retry." >&2
+  exit 1
+fi
+if [ ! -d "${ROOT_DIR}/node_modules" ]; then
+  echo "    node_modules/ is missing. Install the frontend dependencies first (from the repo root):" >&2
+  echo "        npx -y pnpm@10.28.2 install" >&2
+  echo "    This script never installs dependencies automatically." >&2
+  exit 1
+fi
 echo "    ok"
 
-echo "==> [check 2/2] cargo clippy -- -D warnings"
-(cd "$ROOT_DIR/src-tauri" && cargo clippy -- -D warnings)
-echo "    ok"
+run_fmt() { (cd "${ROOT_DIR}/src-tauri" && cargo fmt --check); }
+run_clippy() { (cd "${ROOT_DIR}/src-tauri" && cargo clippy --all-targets -- -D warnings); }
+run_test() { (cd "${ROOT_DIR}/src-tauri" && cargo test); }
+run_build() { (cd "${ROOT_DIR}/src-tauri" && cargo build); }
+run_web() { (cd "${ROOT_DIR}" && pnpm build); }
+run_i18n() { "${SCRIPT_DIR}/check-i18n.sh"; }
+
+step "1/6" "cargo fmt --check" run_fmt
+step "2/6" "cargo clippy --all-targets -- -D warnings" run_clippy
+step "3/6" "cargo test" run_test
+step "4/6" "cargo build" run_build
+step "5/6" "pnpm build (tsc -b && vite build)" run_web
+step "6/6" "./scripts/check-i18n.sh" run_i18n
 
 echo "==> [check] all steps passed"

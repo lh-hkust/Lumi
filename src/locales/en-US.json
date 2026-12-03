@@ -26,7 +26,7 @@
     },
     "settings": {
       "title": "Settings",
-      "description": "Settings placeholder — global configuration arrives in a later phase."
+      "description": "All preferences in one place — changes apply immediately and persist across restarts."
     },
     "design": {
       "title": "Design System",
@@ -34,6 +34,7 @@
       "sections": {
         "button": "AppButton",
         "input": "AppInput",
+        "select": "AppSelect",
         "dialog": "AppDialog",
         "table": "AppTable",
         "switch": "AppSwitch"
@@ -44,6 +45,13 @@
         "state_default": "Default",
         "state_disabled": "Disabled",
         "state_invalid": "Invalid"
+      },
+      "select": {
+        "state_default": "Default",
+        "state_disabled": "Disabled",
+        "state_invalid": "Invalid",
+        "option_a": "Sample option A",
+        "option_b": "Sample option B"
       },
       "switch": { "state_on": "On", "state_off": "Off", "state_disabled": "Disabled" },
       "dialog": {
@@ -76,9 +84,36 @@
   },
   "settings": {
     "language": "Language",
-    "languageOptions": { "zh-CN": "简体中文", "en-US": "English" },
+    "language_options": { "zh-CN": "简体中文", "en-US": "English" },
     "theme": "Theme",
-    "theme_options": { "light": "Light", "dark": "Dark", "system": "System" }
+    "theme_options": { "light": "Light", "dark": "Dark", "system": "System" },
+    "sections": {
+      "general": "General",
+      "download": "Downloads",
+      "content": "Content",
+      "account": "Accounts",
+      "schedules": "Schedules",
+      "notifications": "Notifications",
+      "logs": "Logs",
+      "about": "About"
+    },
+    "placeholder_note": "Settings for this section arrive in a later version.",
+    "general": {
+      "description": "Language and appearance preferences — changes apply immediately and persist.",
+      "language_hint": "The interface and the tray menu follow the switch together.",
+      "theme_hint": "\"System\" follows the operating system appearance."
+    },
+    "logs": {
+      "description": "Log retention and location.",
+      "retention_days": "Retention days",
+      "retention_days_hint": "An integer between 1 and 365; 30 days by default.",
+      "retention_days_invalid": "Enter an integer between 1 and 365.",
+      "save": "Save",
+      "saved": "Saved",
+      "directory": "Log directory",
+      "directory_hint": "Read-only, resolved by the app; customizing arrives in a later version.",
+      "directory_unavailable": "The log directory is unavailable."
+    }
   },
   "actions": { "close": "Close", "cancel": "Cancel" },
   "tray": {

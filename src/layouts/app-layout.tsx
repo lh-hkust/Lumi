@@ -4,8 +4,6 @@ import { NavLink, Outlet } from "react-router";
 import { useTranslation } from "react-i18next";
 
 import { appButtonVariants } from "@/components/app/app-button";
-import { LanguageSwitch } from "@/components/language-switch";
-import { ThemeSwitch } from "@/components/theme-switch";
 import { cn } from "@/lib/utils";
 
 // One-screen navigation: narrow left rail + main content area.
@@ -61,11 +59,6 @@ export function AppLayout() {
         </nav>
         <div className="mt-auto flex flex-col gap-1 border-t px-2 py-2">
           <NavItem to="/settings" labelKey="nav.settings" icon={Settings} />
-          {/* Temporary language and theme switches for the T 0.7 / T 0.6
-              pipeline checks; the settings page (T 0.8) replaces them with
-              App* controls. */}
-          <LanguageSwitch />
-          <ThemeSwitch />
         </div>
       </aside>
       <main className="flex min-w-0 flex-1 flex-col overflow-auto bg-background text-foreground">

@@ -28,8 +28,10 @@ export default tseslint.config(
   {
     // Design-system boundary (T 0.6, docs/explanation/design-principles.md):
     // pages and layouts compose App* primitives from @/components/app/* and
-    // must never import the shadcn bases directly. The adapter layer
-    // (src/components/app/) is the only consumer of src/components/ui/*.
+    // must never import the base layer in src/components/ui/* directly —
+    // that layer is the adapter's own consumer surface. AppSelect (T 0.8)
+    // extends the same rule: its base is a styled native <select>
+    // (ui/select.tsx), and pages still only see the App* adapter.
     files: ["src/pages/**/*.{ts,tsx}", "src/layouts/**/*.{ts,tsx}"],
     rules: {
       "no-restricted-imports": [

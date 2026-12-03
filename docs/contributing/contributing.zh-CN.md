@@ -445,6 +445,24 @@ git add -A
 | 签名一致性 | Rust 输出与 Python 原版逐字节对比 | 独立测试用例 |
 | 视觉验证 | 生成 → 渲染 → 截图 → 分析 → 修正 | 截图 + 视觉分析 |
 
+### fixture 与 golden 约定
+
+测试输入与期望输出统一放在 `src-tauri/tests/fixtures/`，约定细节见
+[该目录的 README](../../src-tauri/tests/fixtures/README.md)。要点：
+
+- **用途**：`fixtures/` 存喂给被测代码的输入（URL、请求参数、配置等）；
+  `fixtures/golden/` 存"输出对照表"——被测代码的实际输出与之比对，签名
+  一致性测试（Phase 1 起）即落在此处。
+- **命名**：`snake_case`，按特性加前缀；输入与期望输出靠**同名主干**
+  配对——`fixtures/<主干>.<输入扩展名>` 对 `fixtures/golden/<主干>.<输出
+  扩展名>`，一文件一用例。
+- **引用方式**：测试内优先 `include_str!` / `include_bytes!` 编译期嵌入
+  （文件缺失直接构建失败）；过大或过多时才用运行期 `fs::read`（相对
+  `CARGO_MANIFEST_DIR` 的 `tests/fixtures/...` 路径）。
+- **维护**：golden 文件只能随行为变更同提交显式更新并说明原因；测试
+  不得向该目录写入任何内容；夹具中禁止出现真实 Cookie/Token，一律用
+  合成占位值。
+
 ### 交付流程
 
 每个特性/阶段的完整交付流程：

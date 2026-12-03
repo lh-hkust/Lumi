@@ -14,6 +14,7 @@ import {
   AppDialogTrigger,
 } from "@/components/app/app-dialog";
 import { AppInput } from "@/components/app/app-input";
+import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import { AppSwitch } from "@/components/app/app-switch";
 import {
   AppTable,
@@ -64,6 +65,11 @@ function DemoItem({ label, children }: { label: string; children: ReactNode }) {
 
 export function DesignPage() {
   const { t } = useTranslation();
+  // Options are data with i18n labels — the AppSelect contract pages use.
+  const selectOptions: readonly AppSelectOption[] = [
+    { value: "sample_a", label: t("pages.design.select.option_a") },
+    { value: "sample_b", label: t("pages.design.select.option_b") },
+  ];
   return (
     <section className="flex flex-1 flex-col gap-4 p-6">
       <div>
@@ -147,6 +153,29 @@ export function DesignPage() {
                 {t("pages.design.switch.state_disabled")}
               </label>
               <AppSwitch id="demo-switch-disabled" disabled defaultChecked />
+            </div>
+          </div>
+        </DemoSection>
+
+        <DemoSection title={t("pages.design.sections.select")}>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <div className="grid gap-1.5">
+              <label htmlFor="demo-select-default" className="text-xs text-muted-foreground">
+                {t("pages.design.select.state_default")}
+              </label>
+              <AppSelect id="demo-select-default" options={selectOptions} />
+            </div>
+            <div className="grid gap-1.5">
+              <label htmlFor="demo-select-disabled" className="text-xs text-muted-foreground">
+                {t("pages.design.select.state_disabled")}
+              </label>
+              <AppSelect id="demo-select-disabled" options={selectOptions} disabled />
+            </div>
+            <div className="grid gap-1.5">
+              <label htmlFor="demo-select-invalid" className="text-xs text-muted-foreground">
+                {t("pages.design.select.state_invalid")}
+              </label>
+              <AppSelect id="demo-select-invalid" options={selectOptions} invalid />
             </div>
           </div>
         </DemoSection>
