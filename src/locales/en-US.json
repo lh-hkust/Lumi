@@ -1,0 +1,48 @@
+{
+  "app": {
+    "title": "LumiCatch"
+  },
+  "nav": {
+    "library": "Library",
+    "tasks": "Tasks",
+    "accounts": "Accounts",
+    "schedules": "Schedules",
+    "settings": "Settings"
+  },
+  "pages": {
+    "library": {
+      "title": "Library",
+      "description": "Library placeholder — browsing, filtering, and curating arrive in a later phase."
+    },
+    "tasks": {
+      "title": "Tasks",
+      "description": "Tasks placeholder — run progress and history arrive in a later phase."
+    },
+    "accounts": {
+      "title": "Accounts",
+      "description": "Accounts placeholder — platform account management arrives in a later phase."
+    },
+    "schedules": {
+      "title": "Schedules",
+      "description": "Schedules placeholder — scheduled task management arrives in a later phase."
+    },
+    "settings": {
+      "title": "Settings",
+      "description": "Settings placeholder — global configuration arrives in a later phase."
+    }
+  },
+  "settings": {
+    "language": "Language",
+    "languageOptions": {
+      "zh-CN": "简体中文",
+      "en-US": "English"
+    }
+  },
+  "tray": {
+    "open_main": "Open Main Window",
+    "paste_and_collect": "Paste & Collect",
+    "pause_resume": "Pause / Resume All",
+    "quit": "Quit"
+  },
+  "errors": {}
+}

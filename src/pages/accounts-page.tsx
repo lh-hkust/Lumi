@@ -1,8 +1,11 @@
+import { useTranslation } from "react-i18next";
+
 export function AccountsPage() {
+  const { t } = useTranslation();
   return (
     <section className="flex flex-1 flex-col gap-2 p-6">
-      <h1 className="text-lg font-medium">账号</h1>
-      <p className="text-sm text-muted-foreground">账号占位页——平台账号管理在后续阶段实现。</p>
+      <h1 className="text-lg font-medium">{t("pages.accounts.title")}</h1>
+      <p className="text-sm text-muted-foreground">{t("pages.accounts.description")}</p>
     </section>
   );
 }
