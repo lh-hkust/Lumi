@@ -2161,7 +2161,9 @@ dependencies = [
  "md5",
  "rand",
  "regex",
+ "reqwest",
  "rusqlite",
+ "rustls",
  "serde_json",
  "sm3",
  "tauri",
@@ -2176,6 +2178,7 @@ dependencies = [
  "toml 0.8.2",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]

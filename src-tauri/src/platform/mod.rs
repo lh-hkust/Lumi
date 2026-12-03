@@ -26,9 +26,10 @@ pub mod tiktok;
 pub mod wechat;
 
 pub use contract::{
-    AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, CapabilityFlags, ListRequest,
-    MediaKind, MediaResource, PageBatch, PageCursor, ParsedTarget, PlatformId, TargetKind,
-    TargetKindFlags, TargetRef, WorkId, WorkMeta, WorkType,
+    AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, CapabilityFlags,
+    DeferredCategory, ListRequest, MediaKind, MediaResource, PageBatch, PageCursor, ParsedTarget,
+    PlatformId, ShortLinkFailure, TargetKind, TargetKindFlags, TargetRef, WorkId, WorkMeta,
+    WorkType,
 };
 
 use async_trait::async_trait;

@@ -103,6 +103,32 @@ toml = "~0.8"
 # well-known tool for the day math here.
 chrono = "~0.4"
 
+# T 1.3 douyin URL parser (FR-DL-01 识别): short-link 302 expansion needs
+# an HTTP client. Pinned to ~0.13: reqwest 0.13.3 is already resolved in
+# the lock through tauri-plugin-updater, so this adds no new crates, and
+# the build gate is this repo's own toolchain — rustc 1.87 via
+# scripts/check.sh, which compiles the whole tree including this dep.
+# Feature set mirrors
+# the updater's declaration: rustls-no-provider keeps the crypto-provider
+# choice with the caller (the adapter installs ring, exactly like the
+# updater does) instead of pulling reqwest's aws-lc-rs default — that
+# would drop a C-based crate into the Windows build for nothing.
+# Redirects are followed manually by the parser itself so the hop budget
+# doubles as loop detection (see platform/douyin/url.rs).
+reqwest = { version = "~0.13", default-features = false, features = ["rustls-no-provider"] }
+
+# T 1.3: URL grammar for the douyin link shapes — parsing pasted text,
+# normalizing scheme/host case, joining redirect `Location` headers.
+# Already resolved in the lock through tauri (2.5.x); no new crates.
+url = "~2.5"
+
+# T 1.3: the ring crypto provider for the shared rustls-no-provider TLS
+# stack above — the same declaration tauri-plugin-updater carries
+# (default-features off, ring only), so the lock stays untouched.
+# platform/douyin/url.rs installs it process-default before building the
+# expansion client, mirroring the updater plugin.
+rustls = { version = "~0.23", default-features = false, features = ["ring"] }
+
 # T 0.4 tray menu i18n: parses the locale JSON documents the frontend also
 # consumes (src/locales/*.json, embedded at compile time via include_str!).
 # Only `serde_json::Value` navigation is used — no derive needed. Already

@@ -71,9 +71,16 @@ byte-exact golden files remain reserved for the signature engine
 (T 1.3+), whose "Rust output vs. Python original" comparison is a byte
 string — see `golden/README.md`.
 
+The douyin URL parser suite (T 1.3, FR-DL-01-A1) adds
+`douyin_short_link_share.json`: a synthetic share text and the redirect
+chain the local mock HTTP server answers with (the test substitutes the
+listener port for `{{port}}`); the expected target is asserted
+structurally in `src-tauri/tests/douyin_url_parser.rs`.
+
 ```
 tests/fixtures/
 ├── README.md                           ← this file
+├── douyin_short_link_share.json       ← douyin: share text + mock 302 chain (T 1.3)
 ├── mock_work_video.json               ← mock platform: video work detail
 ├── mock_work_gallery.json             ← mock platform: gallery work detail
 ├── mock_work_watermarked.json        ← mock platform: watermarked-only work

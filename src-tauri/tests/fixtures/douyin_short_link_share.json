@@ -1,0 +1,14 @@
+{
+  "$comment": "FR-DL-01-A1 fixture: a synthetic douyin share text carrying a short link, plus the resolution chain the offline mock answers with. '{{port}}' is substituted with the local mock server's port by the test. Two offline accommodations, neither of which recognition sees (it is host-based): the links are http:// (the mock speaks no TLS) and carry an explicit port (reqwest's DNS override only remaps the IP — a URL's own port always wins). A real share text looks the same over https and without a port. Ids are synthetic placeholders (fixtures README: no real credentials or captured data).",
+  "share_text": "8.92 pQk:/ 05/28 【示例视频】这个视频真不错，看看 http://v.douyin.com:{{port}}/iR2ABCD/ 复制此链接打开抖音",
+  "short_host": "v.douyin.com",
+  "short_path": "/iR2ABCD/",
+  "redirect_chain": [
+    "http://www.iesdouyin.com:{{port}}/share/video/7301929012345678901/",
+    "http://www.douyin.com:{{port}}/video/7301929012345678901/?from=share"
+  ],
+  "expected": {
+    "kind": "single_work",
+    "work_id": "7301929012345678901"
+  }
+}

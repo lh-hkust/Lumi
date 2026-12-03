@@ -527,6 +527,65 @@ impl PageCursor {
 }
 
 // ---------------------------------------------------------------------------
+// Parse-side link conditions (T 1.3)
+// ---------------------------------------------------------------------------
+
+/// Why a share short link could not be expanded to its target URL (短链展开
+/// 失败原因, T 1.3): the sub-cause [`AdapterError::ShortLinkUnresolved`]
+/// carries, so the smart bar's inline hint (J1-E1) can name the failure
+/// instead of degrading every expansion problem to a network error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShortLinkFailure {
+    /// A transport-level failure (网络错): connection refused/reset, DNS,
+    /// timeout — the only retryable cause, like `AdapterError::Network`.
+    Network,
+    /// The first hop answered without a redirect (非 302): a share short
+    /// link must redirect, so a direct 200/404/… answer marks a dead or
+    /// non-share link.
+    NotARedirect,
+    /// A redirect hop carried no usable `Location` header (无 Location).
+    MissingLocation,
+    /// The redirect chain exceeded the expansion hop threshold (跳转循环).
+    RedirectLoop,
+}
+
+/// The category of a link an adapter recognized with its id but cannot
+/// offer as a download target in this version — the payload
+/// [`AdapterError::DeferredTarget`] carries.
+///
+/// M1 口径 (T 1.3, phase-1 review ruling): the [`TargetKind`] vocabulary
+/// (the seven kinds, UL #5) has no collection/music-page entry in M1 —
+/// their full support lands in Phase 2 with the J2 batch variants. The
+/// douyin parser still recognizes those link shapes and extracts their
+/// ids, so this category lets the UI answer precisely ("合集收藏将在批量
+/// 版本支持") instead of the generic 不支持的链接.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeferredCategory {
+    /// A collection/playlist page (合集; douyin: `collection`/`mix` id).
+    Collection,
+    /// A music page (音乐页; douyin: music id).
+    MusicPage,
+}
+
+impl DeferredCategory {
+    /// The stable snake_case code (`collection`, `music_page`) — the i18n
+    /// parameter for category-specific copy.
+    pub fn code(self) -> &'static str {
+        match self {
+            DeferredCategory::Collection => "collection",
+            DeferredCategory::MusicPage => "music_page",
+        }
+    }
+}
+
+// Log-side rendering only; user-facing copy comes from the i18n keys.
+impl fmt::Display for DeferredCategory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Session supply (UL #4)
 // ---------------------------------------------------------------------------
 
@@ -576,7 +635,10 @@ impl fmt::Debug for AdapterSession {
 /// these variants — no platform-native error type or raw code crosses
 /// the boundary. The variant set mirrors the interaction spec's error
 /// table; disk-side failures (`DiskFull`/`DiskError`) are deliberately
-/// absent: they never originate inside a platform adapter.
+/// absent: they never originate inside a platform adapter. T 1.3 adds
+/// the parse-side pair `ShortLinkUnresolved`/`DeferredTarget` — link
+/// conditions the smart bar surfaces inline — as additive evolution of
+/// this contract.
 ///
 /// User-facing copy never comes from here: each variant carries a stable
 /// snake_case [`code`](AdapterError::code) mapping one-to-one to the
@@ -664,6 +726,43 @@ pub enum AdapterError {
         url: String,
     },
 
+    /// A share short link was claimed but did not resolve to a target URL
+    /// (短链展开失败, T 1.3): the 302 round-trip that expands it (douyin:
+    /// `v.douyin.com/…` → work page) failed for a named
+    /// [`reason`](ShortLinkFailure). ERR-01: retryable only when the
+    /// transport failed; a dead link or a redirect loop never silently
+    /// retries.
+    #[error("short link {url} on {platform} did not resolve ({reason:?})")]
+    ShortLinkUnresolved {
+        /// The platform the short link belongs to.
+        platform: PlatformId,
+        /// The short link that failed, echoed next to the inline hint.
+        url: String,
+        /// The named sub-cause.
+        reason: ShortLinkFailure,
+    },
+
+    /// The link was recognized and its id extracted, but it names a target
+    /// this version does not support (已识别但本版本不支持的收藏目标, T 1.3 M1
+    /// 口径): distinct from [`AdapterError::UnsupportedLink`] — recognition
+    /// succeeded, so the UI can say precisely what was found and when its
+    /// support lands (e.g. "合集收藏将在批量版本支持") instead of the generic
+    /// 不支持的链接. Final: support arrives with a later version, never
+    /// with a retry.
+    #[error(
+        "{category} target {target_id} on {platform} recognized but not supported in this version"
+    )]
+    DeferredTarget {
+        /// The platform the link belongs to.
+        platform: PlatformId,
+        /// The recognized link, echoed next to the inline hint.
+        url: String,
+        /// What was recognized.
+        category: DeferredCategory,
+        /// The extracted id (douyin: collection/music id).
+        target_id: String,
+    },
+
     /// Signing a platform request failed (签名失败) — auto-retried;
     /// consecutive failures surface as feedback (telemetry default off).
     #[error("signing a {platform} request failed: {detail}")]
@@ -691,6 +790,8 @@ impl AdapterError {
             AdapterError::TargetNotPublic { .. } => "target_not_public",
             AdapterError::TargetNotFound { .. } => "target_not_found",
             AdapterError::UnsupportedLink { .. } => "unsupported_link",
+            AdapterError::ShortLinkUnresolved { .. } => "short_link_unresolved",
+            AdapterError::DeferredTarget { .. } => "deferred_target",
             AdapterError::SignFailure { .. } => "sign_failure",
         }
     }
@@ -698,13 +799,20 @@ impl AdapterError {
     /// ERR-01 grouping: Network / RateLimited / SignFailure are
     /// auto-retryable with backoff. Every other variant is final for
     /// the item it failed on (ERR-02), except `LoginExpired`, which
-    /// stops the run and asks for a re-login (ERR-04).
+    /// stops the run and asks for a re-login (ERR-04). A short link
+    /// that failed to expand retries only when the transport failed
+    /// (`ShortLinkUnresolved` with `Network`); dead links and redirect
+    /// loops are final.
     pub fn is_retryable(&self) -> bool {
         matches!(
             self,
             AdapterError::Network { .. }
                 | AdapterError::RateLimited { .. }
                 | AdapterError::SignFailure { .. }
+                | AdapterError::ShortLinkUnresolved {
+                    reason: ShortLinkFailure::Network,
+                    ..
+                }
         )
     }
 }
