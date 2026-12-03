@@ -1,0 +1,6 @@
+{
+  "status": "error",
+  "error_code": 42900,
+  "message": "请求过于频繁",
+  "retry_after_seconds": 30
+}

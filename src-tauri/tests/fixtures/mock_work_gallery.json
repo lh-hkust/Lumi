@@ -1,0 +1,33 @@
+{
+  "status": "ok",
+  "item": {
+    "id": "w-002",
+    "type": "gallery",
+    "title": "示例图集作品",
+    "desc": null,
+    "cover": "https://cdn.mock.example/w-002/cover.jpg",
+    "create_time": 1760000200,
+    "author": {
+      "id": "a-002",
+      "nickname": "另一位示例作者",
+      "avatar": null
+    },
+    "media": [
+      {
+        "type": "image",
+        "url": "https://cdn.mock.example/w-002/1.jpg",
+        "position": 1
+      },
+      {
+        "type": "image",
+        "url": "https://cdn.mock.example/w-002/2.jpg",
+        "position": 2
+      },
+      {
+        "type": "image",
+        "url": "https://cdn.mock.example/w-002/3.jpg",
+        "position": 3
+      }
+    ]
+  }
+}

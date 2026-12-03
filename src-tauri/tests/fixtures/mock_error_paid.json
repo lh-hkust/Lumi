@@ -1,0 +1,6 @@
+{
+  "status": "error",
+  "error_code": 40001,
+  "message": "该作品为付费内容",
+  "work_id": "w-paid"
+}

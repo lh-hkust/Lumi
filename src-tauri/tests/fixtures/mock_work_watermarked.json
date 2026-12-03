@@ -1,0 +1,24 @@
+{
+  "status": "ok",
+  "item": {
+    "id": "w-007",
+    "type": "video",
+    "title": "仅有水印地址的作品",
+    "desc": "无水印地址不可用，降级采集水印流并标注",
+    "cover": "https://cdn.mock.example/w-007/cover.jpg",
+    "create_time": 1760000700,
+    "author": {
+      "id": "a-004",
+      "nickname": "水印示例作者",
+      "avatar": "https://cdn.mock.example/a-004/avatar.jpg"
+    },
+    "media": [
+      {
+        "type": "video",
+        "url": "https://cdn.mock.example/w-007/video-watermarked.mp4",
+        "quality": "720p",
+        "watermarked": true
+      }
+    ]
+  }
+}

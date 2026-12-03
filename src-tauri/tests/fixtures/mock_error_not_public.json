@@ -1,0 +1,6 @@
+{
+  "status": "error",
+  "error_code": 40300,
+  "message": "对方未公开点赞列表",
+  "kind": "author_likes"
+}

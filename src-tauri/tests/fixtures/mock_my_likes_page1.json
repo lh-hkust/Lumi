@@ -1,0 +1,27 @@
+{
+  "status": "ok",
+  "has_more": false,
+  "next_cursor": null,
+  "items": [
+    {
+      "id": "w-006",
+      "type": "video",
+      "title": "我的点赞列表作品",
+      "desc": null,
+      "cover": "https://cdn.mock.example/w-006/cover.jpg",
+      "create_time": 1760000600,
+      "author": {
+        "id": "a-003",
+        "nickname": "第三位示例作者",
+        "avatar": "https://cdn.mock.example/a-003/avatar.jpg"
+      },
+      "media": [
+        {
+          "type": "video",
+          "url": "https://cdn.mock.example/w-006/video.mp4",
+          "quality": "1080p"
+        }
+      ]
+    }
+  ]
+}

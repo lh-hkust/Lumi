@@ -1,0 +1,27 @@
+{
+  "status": "ok",
+  "has_more": false,
+  "next_cursor": null,
+  "items": [
+    {
+      "id": "w-005",
+      "type": "video",
+      "title": "作者作品列表第二页之一",
+      "desc": null,
+      "cover": "https://cdn.mock.example/w-005/cover.jpg",
+      "create_time": 1760000500,
+      "author": {
+        "id": "a-001",
+        "nickname": "拾光示例作者",
+        "avatar": "https://cdn.mock.example/a-001/avatar.jpg"
+      },
+      "media": [
+        {
+          "type": "video",
+          "url": "https://cdn.mock.example/w-005/video.mp4",
+          "quality": "1080p"
+        }
+      ]
+    }
+  ]
+}

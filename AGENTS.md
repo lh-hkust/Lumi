@@ -8,7 +8,7 @@ LumiCatch（拾光）：桌面端社交平台作品收藏器。用户粘贴链�
 - **纯 Rust 单进程**：Tauri v2 + Rust 核心引擎，无 Python、无 sidecar、无额外端口。签名算法是 Rust 原生实现，盐值从 `sign_config.toml` 加载，换盐改配置文件即可。
 - **Cookie 获取用 Tauri WebView**，不依赖 Playwright。Cookie 加密存储在 SQLite，不以明文落盘。
 - **后台任务不阻塞 UI**：所有耗时操作走 tokio 异步，UI 通过 Tauri IPC 获取进度。下载/签名/文件 I/O 永远不在渲染线程执行。
-- **平台插件是唯一扩展点**：新平台 = 新 `PlatformDownloader` trait 实现 + URL 解析器，不改核心下载/存储/队列逻辑。
+- **平台插件是唯一扩展点**：新平台 = 新 `PlatformAdapter` trait 实现 + URL 解析器，不改核心下载/存储/队列逻辑。
 
 ## Commands
 

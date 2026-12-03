@@ -1,0 +1,6 @@
+{
+  "status": "error",
+  "error_code": 40400,
+  "message": "作品不存在",
+  "work_id": "w-deleted"
+}

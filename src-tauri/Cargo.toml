@@ -71,6 +71,14 @@ tracing-subscriber = { version = "~0.3", features = ["env-filter", "registry"] }
 # choke point every log line passes through before reaching a sink.
 regex = "~1.11"
 
+# T 1.1 platform adapter contract (FR-PL-06): `#[async_trait]` gives the
+# PlatformAdapter trait dyn-compatible async methods, so the adapter
+# registry can hold `Box<dyn PlatformAdapter>` — the hand-written
+# boxed-future alternative is exactly what this macro emits. MSRV 1.56,
+# well below this repo's rustc 1.87 baseline; already in the dependency
+# tree through tauri's plugins, so no new crates enter the lock.
+async-trait = "~0.1"
+
 # Civil-date arithmetic for the daily file names and retention sweep
 # (parsing `app-YYYY-MM-DD.log`, day-delta cutoffs) and crash-entry
 # timestamps; chrono's signed Date/Duration API is the boring,
@@ -95,6 +103,14 @@ tauri-plugin-clipboard-manager = "~2.3"
 # builds: dev-dependencies only participate when building tests and
 # examples. Dev-only: never compiled into shipped builds.
 tauri = { version = "~2.11", features = ["test"] }
+
+# T 1.1 adapter contract suite: drives the async PlatformAdapter methods
+# (`#[tokio::test]` needs "rt" + "macros"; the single-thread runtime is
+# enough — the suite spawns nothing). The "macros" feature brings in the
+# dev-only tokio-macros proc-macro crate (see Cargo.lock) — dev
+# dependencies never reach shipped builds. The minor stays pinned to the
+# version already resolved in the lock (via tauri).
+tokio = { version = "~1.53", features = ["rt", "macros"] }
 
 [profile.dev]
 incremental = true

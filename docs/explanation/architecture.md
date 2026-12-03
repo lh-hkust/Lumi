@@ -36,7 +36,7 @@
 
 1. **静默优先**：程序默认后台运行（系统托盘），关闭窗口 = 最小化到托盘。仅托盘运行时内存 <80MB、CPU <1%。
 
-2. **平台插件是唯一扩展点**：新平台 = 新 `PlatformDownloader` trait 实现 + URL 解析器 + 签名适配（如需），不改核心下载/存储/队列逻辑。
+2. **平台插件是唯一扩展点**：新平台 = 新 `PlatformAdapter` trait 实现 + URL 解析器 + 签名适配（如需），不改核心下载/存储/队列逻辑（接入轨见 `src-tauri/src/platform/mod.rs` 与契约测试 `src-tauri/tests/platform_contract.rs`）。
 
 3. **签名盐值是配置，不是代码**：`sign_config.toml` 外部化盐值和平台参数，换盐改配置文件无需重新编译。
 
@@ -69,7 +69,7 @@ src-tauri/
 │   │   └── file_manager.rs    # 文件管理
 │   ├── account/               # 账号管理
 │   ├── platform/              # 平台插件
-│   │   ├── mod.rs             # PlatformDownloader trait
+│   │   ├── mod.rs             # PlatformAdapter trait + 适配器注册表
 │   │   ├── douyin/            # 抖音（含签名引擎）
 │   │   │   └── sign/          # Rust 原生签名
 │   │   ├── tiktok/

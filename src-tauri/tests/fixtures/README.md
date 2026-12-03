@@ -59,11 +59,33 @@ embed.
   their inputs in code for exactly this reason).
 - UTF-8, LF line endings, no BOM.
 
-## Example structure (no real vectors yet)
+## Current structure
+
+The platform-adapter contract suite (T 1.1, FR-PL-06) landed the first
+real fixture family: `mock_*.json` — raw responses of the mock platform
+that stands in for a newly integrated adapter (work details, including
+the watermarked-only fallback case of FR-DL-10-A2; listing pages; raw
+error bodies). Expected outputs are asserted structurally in
+`src-tauri/tests/platform_contract.rs`, so a failure names the field;
+byte-exact golden files remain reserved for the signature engine
+(T 1.3+), whose "Rust output vs. Python original" comparison is a byte
+string — see `golden/README.md`.
 
 ```
 tests/fixtures/
-├── README.md                          ← this file
+├── README.md                           ← this file
+├── mock_work_video.json               ← mock platform: video work detail
+├── mock_work_gallery.json             ← mock platform: gallery work detail
+├── mock_work_watermarked.json        ← mock platform: watermarked-only work
+├── mock_author_posts_page1.json      ← mock platform: listing page (has_more)
+├── mock_author_posts_page2.json      ← mock platform: listing page (end)
+├── mock_my_likes_page1.json             ← mock platform: account-likes page
+├── mock_error_paid.json                ← raw error bodies → AdapterError
+├── mock_error_drm.json                    (anti-corruption translation,
+├── mock_error_rate_limited.json           pinned by the contract suite)
+├── mock_error_not_found.json
+├── mock_error_login.json
+├── mock_error_not_public.json
 └── golden/
     ├── README.md                      ← the golden-side notes below
     └── (Phase 1) sign_request_basic.txt   ← expected output for

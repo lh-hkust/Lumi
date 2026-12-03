@@ -1,0 +1,52 @@
+{
+  "status": "ok",
+  "has_more": true,
+  "next_cursor": "p2",
+  "items": [
+    {
+      "id": "w-003",
+      "type": "video",
+      "title": "作者作品列表第一页之一",
+      "desc": null,
+      "cover": "https://cdn.mock.example/w-003/cover.jpg",
+      "create_time": 1760000300,
+      "author": {
+        "id": "a-001",
+        "nickname": "拾光示例作者",
+        "avatar": "https://cdn.mock.example/a-001/avatar.jpg"
+      },
+      "media": [
+        {
+          "type": "video",
+          "url": "https://cdn.mock.example/w-003/video.mp4",
+          "quality": "720p"
+        }
+      ]
+    },
+    {
+      "id": "w-004",
+      "type": "gallery",
+      "title": "作者作品列表第一页之二",
+      "desc": "图集作品",
+      "cover": "https://cdn.mock.example/w-004/cover.jpg",
+      "create_time": 1760000400,
+      "author": {
+        "id": "a-001",
+        "nickname": "拾光示例作者",
+        "avatar": "https://cdn.mock.example/a-001/avatar.jpg"
+      },
+      "media": [
+        {
+          "type": "image",
+          "url": "https://cdn.mock.example/w-004/1.jpg",
+          "position": 1
+        },
+        {
+          "type": "image",
+          "url": "https://cdn.mock.example/w-004/2.jpg",
+          "position": 2
+        }
+      ]
+    }
+  ]
+}

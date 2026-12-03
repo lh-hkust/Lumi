@@ -1,0 +1,29 @@
+{
+  "status": "ok",
+  "item": {
+    "id": "w-001",
+    "type": "video",
+    "title": "示例视频作品",
+    "desc": "mock 平台的示例视频作品",
+    "cover": "https://cdn.mock.example/w-001/cover.jpg",
+    "create_time": 1760000100,
+    "author": {
+      "id": "a-001",
+      "nickname": "拾光示例作者",
+      "avatar": "https://cdn.mock.example/a-001/avatar.jpg"
+    },
+    "media": [
+      {
+        "type": "video",
+        "url": "https://cdn.mock.example/w-001/video.mp4",
+        "quality": "1080p",
+        "watermarked": false
+      },
+      {
+        "type": "audio",
+        "url": "https://cdn.mock.example/w-001/audio.m4a",
+        "quality": "standard"
+      }
+    ]
+  }
+}

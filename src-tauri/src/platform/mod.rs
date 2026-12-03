@@ -1,17 +1,168 @@
-//! Platform plugin layer — the only extension point of the engine.
+//! Platform plugin layer — the engine's only extension point (AGENTS.md)
+//! and the PlatformAdapter bounded context's module root (context map).
 //!
-//! Adding a platform = a new [`PlatformDownloader`] implementation plus a
-//! URL parser (and a signature adapter where needed), without touching the
-//! core download/storage/queue logic.
+//! # 新平台接入轨 (the new-platform on-rail)
+//!
+//! Integrating a platform touches **one** context only — this one
+//! (FR-PL-06; context map's extension commitment):
+//!
+//! 1. create `platform/<name>/` implementing [`PlatformAdapter`] below:
+//!    URL parsing, API client, metadata normalization, signing when
+//!    needed (salts come from `sign_config.toml`, never hardcoded);
+//! 2. register it — the [`AdapterRegistry`] in this file is the *only*
+//!    existing file a new platform is allowed to touch;
+//! 3. pass the adapter contract suite (`tests/platform_contract.rs`):
+//!    fixed fixture inputs must produce the standard
+//!    [`WorkMeta`]/[`PageBatch`]/[`AdapterError`] outputs.
+//!
+//! Scheduling, acquisition, library, account, and the UI stay untouched
+//! (FR-PL-06-A2): platform differences surface exclusively through each
+//! adapter's [`CapabilityFlags`] declaration, which the UI trims its
+//! options against.
 
+pub mod contract;
 pub mod douyin;
 pub mod tiktok;
 pub mod wechat;
 
-/// Anti-corruption adapter that shields platform differences from the core:
-/// URL parsing, API access, signing, and metadata normalization.
+pub use contract::{
+    AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, CapabilityFlags, ListRequest,
+    MediaKind, MediaResource, PageBatch, PageCursor, ParsedTarget, PlatformId, TargetKind,
+    TargetKindFlags, TargetRef, WorkId, WorkMeta, WorkType,
+};
+
+use async_trait::async_trait;
+
+/// The platform adapter (平台适配器, UL #18): the anti-corruption
+/// boundary that shields platform differences from the core engine —
+/// URL parsing, API access, signing, and metadata normalization live
+/// behind it, and only platform-neutral contract types cross out.
 ///
-/// This is the Phase-1 contract skeleton — methods (URL resolution, work
-/// metadata fetching, incremental cursors) land with the first platform
-/// implementation. No behavior yet.
-pub trait PlatformDownloader {}
+/// Implementations are stateless (context map: no adapter-owned storage;
+/// signing parameters read `sign_config.toml`), `Send + Sync` so one
+/// instance serves every tokio task, and receive sessions per call from
+/// the Identity context — an adapter never holds Cookie storage (UL #4).
+#[async_trait]
+pub trait PlatformAdapter: Send + Sync {
+    /// The platform this adapter serves.
+    fn platform(&self) -> PlatformId;
+
+    /// The capability declaration; the UI trims target options against
+    /// it, so no platform branch ever appears in UI code.
+    fn capabilities(&self) -> &CapabilityFlags;
+
+    /// Whether this adapter claims the URL — the cheap check (scheme or
+    /// host) the registry routes by. Claiming implies `parse_url` accepts
+    /// the URL or explains why not.
+    fn can_parse(&self, url: &str) -> bool;
+
+    /// Parses a supported URL into a normalized target — the identity
+    /// half of a download target (UL #5). Short links that need a network
+    /// round-trip to resolve may await inside.
+    async fn parse_url(&self, url: &str) -> Result<ParsedTarget, AdapterError>;
+
+    /// Collects one work's normalized metadata (采集 — the fetch half of
+    /// the pipeline: metadata and play addresses; writing bytes to disk
+    /// is the download half, further down the pipeline).
+    async fn fetch_work_meta(
+        &self,
+        work_id: &WorkId,
+        session: Option<&AdapterSession>,
+    ) -> Result<WorkMeta, AdapterError>;
+
+    /// Collects one page of a listing target (翻页采集). `cursor` is
+    /// `None` for the first page and the previous batch's `next_cursor`
+    /// afterwards; a `None` in the returned batch marks the listing's
+    /// end.
+    async fn list_page(
+        &self,
+        target: &ListRequest,
+        cursor: Option<PageCursor>,
+        session: Option<&AdapterSession>,
+    ) -> Result<PageBatch, AdapterError>;
+}
+
+/// The adapter registry — the single existing file a new platform's
+/// integration touches (on-rail step 2 above).
+///
+/// Holds every registered [`PlatformAdapter`] and routes either by URL
+/// claim (registration order is the precedence order) or by platform id.
+/// The pipeline and the UI resolve platforms only through it. Douyin,
+/// TikTok, and WeChat are skeleton modules until their adapters land —
+/// douyin in Phase 1 (T 1.3/T 1.4), TikTok and WeChat in Phase 5
+/// (FR-PL-02/03) — nothing is registered yet; the first real adapter
+/// adds its `register` call in the wiring that builds the app's registry.
+#[derive(Default)]
+pub struct AdapterRegistry {
+    adapters: Vec<Box<dyn PlatformAdapter>>,
+}
+
+impl AdapterRegistry {
+    /// An empty registry; adapters join in wiring order.
+    pub fn new() -> Self {
+        Self {
+            adapters: Vec::new(),
+        }
+    }
+
+    /// Registers an adapter for its platform. Panics if the platform id
+    /// is already taken: two adapters for one platform is a wiring bug
+    /// that must fail fast at startup, not a runtime condition.
+    pub fn register(&mut self, adapter: Box<dyn PlatformAdapter>) {
+        let platform = adapter.platform();
+        assert!(
+            self.get(platform).is_none(),
+            "duplicate platform adapter registration for {platform}"
+        );
+        self.adapters.push(adapter);
+    }
+
+    /// The adapter claiming this URL, first in registration order.
+    pub fn find_by_url(&self, url: &str) -> Option<&dyn PlatformAdapter> {
+        self.adapters
+            .iter()
+            .find(|adapter| adapter.can_parse(url))
+            .map(|adapter| &**adapter)
+    }
+
+    /// The adapter serving a platform id.
+    pub fn get(&self, platform: PlatformId) -> Option<&dyn PlatformAdapter> {
+        self.adapters
+            .iter()
+            .find(|adapter| adapter.platform() == platform)
+            .map(|adapter| &**adapter)
+    }
+
+    /// Routes a pasted URL to its adapter and parses it — the smart
+    /// bar's input-validation entry. [`AdapterError::UnsupportedLink`]
+    /// carries the input when no registered adapter claims it.
+    pub async fn parse_url(&self, url: &str) -> Result<ParsedTarget, AdapterError> {
+        match self.find_by_url(url) {
+            Some(adapter) => adapter.parse_url(url).await,
+            None => Err(AdapterError::UnsupportedLink {
+                url: url.to_owned(),
+            }),
+        }
+    }
+
+    /// The capability declaration of a platform, for UI option
+    /// trimming.
+    pub fn capabilities(&self, platform: PlatformId) -> Option<&CapabilityFlags> {
+        self.get(platform).map(|adapter| adapter.capabilities())
+    }
+
+    /// Every registered platform, in registration order.
+    pub fn platforms(&self) -> impl Iterator<Item = PlatformId> + '_ {
+        self.adapters.iter().map(|adapter| adapter.platform())
+    }
+
+    /// The number of registered adapters.
+    pub fn len(&self) -> usize {
+        self.adapters.len()
+    }
+
+    /// Whether no adapter is registered.
+    pub fn is_empty(&self) -> bool {
+        self.adapters.is_empty()
+    }
+}
