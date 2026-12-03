@@ -1,4 +1,4 @@
-//! Build script: tauri resource generation plus test-executable manifests.
+//! Build script: tauri resource generation plus test-executable support.
 
 /// Common-Controls v6 dependency for test executables.
 ///
@@ -28,9 +28,44 @@ const COMMON_CONTROLS_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft
 
 fn main() {
     tauri_build::build();
-
+    mirror_webview2_loader_into_deps();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_test_manifest();
+    }
+}
+
+/// `tauri_build::build()` places `WebView2Loader.dll` next to the main
+/// binary in `target/<profile>/`, but `cargo test` binaries live in
+/// `target/<profile>/deps/` and the Windows loader never searches the
+/// parent directory — unit tests then die with STATUS_ENTRYPOINT_NOT_FOUND
+/// before `main` runs. Mirror the DLL into `deps/` so test binaries can
+/// resolve it. No-op on non-Windows hosts and when the DLL has not been
+/// placed yet; a failed copy only downgrades to the loader error and is
+/// reported on stderr, never failing the build.
+fn mirror_webview2_loader_into_deps() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    // OUT_DIR = <target>/<profile>/build/<pkg>-<hash>/out
+    let profile_dir = match std::env::var("OUT_DIR").ok().and_then(|out_dir| {
+        std::path::Path::new(&out_dir)
+            .ancestors()
+            .nth(3)
+            .map(std::path::Path::to_path_buf)
+    }) {
+        Some(profile_dir) => profile_dir,
+        None => return,
+    };
+    let source = profile_dir.join("WebView2Loader.dll");
+    let deps_dir = profile_dir.join("deps");
+    if !source.is_file() || !deps_dir.is_dir() {
+        return;
+    }
+    if let Err(error) = std::fs::copy(&source, deps_dir.join("WebView2Loader.dll")) {
+        eprintln!(
+            "warning: could not mirror WebView2Loader.dll into deps/ ({error}); \
+             cargo test binaries may fail to load"
+        );
     }
 }
 

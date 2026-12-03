@@ -26,11 +26,18 @@ embed-resource = "~3.0"
 # instead of the app. The npm side is pinned to ~2.11 in package.json.
 tauri = { version = "~2.11", features = [] }
 
+# Single-instance lock (T 0.2 / FR-SH-13): a second launch focuses the
+# existing main window and exits the new process. Rust-only plugin — no npm
+# counterpart is needed. Pinned to ~2.4: the 2.5 line raises MSRV to rustc
+# 1.90 (this toolchain is 1.87) while 2.4.5 requires tauri ^2.10, which our
+# ~2.11 pin satisfies; move to ~2.5 together with the toolchain upgrade.
+tauri-plugin-single-instance = "~2.4"
+
 # Phase-4 plugins: declared but deliberately NOT registered in the builder
 # (disabled). Minor versions are locked (`~`) — plugin upgrades must go
 # through a dedicated PR with a full `scripts/check.sh` run.
 #   - autostart / updater / notification / clipboard-manager → Phase 4
-# single-instance (T 0.2) and tray (T 0.4) are added by their own tasks.
+# tray (T 0.4) is added by its own task.
 # Version floor note: the local toolchain is rustc 1.87, so the stack is
 # pinned to the newest minors whose MSRV is <= 1.87 (tauri 2.12+ needs
 # rustc 1.90). Revisit the pins together with a toolchain upgrade.
@@ -49,14 +56,16 @@ tauri-plugin-updater = "~2.12"
 tauri-plugin-notification = "~2.4"
 tauri-plugin-clipboard-manager = "~2.3"
 
+[dev-dependencies]
+# Enables the tauri::test mock runtime, so both the single-instance focus
+# path (T 0.2) and the IPC commands (T 0.3) are unit-testable by direct
+# call, without a WebView. Feature unification keeps "test" out of normal
+# builds: dev-dependencies only participate when building tests and
+# examples. Dev-only: never compiled into shipped builds.
+tauri = { version = "~2.11", features = ["test"] }
+
 [profile.dev]
 incremental = true
-
-[dev-dependencies]
-# Mock runtime for direct-calling IPC commands in tests (tauri::test).
-# Feature unification keeps "test" out of normal builds: dev-dependencies
-# only participate when building tests and examples.
-tauri = { version = "~2.11", features = ["test"] }
 
 [profile.release]
 codegen-units = 1

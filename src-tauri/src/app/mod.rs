@@ -1,8 +1,14 @@
 //! Application lifecycle, configuration, and single-instance ownership.
 //!
-//! The startup flow converges here. Later phases extend `run` with the
-//! initialization order: logging (T 0.5) → config (T 0.3) → tray (T 0.4),
-//! followed by single-instance locking (T 0.2).
+//! The startup flow converges here: [`startup::run_startup_sequence`]
+//! runs the fixed init order (logging → config → tray), then the Tauri
+//! builder is assembled — single-instance first — and run. Window close
+//! keeps Tauri's default behavior for now (direct exit); the exit-guard
+//! interface that later phases will consult lives in [`shutdown`].
+
+pub mod shutdown;
+pub mod single_instance;
+pub mod startup;
 
 use std::fs;
 
@@ -18,13 +24,20 @@ const DB_FILE_NAME: &str = "lumicatch.db";
 /// Build and run the Tauri application shell.
 ///
 /// Startup failure is unrecoverable, so the error is surfaced via `expect`
-/// instead of being swallowed; once the logging layer exists it will also
-/// be reported there.
+/// instead of being swallowed; once the logging layer exists (T 0.5) it
+/// will also be reported there.
 pub fn run() {
+    // Fixed init order: logging → config → tray (placeholder steps until
+    // T 0.5 / T 0.4 fill them in — see startup.rs).
+    startup::run_startup_sequence();
+
     tauri::Builder::default()
+        // Single-instance must be the FIRST registered plugin so a second
+        // launch exits before other plugins initialize (FR-SH-13).
+        .plugin(single_instance::plugin())
         // T 0.3: settings storage as managed state. Keep this wiring
-        // minimal — T 0.2 owns the startup sequence and later phases
-        // extend the init order (logging → config → tray).
+        // minimal — later phases extend the init order
+        // (logging → config → tray).
         .setup(init_storage_state)
         .invoke_handler(tauri::generate_handler![
             crate::ui::settings::get_setting,
