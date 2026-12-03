@@ -19,6 +19,12 @@
 - **定时增量**：固定频率 + 闲时自动调度，增量下载新作品
 - **本地管理**：SQLite + Manifest + 文件系统三层管理，卸载重装可导入恢复
 
+## 当前状态 / Current Status
+
+**v0.1.0（M0 基础设施）已交付**：应用壳可启动、系统托盘常驻、关闭到托盘、单实例锁定、中英双语即时切换、设置页（语言/主题/日志）、按日脱敏日志、设计系统三层（App\* 原语）、`./scripts/check.sh` 全量本地门禁。下载/签名/收藏库等业务能力自 M1（v0.2.0）起交付——上表"核心特性"为目标态全景。变更明细见 [CHANGELOG.md](CHANGELOG.md)。
+
+**v0.1.0 (M0 foundations) delivered**: runnable shell, system tray with close-to-tray, single instance, instant zh/en switching, settings page, redacted daily logs, the three-layer design system, and the full local `./scripts/check.sh` gate. Download / signing / library features arrive from M1 (v0.2.0) — the "core features" above describe the end state. See [CHANGELOG.md](CHANGELOG.md).
+
 ## 三条上手路径
 
 **用户** —— 装好就用

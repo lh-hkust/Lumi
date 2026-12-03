@@ -265,7 +265,9 @@ main
 ./scripts/check.sh
 ```
 
-脚本按顺序执行：`cargo fmt --check` → `cargo clippy -- -D warnings` → `cargo test` → `pnpm test`（如涉及 UI 层）→ `pnpm tauri build`（如涉及架构变更）。
+脚本先做 preflight（cargo / pnpm / node / node_modules 可用性检测，依赖缺失时报错并给出安装指引），然后按固定顺序执行六步：`cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test` → `cargo build` → `pnpm build`（tsc -b && vite build）→ `./scripts/check-i18n.sh`（locale 键奇偶校验 + 硬编码文案扫描）。
+
+每一步输出 pass/fail 与耗时摘要，任一步失败即以非零退出码中止。拆分命令写在脚本头注释中，可单独执行。前端 lint（`pnpm lint`）与格式检查（`pnpm format:check`）尚未纳入链中，提交前请自行执行。
 
 ### 暂存规则
 
