@@ -2158,6 +2158,7 @@ dependencies = [
  "embed-resource",
  "regex",
  "rusqlite",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

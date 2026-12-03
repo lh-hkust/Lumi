@@ -24,7 +24,10 @@ embed-resource = "~3.0"
 # Keep the Rust crate's major.minor aligned with the npm @tauri-apps/api
 # package — a mismatch makes the Tauri runtime show a version-error overlay
 # instead of the app. The npm side is pinned to ~2.11 in package.json.
-tauri = { version = "~2.11", features = [] }
+# `tray-icon` (T 0.4 / FR-SH-01) enables tauri::tray and tauri::menu; the
+# tray-icon and muda crates it pulls in were already resolved in the lock
+# (the mock runtime's test feature links muda on Windows — see build.rs).
+tauri = { version = "~2.11", features = ["tray-icon"] }
 
 # Single-instance lock (T 0.2 / FR-SH-13): a second launch focuses the
 # existing main window and exits the new process. Rust-only plugin — no npm
@@ -73,6 +76,12 @@ regex = "~1.11"
 # timestamps; chrono's signed Date/Duration API is the boring,
 # well-known tool for the day math here.
 chrono = "~0.4"
+
+# T 0.4 tray menu i18n: parses the locale JSON documents the frontend also
+# consumes (src/locales/*.json, embedded at compile time via include_str!).
+# Only `serde_json::Value` navigation is used — no derive needed. Already
+# in the dependency tree through tauri, so this adds no new crates.
+serde_json = "~1"
 
 tauri-plugin-autostart = "~2.5"
 tauri-plugin-updater = "~2.12"

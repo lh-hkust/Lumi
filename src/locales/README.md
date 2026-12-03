@@ -19,7 +19,7 @@ either language would render the raw key to the user. Parity is enforced by
 | `pages.<page>.*` | Per-page title and body copy |
 | `settings.*` | Settings UI labels (real settings page arrives in T 0.8) |
 | `actions.*` | Shared UI control labels reused across components (e.g. the AppDialog close/cancel buttons) |
-| `tray.*` | Tray menu labels. Reserved for T 0.4: the Rust side will read these keys when building the tray menu. Keys and bilingual copy are in place; the tray itself is NOT implemented in this phase |
+| `tray.*` | Tray menu labels. Consumed by the Rust side (`src-tauri/src/app/tray.rs`) via `include_str!` on these very files — keep the path anchor comment there in sync when moving the locale files |
 | `errors.*` | Error copy, keyed `errors.<EnumValue>` one-to-one with the error enum (interaction spec §5). The namespace ships empty until the first error enum lands |
 
 - Wording follows the ubiquitous language **中文列** (收藏 / 任务 / 账号 / 计划 /

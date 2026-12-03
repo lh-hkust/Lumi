@@ -70,7 +70,10 @@ export async function setLanguage(language: SupportedLanguage): Promise<void> {
   if (!hasTauriBridge()) return;
   try {
     await invoke("set_setting", { key: LANGUAGE_SETTING_KEY, value: language });
+    // The tray menu is built Rust-side from the persisted language (T 0.4);
+    // rebuild it after the write so its labels follow the switch (FR-SH-08).
+    await invoke("refresh_tray_menu");
   } catch (error) {
-    console.warn("i18n: could not persist the language choice", error);
+    console.warn("i18n: could not persist the language choice or refresh the tray menu", error);
   }
 }

@@ -1,10 +1,13 @@
 //! Pre-exit confirmation interface.
 //!
-//! Phase 0 keeps Tauri's default lifecycle: closing the main window exits
-//! the process (close-to-tray is T 0.4). No background jobs exist yet, so
-//! [`AlwaysAllowExit`] — the default guard — always allows exit. Later
-//! phases swap in a guard that settles in-flight downloads or prompts the
-//! user before the process terminates.
+//! Every explicit quit path — the tray menu's 退出 item, and window close
+//! when `shell.close_behavior` is `"exit"` (T 0.4 wiring) — routes through
+//! [`request_exit`], so the exit guard runs in exactly one place. Phase 0
+//! has no background jobs, so [`AlwaysAllowExit`] — the default guard —
+//! always allows exit. Later phases swap in a guard that settles in-flight
+//! downloads or prompts the user before the process terminates.
+
+use tauri::{AppHandle, Runtime};
 
 /// Decides whether the process may exit right now.
 ///
@@ -17,12 +20,28 @@ pub trait ExitGuard {
 }
 
 /// Phase-0 default guard: no background jobs exist yet, so exit is always
-/// allowed. The tray exit path (T 0.4) installs a real guard later.
+/// allowed.
 pub struct AlwaysAllowExit;
 
 impl ExitGuard for AlwaysAllowExit {
     fn may_exit_now(&self) -> bool {
         true
+    }
+}
+
+/// Requests process exit through the guard.
+///
+/// Direct-callable (the tray menu handler only forwards here); with the
+/// Phase-0 guard the request always proceeds to [`AppHandle::exit`] — the
+/// process ends with code 0. A guarding `false` is logged and defers the
+/// exit until the guard allows it; unreachable until a real guard lands.
+pub(crate) fn request_exit<R: Runtime>(app: &AppHandle<R>) {
+    let guard = AlwaysAllowExit;
+    if guard.may_exit_now() {
+        tracing::info!("exit requested; the exit guard allows it, terminating");
+        app.exit(0);
+    } else {
+        tracing::warn!("exit requested; the exit guard deferred it until in-flight work settles");
     }
 }
 

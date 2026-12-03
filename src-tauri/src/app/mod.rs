@@ -4,25 +4,19 @@
 //! runs the fixed init order (logging → config → tray) as the *first
 //! action of the Tauri setup callback* — see `startup` for why that
 //! position is the clean one — then the builder is assembled with
-//! single-instance first and run. Window close keeps Tauri's default
-//! behavior for now (direct exit); the exit-guard interface that later
-//! phases will consult lives in [`shutdown`].
+//! single-instance first and run. Closing the main window no longer
+//! exits: the window-event router below prevents the default close and
+//! hands the decision to the tray module (hide / minimize / exit per
+//! `shell.close_behavior`, FR-SH-02); the exit-guard every quit path
+//! consults lives in [`shutdown`].
 
 pub mod logging;
 pub mod shutdown;
 pub mod single_instance;
 pub mod startup;
+pub mod tray;
 
-use std::fs;
-
-use tauri::Manager;
-
-use crate::storage::settings::SettingsStore;
-
-/// SQLite database file name inside the app data directory
-/// (`%APPDATA%/com.lumicatch.app/` on Windows). One database holds the
-/// settings table today and the Phase 1+ business tables later.
-const DB_FILE_NAME: &str = "lumicatch.db";
+use tauri::Runtime;
 
 /// Build and run the Tauri application shell.
 ///
@@ -37,49 +31,41 @@ pub fn run() {
         // Fixed init order inside setup: logging → config → tray (see
         // startup.rs), then settings-driven logging tuning.
         .setup(init_app_state)
+        // Close-to-tray (FR-SH-02): the app owns the window-close outcome.
+        .on_window_event(route_window_event)
         .invoke_handler(tauri::generate_handler![
             crate::ui::settings::get_setting,
-            crate::ui::settings::set_setting
+            crate::ui::settings::set_setting,
+            crate::ui::tray::refresh_tray_menu
         ])
         .run(tauri::generate_context!())
         .expect("error while running the LumiCatch application");
 }
 
-/// First action of the setup callback: the fixed startup sequence, then
-/// the managed settings store (T 0.3 wiring), then settings-driven
-/// logging tuning.
+/// First action of the setup callback: the fixed startup sequence.
 ///
-/// The order logging → config → tray is preserved (the sequence runs
-/// before the storage open); `logging::finalize` is *post-config logging
-/// work* — applying `log.level` and spawning the retention sweep — and
-/// runs after the store exists but before any window/tray work.
+/// The sequence owns everything from logging to the tray (the settings
+/// store open moved inside it with T 0.4 so the tray step can read
+/// `ui.language` — see `startup` for the order rationale), including the
+/// settings-driven logging tuning (`log.level`, retention sweep) that
+/// runs between config and tray.
 fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    startup::run_startup_sequence(app.handle());
-    init_storage_state(app)?;
-    logging::finalize(app.handle());
-    Ok(())
+    startup::run_startup_sequence(app.handle())
 }
 
-/// Opens the settings database in the app data directory and injects it as
-/// managed state for the IPC commands.
+/// Window-event router: close-to-tray for the main window.
 ///
-/// Runs once at startup, before the window loads. Runtime database access
-/// goes through the blocking pool (see `ui::settings`); this one-shot open
-/// plus migration is the only storage work that happens synchronously.
-/// A damaged database file fails here with the readable `DbError` chain.
-fn init_storage_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("failed to resolve the application data directory: {error}"))?;
-    fs::create_dir_all(&data_dir).map_err(|error| {
-        format!(
-            "failed to create the application data directory {}: {error}",
-            data_dir.display()
-        )
-    })?;
-
-    let store = SettingsStore::open(data_dir.join(DB_FILE_NAME))?;
-    app.manage(store);
-    Ok(())
+/// Only `CloseRequested` on the main window is intercepted. The default
+/// close (destroy the window, then exit with no windows left) is always
+/// prevented — the outcome is the tray module's decision, read from the
+/// `shell.close_behavior` setting at close time. Every other window (and
+/// every other event) keeps Tauri's default behavior.
+fn route_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    if window.label() != single_instance::MAIN_WINDOW_LABEL {
+        return;
+    }
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        api.prevent_close();
+        tray::handle_main_window_close(window);
+    }
 }
