@@ -1,11 +1,14 @@
 //! Application lifecycle, configuration, and single-instance ownership.
 //!
 //! The startup flow converges here: [`startup::run_startup_sequence`]
-//! runs the fixed init order (logging → config → tray), then the Tauri
-//! builder is assembled — single-instance first — and run. Window close
-//! keeps Tauri's default behavior for now (direct exit); the exit-guard
-//! interface that later phases will consult lives in [`shutdown`].
+//! runs the fixed init order (logging → config → tray) as the *first
+//! action of the Tauri setup callback* — see `startup` for why that
+//! position is the clean one — then the builder is assembled with
+//! single-instance first and run. Window close keeps Tauri's default
+//! behavior for now (direct exit); the exit-guard interface that later
+//! phases will consult lives in [`shutdown`].
 
+pub mod logging;
 pub mod shutdown;
 pub mod single_instance;
 pub mod startup;
@@ -24,27 +27,37 @@ const DB_FILE_NAME: &str = "lumicatch.db";
 /// Build and run the Tauri application shell.
 ///
 /// Startup failure is unrecoverable, so the error is surfaced via `expect`
-/// instead of being swallowed; once the logging layer exists (T 0.5) it
-/// will also be reported there.
+/// instead of being swallowed; it is also reported through the tracing
+/// layer once that exists (T 0.5).
 pub fn run() {
-    // Fixed init order: logging → config → tray (placeholder steps until
-    // T 0.5 / T 0.4 fill them in — see startup.rs).
-    startup::run_startup_sequence();
-
     tauri::Builder::default()
         // Single-instance must be the FIRST registered plugin so a second
         // launch exits before other plugins initialize (FR-SH-13).
         .plugin(single_instance::plugin())
-        // T 0.3: settings storage as managed state. Keep this wiring
-        // minimal — later phases extend the init order
-        // (logging → config → tray).
-        .setup(init_storage_state)
+        // Fixed init order inside setup: logging → config → tray (see
+        // startup.rs), then settings-driven logging tuning.
+        .setup(init_app_state)
         .invoke_handler(tauri::generate_handler![
             crate::ui::settings::get_setting,
             crate::ui::settings::set_setting
         ])
         .run(tauri::generate_context!())
         .expect("error while running the LumiCatch application");
+}
+
+/// First action of the setup callback: the fixed startup sequence, then
+/// the managed settings store (T 0.3 wiring), then settings-driven
+/// logging tuning.
+///
+/// The order logging → config → tray is preserved (the sequence runs
+/// before the storage open); `logging::finalize` is *post-config logging
+/// work* — applying `log.level` and spawning the retention sweep — and
+/// runs after the store exists but before any window/tray work.
+fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    startup::run_startup_sequence(app.handle());
+    init_storage_state(app)?;
+    logging::finalize(app.handle());
+    Ok(())
 }
 
 /// Opens the settings database in the app data directory and injects it as

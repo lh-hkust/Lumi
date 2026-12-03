@@ -20,9 +20,16 @@ pub const MAIN_WINDOW_LABEL: &str = "main";
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_single_instance::init(|app, _argv, _cwd| {
         // Best-effort by design: a failure while raising the window must
-        // never panic the *running* instance. T 0.5 (tracing) is the place
-        // to log this error once logging exists.
-        let _ = focus_main_window(app);
+        // never panic the *running* instance. The callback runs in the
+        // PRIMARY instance (the second process exits during plugin init,
+        // before setup), so logging is already live here — the failure is
+        // logged, not silently swallowed (T 0.2 left this for T 0.5).
+        if let Err(error) = focus_main_window(app) {
+            tracing::warn!(
+                error = %error,
+                "failed to raise the main window for a secondary launch"
+            );
+        }
     })
 }
 
