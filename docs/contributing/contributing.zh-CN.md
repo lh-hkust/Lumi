@@ -144,8 +144,13 @@ main
 1. **所有变更通过 PR 合入 `main`**，禁止直接推送
 2. **使用 Squash Merge**，保持 `main` 历史线性
 3. **合并前 fetch**：`git fetch origin && git rebase origin/main`
-4. **合并后检查**：确认全部成果已提交，无遗漏在临时开发分支
-5. 合并后特性分支不删除，推送远程
+4. **合并后内容断言（必做）**：Squash 合并只保证结果能跑，不保证分支内容全部进入——合入后立即执行三点断言，将分支真正引入的变更与合入点比对：
+   ```bash
+   mb=$(git merge-base main <branch>)
+   git diff <squash-commit> <branch> -- $(git diff --name-only $mb..<branch>)   # 应为 0
+   ```
+   非零差异必须逐条归类（基点演进 / 有意整合 / 丢失），有意整合须写入合入提交的 message。
+5. **合并后归档分支**：为分支打 `merged/<里程碑>/<任务>` 注释标签（message 记录合入点与整合差异），推送标签后**删除远程与本地分支**。追溯由标签与 squash 提交 message 承担，不留内容与 main 分叉的僵尸远程分支。
 
 ---
 
@@ -431,6 +436,8 @@ git add -A
 | 硬编码签名盐值 | 从 `sign_config.toml` 加载 |
 | 在 main 分支直接提交 | 必须走特性分支 + PR |
 | 用 `127.0.0.1` 做浏览器测试 | 本机代理可能拦截，使用 `localhost` |
+| 丢弃 squash 合并的完整性断言 | 只跑 check.sh 不证明分支内容全进了 main，见"合并策略"第 4 条 |
+| 中断的 agent 换人时不留现场快照 | 先 `git diff > 现场存档` 再交接，防止接手者误还原丢工作 |
 
 ---
 
