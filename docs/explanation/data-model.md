@@ -58,18 +58,26 @@
 {
     "date": "2024-02-07",
     "platform": "douyin",
-    "aweme_id": "7331203341890049058",
+    "work_id": "7331203341890049058",
     "author_name": "创作者昵称",
     "author_id": "MS4wLjAB...",
     "desc": "作品描述",
     "media_type": "video",
+    "actual_quality": "1080p",
+    "watermarked": false,
     "tags": ["旅行", "风景"],
-    "file_names": ["2024-02-07_标题_aweme_id.mp4"],
-    "file_paths": ["抖音/作者/post/2024-02-07_标题_aweme_id/"],
+    "file_names": ["2024-02-07_标题_7331203341890049058.mp4"],
+    "file_paths": ["抖音/作者/post/2024-02-07_标题_7331203341890049058/"],
     "publish_timestamp": 1707292800,
     "recorded_at": "2026-12-02T10:00:00Z"
 }
 ```
+
+> 键名历史：示例键 `aweme_id` 自 T 1.8 起统一为 `work_id`（统一语言 #1 的
+> 表名/文档用语迁移；T 1.7 实现即已映射，示例此前保留了旧拼写）。
+> `actual_quality`（实际档位，FR-DL-09-A2）与 `watermarked`（水印标记，
+> FR-DL-10-A2）为 T 1.8 新增的可选键：新登记写入；缺省键（迁移前的旧行）
+> 仍可解析读取。
 
 JSONL 而非 JSON 数组：append-only（不需要解析整个文件就能追加），损坏只影响最后一行，可增量导入。
 

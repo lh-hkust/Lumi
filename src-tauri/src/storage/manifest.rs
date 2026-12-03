@@ -90,6 +90,29 @@ pub struct ManifestRecord {
     /// The content shape's stable code: `video` | `image_gallery` |
     /// `image` (T 1.1 `WorkType::code`).
     pub media_type: String,
+    /// The video tier the pipeline actually served (FR-DL-09-A2 实际
+    /// 档位, migration 003); `null`/absent when no tier was selected.
+    ///
+    /// Additive (T 1.8): absent keys parse as `None`, so pre-003
+    /// Manifest lines stay readable; new registrations write the key
+    /// whenever a tier was served, and `rebuild_manifest` regenerates
+    /// it from the stored column — absent for entries that predate
+    /// 003 (their tier was never recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_quality: Option<String>,
+    /// Whether any served primary stream was watermarked (FR-DL-10-A2,
+    /// migration 003). `Some(false)` is a recorded clean fact; absent
+    /// keys (pre-003 lines) parse as `None`.
+    ///
+    /// Additive (T 1.8): new registrations always write the fact;
+    /// `rebuild_manifest` regenerates it from the stored column —
+    /// `Some(false)` for entries that predate 003, whose watermark
+    /// state was never recorded (the migration default reads 0; the
+    /// rebuilt line then carries the default, not a recorded fact —
+    /// the accepted additive-migration consequence, see
+    /// `library::manifest_record_for`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermarked: Option<bool>,
     /// Tags at collection time. Always `[]` in M1 (see module docs).
     #[serde(default)]
     pub tags: Vec<String>,
@@ -304,8 +327,9 @@ mod tests {
         (tmp, manifest)
     }
 
-    /// The exact record of the data-model example (§“Manifest JSONL 格式”),
-    /// with `aweme_id` mapped to `work_id`.
+    /// The exact record of the data-model example (§“Manifest JSONL 格式”)：
+    /// the T 1.8 example — `work_id` (formerly spelled `aweme_id`; see the
+    /// example's 键名历史 note) plus the download-facts pair.
     fn data_model_sample() -> ManifestRecord {
         ManifestRecord {
             date: Some("2024-02-07".to_string()),
@@ -315,9 +339,11 @@ mod tests {
             author_id: Some("MS4wLjAB...".to_string()),
             desc: Some("作品描述".to_string()),
             media_type: "video".to_string(),
+            actual_quality: Some("1080p".to_string()),
+            watermarked: Some(false),
             tags: vec!["旅行".to_string(), "风景".to_string()],
-            file_names: vec!["2024-02-07_标题_aweme_id.mp4".to_string()],
-            file_paths: vec!["抖音/作者/post/2024-02-07_标题_aweme_id/".to_string()],
+            file_names: vec!["2024-02-07_标题_7331203341890049058.mp4".to_string()],
+            file_paths: vec!["抖音/作者/post/2024-02-07_标题_7331203341890049058/".to_string()],
             publish_timestamp: Some(1_707_292_800),
             recorded_at: "2026-12-02T10:00:00Z".to_string(),
         }
@@ -325,15 +351,16 @@ mod tests {
 
     #[test]
     fn line_matches_the_data_model_sample_byte_for_byte() {
-        // FR-LB-03 line format: the doc example, with aweme_id → work_id
-        // the only mapped key.
+        // FR-LB-03 line format: the doc example, with the download-facts
+        // pair (T 1.8) after `media_type`.
         assert_eq!(
             data_model_sample().to_line(),
             "{\"date\":\"2024-02-07\",\"platform\":\"douyin\",\"work_id\":\
              \"7331203341890049058\",\"author_name\":\"创作者昵称\",\"author_id\":\
-             \"MS4wLjAB...\",\"desc\":\"作品描述\",\"media_type\":\"video\",\"tags\":\
-             [\"旅行\",\"风景\"],\"file_names\":[\"2024-02-07_标题_aweme_id.mp4\"],\
-             \"file_paths\":[\"抖音/作者/post/2024-02-07_标题_aweme_id/\"],\
+             \"MS4wLjAB...\",\"desc\":\"作品描述\",\"media_type\":\"video\",\
+             \"actual_quality\":\"1080p\",\"watermarked\":false,\"tags\":\
+             [\"旅行\",\"风景\"],\"file_names\":[\"2024-02-07_标题_7331203341890049058.mp4\"],\
+             \"file_paths\":[\"抖音/作者/post/2024-02-07_标题_7331203341890049058/\"],\
              \"publish_timestamp\":1707292800,\"recorded_at\":\"2026-12-02T10:00:00Z\"}\n"
         );
     }
@@ -356,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_tags_field_still_parses() {
+    fn missing_optional_fields_still_parse() {
         // `tags` defaults: a hand-trimmed line without it stays readable —
         // forward compatibility of the line format.
         let line = "{\"platform\":\"douyin\",\"work_id\":\"1\",\"author_name\":\"a\",\
@@ -364,6 +391,22 @@ mod tests {
                     \"recorded_at\":\"2026-12-02T10:00:00Z\"}";
         let record = ManifestRecord::from_line(line).expect("parses without tags");
         assert!(record.tags.is_empty());
+
+        // A pre-003 line (T 1.7's shape, before the download-facts keys)
+        // parses the same way — the additive evolution keeps old lines
+        // readable and reports both facts as never-recorded.
+        let pre_003 = "{\"date\":\"2024-02-07\",\"platform\":\"douyin\",\"work_id\":\
+                       \"7331203341890049058\",\"author_name\":\"创作者昵称\",\"author_id\":\
+                       \"MS4wLjAB...\",\"desc\":\"作品描述\",\"media_type\":\"video\",\"tags\":\
+                       [\"旅行\"],\"file_names\":[\"a.mp4\"],\"file_paths\":[\"抖音/a/\"],\
+                       \"publish_timestamp\":1707292800,\"recorded_at\":\"2026-12-02T10:00:00Z\"}";
+        let legacy = ManifestRecord::from_line(pre_003).expect("a pre-003 line parses");
+        assert_eq!(legacy.actual_quality, None, "the tier was never recorded");
+        assert_eq!(legacy.watermarked, None, "the mark was never recorded");
+        // Re-serializing it keeps the old shape (skip-when-None), so a
+        // rebuild of pre-003 entries never invents the new keys.
+        assert!(!legacy.to_line().contains("actual_quality"));
+        assert!(!legacy.to_line().contains("watermarked"));
     }
 
     #[test]

@@ -6,9 +6,11 @@
 //! (`get_setting` / `set_setting`); T 0.4 adds `refresh_tray_menu` for
 //! the language-switch tray rebuild; T 0.8 adds the typed settings
 //! variants (`get_setting_i64` / `set_setting_i64`) and the read-only
-//! `get_log_directory` for the settings page; more arrive with their
-//! features.
+//! `get_log_directory` for the settings page; T 1.8 adds the
+//! single-work pipeline commands (`start_single_work` and the run-state
+//! queries — `acquisition`).
 
+pub mod acquisition;
 pub mod logging;
 pub mod settings;
 pub mod tray;

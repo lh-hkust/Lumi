@@ -1,0 +1,37 @@
+{
+  "status": "ok",
+  "item": {
+    "id": "w-010",
+    "type": "video",
+    "title": "多档位示例视频",
+    "desc": "FR-DL-09 多档位 fixture：两个画质档位，1080p 档位含两个镜像",
+    "cover": "https://cdn.mock.example/w-010/cover.jpg",
+    "create_time": 1760001000,
+    "author": {
+      "id": "a-010",
+      "nickname": "多档位示例作者",
+      "avatar": "https://cdn.mock.example/a-010/avatar.jpg"
+    },
+    "media": [
+      {
+        "type": "video",
+        "url_list": [
+          "https://cdn.mock.example/w-010/video-1080p.mp4",
+          "https://cdn.mock.example/w-010/video-1080p-mirror.mp4"
+        ],
+        "quality": "1080p",
+        "watermarked": false
+      },
+      {
+        "type": "video",
+        "url": "https://cdn.mock.example/w-010/video-720p.mp4",
+        "quality": "720p",
+        "watermarked": false
+      },
+      {
+        "type": "audio",
+        "url": "https://cdn.mock.example/w-010/audio.mp3"
+      }
+    ]
+  }
+}

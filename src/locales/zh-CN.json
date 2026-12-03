@@ -98,5 +98,22 @@
     "pause_resume": "暂停/恢复全部",
     "quit": "退出"
   },
-  "errors": {}
+  "errors": {
+    "network": "网络连接失败，请检查网络后重试",
+    "rate_limited": "平台限流，正在自动退避，请稍候",
+    "login_expired": "账号登录已失效，请重新登录",
+    "paid_content": "该作品为付费内容，不支持下载。仅支持下载公开可见的内容；付费或受版权保护的内容不在支持范围",
+    "drm_content": "该内容受版权保护（DRM），不支持下载。仅支持下载公开可见的内容；付费或受版权保护的内容不在支持范围",
+    "target_not_public": "对方未公开该列表，无法收藏",
+    "target_not_found": "作品已删除或链接错误，请检查链接",
+    "unsupported_link": "不支持的链接，请粘贴支持的平台链接",
+    "short_link_unresolved": "短链解析失败，请确认链接有效后重试",
+    "deferred_target": "该链接类型将在批量版本支持",
+    "sign_failure": "平台接口暂时异常，正在自动重试",
+    "disk_full": "磁盘空间不足，请更改保存位置或清理空间后重试",
+    "disk_error": "保存到磁盘失败，请检查磁盘或更改保存位置后重试",
+    "invalid_naming_template": "命名模板无效，请修改模板后重试",
+    "no_content_selected": "未选择任何下载内容，请至少开启一项内容开关",
+    "no_content_available": "该作品不包含所选的下载内容，请调整内容开关后重试"
+  }
 }

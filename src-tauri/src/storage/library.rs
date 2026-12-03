@@ -193,6 +193,16 @@ pub struct RegisterInput {
     pub run_id: Option<String>,
     /// The audit-only raw platform response.
     pub raw_json: Option<RawAuditJson>,
+    /// The video tier the acquisition actually served (FR-DL-09-A2
+    /// 实际档位, migration 003); `None` when no tier was selected (a
+    /// metadata-only registration, a gallery without live videos).
+    /// Additive in T 1.8 — refreshable metadata, deliberately outside
+    /// [`LibraryEntry::same_registration`] (see there).
+    pub actual_quality: Option<String>,
+    /// Whether any served primary stream was watermarked (FR-DL-10-A2,
+    /// migration 003) — a recorded fact of every new registration.
+    /// Refreshable metadata for `same_registration` the same way.
+    pub watermarked: bool,
     /// The work's files, complete on disk. A registration needs at
     /// least one (INV-LIB-05: registration happens after the files are
     /// renamed into place).
@@ -265,6 +275,14 @@ pub struct LibraryEntry {
     pub files: Vec<StoredFile>,
     /// The audit-only raw platform response (redacted in `Debug`).
     pub raw_json: Option<RawAuditJson>,
+    /// The video tier the acquisition actually served (migration 003);
+    /// `None` for registrations without a tier fact — including every
+    /// row that predates migration 003.
+    pub actual_quality: Option<String>,
+    /// Whether any served primary stream was watermarked (migration
+    /// 003); `false` for rows that predate the migration (the column
+    /// default — the fact was never recorded for them).
+    pub watermarked: bool,
 }
 
 impl LibraryEntry {
@@ -273,6 +291,13 @@ impl LibraryEntry {
     /// identity-anchoring fields (author id, media type, file list with
     /// sizes) decide; refreshable metadata (description, publish time,
     /// raw JSON) deliberately does not.
+    ///
+    /// The T 1.8 download facts (`actual_quality`, `watermarked`) are
+    /// refreshable metadata the same way: re-registering the same work
+    /// after a different quality choice or a watermark-fallback
+    /// re-download stays `Skipped` (the first registration's facts
+    /// win, like every other refreshable field) — 判重语义不变, per the
+    /// migration-003 ruling.
     fn same_registration(&self, other: &LibraryEntry) -> bool {
         self.author_id == other.author_id
             && self.media_type == other.media_type
@@ -597,6 +622,8 @@ impl LibraryStore {
             recorded_at: utc_now_rfc3339(),
             files,
             raw_json: input.raw_json.clone(),
+            actual_quality: input.actual_quality.clone(),
+            watermarked: input.watermarked,
         })
     }
 
@@ -675,8 +702,9 @@ impl LibraryStore {
                     "INSERT INTO library_entry (
                              platform, work_id, author_name, author_id, description,
                              published_at, media_type, raw_json, files, mode,
-                             account_id, run_id, external, recorded_at
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13)
+                             account_id, run_id, external, recorded_at,
+                             actual_quality, watermarked
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15)
                          ON CONFLICT (platform, work_id) DO NOTHING",
                     params![
                         entry.platform,
@@ -692,6 +720,8 @@ impl LibraryStore {
                         entry.account_id,
                         entry.run_id,
                         entry.recorded_at,
+                        entry.actual_quality,
+                        entry.watermarked,
                     ],
                 )
                 .map_err(DbError::Query)?;
@@ -763,8 +793,8 @@ pub struct RebuildReport {
 /// see `list_entries`).
 const ENTRY_COLUMNS_SQL: &str =
     "SELECT platform, work_id, author_name, author_id, description, published_at, \
-     media_type, raw_json, files, mode, account_id, run_id, external, recorded_at \
-     FROM library_entry";
+     media_type, raw_json, files, mode, account_id, run_id, external, recorded_at, \
+     actual_quality, watermarked FROM library_entry";
 
 /// One raw `library_entry` row — the decode input (decode failures are
 /// `LibraryError::CorruptEntry`, not rusqlite errors).
@@ -783,6 +813,8 @@ struct EntryRow {
     run_id: Option<String>,
     external: i64,
     recorded_at: String,
+    actual_quality: Option<String>,
+    watermarked: i64,
 }
 
 impl EntryRow {
@@ -803,6 +835,8 @@ impl EntryRow {
             run_id: row.get(11)?,
             external: row.get(12)?,
             recorded_at: row.get(13)?,
+            actual_quality: row.get(14)?,
+            watermarked: row.get(15)?,
         })
     }
 
@@ -845,6 +879,8 @@ impl EntryRow {
             recorded_at: self.recorded_at,
             files,
             raw_json: self.raw_json.map(RawAuditJson::new),
+            actual_quality: self.actual_quality,
+            watermarked: self.watermarked != 0,
         })
     }
 }
@@ -899,6 +935,15 @@ fn manifest_record_for(entry: &LibraryEntry) -> ManifestRecord {
         author_id: entry.author_id.clone(),
         desc: entry.description.clone(),
         media_type: entry.media_type.code().to_string(),
+        // The download facts (migration 003): written for every new
+        // registration; for entries that predate 003 the columns hold
+        // the migration defaults (actual_quality NULL, watermarked 0),
+        // so the rebuilt line carries no tier and a `false` mark — the
+        // facts were never recorded for those rows, the accepted
+        // additive-migration consequence (their register-time lines
+        // lacked the keys either way).
+        actual_quality: entry.actual_quality.clone(),
+        watermarked: Some(entry.watermarked),
         tags: Vec::new(),
         file_names,
         file_paths,
@@ -1019,6 +1064,8 @@ mod tests {
             account_id: None,
             run_id: None,
             raw_json: None,
+            actual_quality: None,
+            watermarked: false,
             files,
         }
     }
@@ -1179,10 +1226,56 @@ mod tests {
         input.description = Some("refreshed".to_string());
         input.published_at = Some(1_707_000_000);
         input.raw_json = Some(RawAuditJson::new("{\"refreshed\":true}"));
+        // The T 1.8 download facts are refreshable metadata the same
+        // way (migration-003 ruling): a different tier or a watermark
+        // mark in a re-registration is not a conflict.
+        input.actual_quality = Some("720p".to_string());
+        input.watermarked = true;
         assert_eq!(
             store.register_work(&input).unwrap(),
             RegisterOutcome::Skipped
         );
+        // And the first registration's facts are what stays stored.
+        let entry = store
+            .lookup("douyin", "7331203341890049058")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.actual_quality, None);
+        assert!(!entry.watermarked);
+    }
+
+    #[test]
+    fn download_facts_land_in_all_three_layers() {
+        // Migration 003 / FR-DL-09-A2 + FR-DL-10-A2: the actual tier and
+        // the watermark mark are registration facts — SQLite columns,
+        // and the Manifest line carries both.
+        let (tmp, store) = store_in("download-facts");
+        let (mut input, _file) =
+            sample_registration(&tmp.path, "抖音/创作者昵称_MS4wLjABAAAA/post/w1/video.mp4");
+        input.actual_quality = Some("720p".to_string());
+        input.watermarked = true;
+        assert_eq!(
+            store.register_work(&input).unwrap(),
+            RegisterOutcome::Created
+        );
+
+        let entry = store
+            .lookup("douyin", "7331203341890049058")
+            .unwrap()
+            .unwrap();
+        assert_eq!(entry.actual_quality.as_deref(), Some("720p"));
+        assert!(entry.watermarked, "watermarked=1 lands in SQLite");
+
+        let manifest = fs::read_to_string(store.manifest_path()).unwrap();
+        let record = ManifestRecord::from_line(manifest.lines().next().unwrap()).unwrap();
+        assert_eq!(record.actual_quality.as_deref(), Some("720p"));
+        assert_eq!(record.watermarked, Some(true));
+
+        // And rebuild regenerates the same facts from the columns
+        // (byte-identical line for a fresh registration).
+        store.rebuild_manifest().unwrap();
+        let rebuilt = fs::read_to_string(store.manifest_path()).unwrap();
+        assert_eq!(rebuilt, manifest);
     }
 
     #[test]

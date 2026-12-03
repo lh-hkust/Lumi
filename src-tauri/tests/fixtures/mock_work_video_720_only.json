@@ -1,0 +1,24 @@
+{
+  "status": "ok",
+  "item": {
+    "id": "w-020",
+    "type": "video",
+    "title": "仅720p档位示例视频",
+    "desc": "FR-DL-09-A2 fixture：仅一个 720p 档位可用，用于指定更高档位时的回退断言",
+    "cover": "https://cdn.mock.example/w-020/cover.jpg",
+    "create_time": 1760002000,
+    "author": {
+      "id": "a-020",
+      "nickname": "回退示例作者",
+      "avatar": "https://cdn.mock.example/a-020/avatar.jpg"
+    },
+    "media": [
+      {
+        "type": "video",
+        "url": "https://cdn.mock.example/w-020/video-720p.mp4",
+        "quality": "720p",
+        "watermarked": false
+      }
+    ]
+  }
+}

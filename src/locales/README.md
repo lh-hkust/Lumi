@@ -20,7 +20,7 @@ either language would render the raw key to the user. Parity is enforced by
 | `settings.*` | Settings UI labels — section names and the real settings page's controls (T 0.8) |
 | `actions.*` | Shared UI control labels reused across components (e.g. the AppDialog close/cancel buttons) |
 | `tray.*` | Tray menu labels. Consumed by the Rust side (`src-tauri/src/app/tray.rs`) via `include_str!` on these very files — keep the path anchor comment there in sync when moving the locale files |
-| `errors.*` | Error copy, keyed `errors.<EnumValue>` one-to-one with the error enum (interaction spec §5). The namespace ships empty until the first error enum lands |
+| `errors.*` | Error copy, keyed `errors.<code()>` — the all-lowercase snake_case code of the failing error enum (e.g. `errors.rate_limited`), one-to-one with the codes the acquisition pipeline reports (`core::acquisition::error::ALL_CODES` is the authoritative list; interaction spec §5) |
 
 - Wording follows the ubiquitous language **中文列** (收藏 / 任务 / 账号 / 计划 /
   设置). User-visible verbs use 收藏 / 归档 / 整理 per the user-visible

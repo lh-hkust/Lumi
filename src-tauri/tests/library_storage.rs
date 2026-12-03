@@ -99,6 +99,8 @@ fn sample_input(files: Vec<RegisterFile>) -> RegisterInput {
         account_id: None,
         run_id: None,
         raw_json: None,
+        actual_quality: None,
+        watermarked: false,
         files,
     }
 }

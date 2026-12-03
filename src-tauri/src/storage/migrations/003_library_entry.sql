@@ -1,0 +1,22 @@
+-- 003_library_entry — the download-facts columns (T 1.8, FR-DL-09-A2 /
+-- FR-DL-10-A2 主控路径 A：登记元数据持久化实际画质与水印标记).
+--
+-- Pure SQL only: no BEGIN/COMMIT and no PRAGMA statements. The migration
+-- runner wraps each script in its own transaction and records the version
+-- in `schema_migrations` only after the script succeeds, so a failure
+-- leaves no partial change behind (same shape as 001/002).
+--
+-- * `actual_quality` is the video tier the pipeline actually served
+--   (FR-DL-09-A2's 实际档位) — nullable: a work can be registered without
+--   a tier fact (a metadata-only registration, a gallery without live
+--   videos) and every row predating this migration reads NULL.
+-- * `watermarked` is FR-DL-10-A2's mark — whether any served primary
+--   stream was watermarked. NOT NULL with default 0: the mark is a
+--   boolean fact of every new registration, and pre-003 rows take the
+--   default (their watermark state was never recorded — see the note on
+--   `manifest_record_for` for what that means for rebuilt Manifest lines).
+--
+-- Additive only: no existing column or row changes, the INV-LIB-01 key
+-- and the registration semantics are untouched.
+ALTER TABLE library_entry ADD COLUMN actual_quality TEXT;
+ALTER TABLE library_entry ADD COLUMN watermarked INTEGER NOT NULL DEFAULT 0;

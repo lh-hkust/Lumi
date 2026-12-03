@@ -1,0 +1,968 @@
+//! The single-work pipeline (T 1.8, FR-DL-01): the acquisition context's
+//! job orchestration from a pasted link to a registered library entry.
+//!
+//! ```text
+//! 解析 → 采集 → 付费/DRM 检测 → 下载 → 登记
+//! ```
+//!
+//! * **解析** — the adapter registry routes the pasted text to its
+//!   platform and parses it into a target (FR-DL-01-A1; short-link
+//!   expansion lives inside the adapter).
+//! * **采集** — the platform adapter collects the work's normalized
+//!   [`WorkMeta`]. The paid/DRM gate is deliberately *before* this
+//!   module: the adapter already refuses paid and DRM-marked content
+//!   in the metadata layer, so the pipeline only ever *consumes* the
+//!   standardized [`AdapterError`] and maps it to its own terminal
+//!   `failed{code}` state (FR-DL-11 — rejected, never retried).
+//! * **下载** — the plan the options snapshot selects (content
+//!   switches, quality tier, watermark-first candidates) streams to
+//!   disk through the T 1.5 downloader, file by file (单作品并发度 1),
+//!   with FB-01-throttled byte progress flowing into the run state.
+//!   The `{work}_data.json` write (when the metadata switch is on) is
+//!   a local file write, not a download: it happens after the last
+//!   planned download and before registration, inside the same
+//!   `downloading`→`registering` phase boundary — no phase of the run's
+//!   state machine is spent on it (the write is a fast local one; a
+//!   dedicated phase would be progress noise for a sub-100ms step).
+//! * **登记** — the T 1.7 library store registers the finished files
+//!   (SQLite + Manifest, INV-LIB-05 order), with the adapter's audit
+//!   payload and the download facts (actual tier, watermark mark —
+//!   migration 003) retained on the entry.
+//!
+//! Everything awaits; the blocking pieces (SQLite reads/writes) go
+//! through `spawn_blocking`, so nothing here runs on a renderer thread
+//! (AGENTS.md red line).
+//!
+//! # Ownership of the mappings
+//!
+//! T 1.6/T 1.7 left the boundary mappings here on purpose: the
+//! `WorkMeta` → [`NameInput`] mapping (platform contract → naming
+//! vocabulary) and the `WorkMeta` → [`RegisterInput`] mapping (files
+//! plus audit retention). The storage layer keeps no dependency on the
+//! platform layer.
+//!
+//! # Quality selection (FR-DL-09) and watermark preference (FR-DL-10)
+//!
+//! Adapters deliver every quality tier of a video stream as separate
+//! [`MediaResource`] entries — all mirrors of one tier, unwatermarked
+//! ones first. The pipeline picks **one tier** per video channel
+//! (never mixing tiers — mirrors of one tier are byte-identical, tiers
+//! are not) and hands the chosen tier's whole candidate list to the
+//! downloader for failover: the default takes the highest tier, a
+//! preferred-but-missing tier falls back to the next-highest available
+//! one, and the tier actually served is recorded in the run outcome
+//! and the metadata JSON (FR-DL-09-A2's 实际档位). The
+//! unwatermarked-preference half needs no pipeline logic: the
+//! adapter's ordering already puts the unwatermarked mirrors first and
+//! the downloader takes the first candidate that works
+//! (FR-DL-10-A1); a watermarked-only work registers with the watermark
+//! mark recorded (FR-DL-10-A2).
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use chrono::Local;
+use tokio::sync::mpsc;
+
+use crate::core::acquisition::error::{DiskError, PipelineError};
+use crate::core::acquisition::options::{DownloadOptions, QualityChoice};
+use crate::core::acquisition::state::{ParsedTargetDto, RunHub, RunId, WorkOutcome, WorkStatus};
+use crate::platform::contract::{
+    MediaKind, MediaResource, TargetKind, TargetRef, WorkMeta, WorkType,
+};
+use crate::platform::AdapterRegistry;
+use crate::storage::download::{
+    DownloadError, DownloadRequest, IoStage, ProgressEvent, StreamingDownloader,
+};
+use crate::storage::library::{
+    LibraryStore, RawAuditJson, RegisterFile, RegisterInput, RegisterOutcome, StoredFile,
+};
+use crate::storage::naming::{
+    AuthorDirStyle, ListMode, NameInput, NamingConfig, NamingEngine, WorkDir, WorkKind,
+};
+
+/// The single-work pipeline: one run's orchestration, holding the frozen
+/// options snapshot it executes on. Constructed by the engine (which
+/// samples the snapshot at creation); [`SingleWorkPipeline::run`] is the
+/// spawned task body.
+pub(crate) struct SingleWorkPipeline {
+    /// The run table + event channel this run reports through.
+    pub(crate) hub: Arc<RunHub>,
+    /// The adapter registry (parsing + metadata collection).
+    pub(crate) registry: Arc<AdapterRegistry>,
+    /// The pooled streaming downloader (T 1.5).
+    pub(crate) downloader: Arc<StreamingDownloader>,
+    /// The library store (T 1.7 registration).
+    pub(crate) library: Arc<LibraryStore>,
+    /// The frozen options snapshot (配置快照, UL #10).
+    pub(crate) options: DownloadOptions,
+}
+
+impl SingleWorkPipeline {
+    /// The spawned task body: runs the pipeline and lands the terminal
+    /// state (`done{files}` / `failed{code}`) on the hub.
+    pub(crate) async fn run(self, run_id: RunId, url: String) {
+        match self.execute(run_id, &url).await {
+            Ok((files, outcome)) => {
+                tracing::info!(
+                    run_id,
+                    url = %url,
+                    register = outcome.register,
+                    "single-work pipeline finished"
+                );
+                self.hub.finish(run_id, files, outcome);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    run_id,
+                    url = %url,
+                    code = err.code(),
+                    error = %err,
+                    "single-work pipeline failed"
+                );
+                self.hub.fail(run_id, err.code().to_owned());
+            }
+        }
+    }
+
+    /// The pipeline proper. Returns the registered files plus the
+    /// outcome facts on success; the mapped [`PipelineError`] on failure.
+    async fn execute(
+        &self,
+        run_id: RunId,
+        url: &str,
+    ) -> Result<(Vec<StoredFile>, WorkOutcome), PipelineError> {
+        // — 解析 —
+        self.set_phase(run_id, WorkStatus::Parsing);
+        let target = self.registry.parse_url(url).await?;
+        self.hub.update(run_id, |run| {
+            run.parsed = Some(ParsedTargetDto::of(&target))
+        });
+        // The M1 pipeline runs single works only: a link that parses to
+        // any listing kind (an author homepage, …) is refused — the
+        // batch variants land with Phase 2.
+        if target.kind != TargetKind::SingleWork {
+            return Err(PipelineError::UnsupportedTarget {
+                platform: target.platform,
+                kind: target.kind,
+            });
+        }
+        let TargetRef::Work { work_id } = target.reference else {
+            return Err(PipelineError::UnsupportedTarget {
+                platform: target.platform,
+                kind: target.kind,
+            });
+        };
+
+        // — 采集（付费/DRM 已在适配器层拒绝；这里的错误消费即映射为终态）—
+        self.set_phase(run_id, WorkStatus::Fetching);
+        let Some(adapter) = self.registry.get(target.platform) else {
+            return Err(PipelineError::UnsupportedTarget {
+                platform: target.platform,
+                kind: target.kind,
+            });
+        };
+        let meta = adapter.fetch_work_meta(&work_id, None).await?;
+
+        // — 命名 + 落盘计划 —
+        let naming = NamingEngine::new(NamingConfig {
+            library_root: self.library.library_root().to_path_buf(),
+            template: self.options.naming_template.clone(),
+            author_style: AuthorDirStyle::default(),
+            group_by_mode: true,
+        })?;
+        let work_dir = naming.work_dir(&name_input(&meta))?;
+        tokio::fs::create_dir_all(&work_dir.full_path)
+            .await
+            .map_err(|source| {
+                PipelineError::from(DownloadError::Io {
+                    stage: IoStage::CreateDir,
+                    source,
+                })
+            })?;
+        let plan = self.build_plan(&meta, &work_dir);
+
+        // — 下载（逐文件，单作品并发度 1）—
+        let count = plan.items.len() as u32;
+        let mut files: Vec<RegisterFile> = Vec::new();
+        for (index, item) in plan.items.iter().enumerate() {
+            let (progress_tx, mut progress_rx) = mpsc::channel::<ProgressEvent>(64);
+            let hub = Arc::clone(&self.hub);
+            let file = item.name.clone();
+            let snapshot_index = index as u32 + 1;
+            let forwarder = tokio::spawn(async move {
+                // FB-01: the downloader already merged these to ≥100ms
+                // spacing; each one lands in the run state as it
+                // arrives (cumulative snapshots — a dropped event is
+                // caught up by the next).
+                while let Some(event) = progress_rx.recv().await {
+                    hub.update(run_id, |run| {
+                        run.status = WorkStatus::Downloading {
+                            file: file.clone(),
+                            index: snapshot_index,
+                            count,
+                            downloaded: event.downloaded,
+                            total: event.total,
+                        };
+                    });
+                }
+            });
+            let download = self
+                .downloader
+                .download(
+                    DownloadRequest {
+                        candidates: item.candidates.clone(),
+                        target: item.target.clone(),
+                        expected_size: None,
+                    },
+                    Some(progress_tx),
+                )
+                .await;
+            // The progress sender dropped when `download` returned, so
+            // the forwarder drains its buffered events and ends; settle
+            // it before proceeding so no stale progress snapshot can
+            // overwrite a later phase (or the terminal state).
+            let _ = forwarder.await;
+            let outcome = download?;
+            files.push(RegisterFile {
+                path: item.target.clone(),
+                size: outcome.total_bytes,
+            });
+        }
+
+        // — 元数据 JSON（含实际档位与水印标记）—
+        if self.options.switches.metadata_json {
+            let document = metadata_document(&meta, &plan, &files);
+            let text = serde_json::to_string_pretty(&document)
+                .expect("a flat JSON value serializes infallibly");
+            let path = work_dir
+                .full_path
+                .join(format!("{}_data.json", work_dir.work));
+            tokio::fs::write(&path, text.as_bytes())
+                .await
+                .map_err(|source| {
+                    PipelineError::from(DownloadError::Io {
+                        stage: IoStage::WritePart,
+                        source,
+                    })
+                })?;
+            files.push(RegisterFile {
+                path,
+                size: text.len() as u64,
+            });
+        }
+
+        // Refusal before registration: the switches selected content
+        // the work does not carry (e.g. cover on for a work with no
+        // cover address, every selected kind absent) — a readable
+        // rejection instead of the registration's own `NoFiles`
+        // surfacing as a misleading disk error.
+        if files.is_empty() {
+            return Err(PipelineError::NoContentAvailable);
+        }
+
+        // — 登记（SQLite + Manifest，经 spawn_blocking）—
+        self.set_phase(run_id, WorkStatus::Registering);
+        let stored = files
+            .iter()
+            .map(|file| stored_file(&self.library, file))
+            .collect();
+        let register = self
+            .register(&meta, files, plan.actual_quality.clone(), plan.watermarked)
+            .await?;
+        let outcome = WorkOutcome {
+            register: register_code(register),
+            actual_quality: plan.actual_quality.clone(),
+            watermarked: plan.watermarked,
+        };
+        Ok((stored, outcome))
+    }
+
+    /// Applies one phase transition and publishes it.
+    fn set_phase(&self, run_id: RunId, status: WorkStatus) {
+        self.hub.update(run_id, |run| run.status = status);
+    }
+
+    /// Registers the finished files (INV-LIB-05 steps 4 + 5). The
+    /// library's SQLite and file work is blocking — the call runs on
+    /// the blocking pool, never the async worker.
+    async fn register(
+        &self,
+        meta: &WorkMeta,
+        files: Vec<RegisterFile>,
+        actual_quality: Option<String>,
+        watermarked: bool,
+    ) -> Result<RegisterOutcome, PipelineError> {
+        let input = register_input(meta, files, actual_quality, watermarked);
+        let library = Arc::clone(&self.library);
+        tokio::task::spawn_blocking(move || library.register_work(&input))
+            .await
+            .map_err(|err| PipelineError::Disk(DiskError::Task(err.to_string())))?
+            .map_err(PipelineError::from)
+    }
+
+    // -----------------------------------------------------------------------
+    // The download plan (内容开关 + 画质选择 + 无水印优先)
+    // -----------------------------------------------------------------------
+
+    /// Builds the file plan the options snapshot selects: which files to
+    /// download, under which names in the work directory, with which
+    /// candidate URLs — plus the actual-quality / watermark facts the
+    /// outcome and the metadata JSON record.
+    fn build_plan(&self, meta: &WorkMeta, work_dir: &WorkDir) -> Plan {
+        let switches = self.options.switches;
+        let base = work_dir.work.as_str();
+        let mut items: Vec<PlannedItem> = Vec::new();
+        let mut actual_quality: Option<String> = None;
+        let mut watermarked = false;
+
+        // Primary media — gated by the video switch: the main video of a
+        // video work, the images (and live-photo videos) of a gallery
+        // work (the switch means "the work's content" for both shapes).
+        // The watermark mark aggregates across *every* selected primary
+        // channel — video tiers and gallery images alike (FR-DL-10-A2:
+        // an all-watermarked gallery registers with the mark too).
+        if switches.video {
+            for primary in primary_media(meta) {
+                let mut candidates = primary.resources;
+                if primary.kind == MediaKind::Video {
+                    if let Some(tier) = select_tier_among(&candidates, &self.options.quality) {
+                        if actual_quality.is_none() {
+                            actual_quality = tier.quality.map(str::to_owned);
+                        }
+                        candidates = tier.candidates;
+                    }
+                }
+                watermarked |= candidates.iter().any(|resource| resource.watermarked);
+                let ext = match primary.kind {
+                    MediaKind::Video => "mp4",
+                    _ => "jpg",
+                };
+                let name = match primary.number {
+                    Some(number) => format!("{base}_{number}.{ext}"),
+                    None => format!("{base}.{ext}"),
+                };
+                items.push(PlannedItem {
+                    target: work_dir.full_path.join(&name),
+                    name,
+                    candidates: candidates
+                        .iter()
+                        .map(|resource| resource.url.clone())
+                        .collect(),
+                });
+            }
+        }
+
+        // Cover (封面): `{base}_cover.jpg`.
+        if switches.cover {
+            if let Some(url) = &meta.cover_url {
+                items.push(PlannedItem {
+                    target: work_dir.full_path.join(format!("{base}_cover.jpg")),
+                    name: format!("{base}_cover.jpg"),
+                    candidates: vec![url.clone()],
+                });
+            }
+        }
+
+        // Music (音乐): the first audio resource — `{base}_music.{ext}`
+        // (M1 works carry one track; a second is a Phase 2 concern).
+        if switches.music {
+            if let Some(resource) = meta.media.iter().find(|r| r.kind == MediaKind::Audio) {
+                let ext = url_extension(&resource.url, "mp3");
+                let name = format!("{base}_music.{ext}");
+                items.push(PlannedItem {
+                    target: work_dir.full_path.join(&name),
+                    name,
+                    candidates: vec![resource.url.clone()],
+                });
+            }
+        }
+
+        // Avatar (头像): `{base}_avatar.{ext}`.
+        if switches.avatar {
+            if let Some(url) = &meta.author.avatar_url {
+                let ext = url_extension(url, "jpg");
+                let name = format!("{base}_avatar.{ext}");
+                items.push(PlannedItem {
+                    target: work_dir.full_path.join(&name),
+                    name,
+                    candidates: vec![url.clone()],
+                });
+            }
+        }
+
+        Plan {
+            items,
+            actual_quality,
+            watermarked,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Plan types
+// ---------------------------------------------------------------------------
+
+/// One planned download: a file name inside the work directory, its
+/// absolute target path, and its ordered candidate URLs (the adapter's
+/// ordering — unwatermarked mirrors first).
+struct PlannedItem {
+    name: String,
+    target: PathBuf,
+    candidates: Vec<String>,
+}
+
+/// One gallery primary-media channel while planning: an image (a single
+/// candidate), or one live-photo video channel (its full tier list,
+/// grouped by the position the adapter assigns).
+struct PrimaryChannel<'a> {
+    kind: MediaKind,
+    /// The file's number suffix inside the work directory, when there
+    /// is more than one primary file.
+    number: Option<u32>,
+    resources: Vec<&'a MediaResource>,
+}
+
+/// The built download plan: the files to download plus the selection
+/// facts the outcome records.
+struct Plan {
+    /// The downloadable files, in registration order.
+    items: Vec<PlannedItem>,
+    /// The video tier actually selected (FR-DL-09-A2 实际档位).
+    actual_quality: Option<String>,
+    /// Whether any selected primary stream is watermarked (FR-DL-10-A2).
+    watermarked: bool,
+}
+
+/// The work's primary media as download channels: one main-video channel
+/// for a video work (its full tier list), or — for a gallery — its images
+/// in work order followed by its live-photo video channels (one channel
+/// per position, first-appearance order). The position-based numbering
+/// keeps the file names stable regardless of this collection order.
+///
+/// `number` is `None` for a lone primary file (`{base}.mp4` /
+/// `{base}.jpg`), the adapter's position otherwise (unique per kind —
+/// a live video shares its image's number; within a kind, missing or
+/// colliding positions get the smallest unused fallback).
+fn primary_media<'a>(meta: &'a WorkMeta) -> Vec<PrimaryChannel<'a>> {
+    match meta.work_type {
+        WorkType::Video => {
+            let resources: Vec<&MediaResource> = meta
+                .media
+                .iter()
+                .filter(|resource| resource.kind == MediaKind::Video)
+                .collect();
+            (!resources.is_empty())
+                .then_some(PrimaryChannel {
+                    kind: MediaKind::Video,
+                    number: None,
+                    resources,
+                })
+                .into_iter()
+                .collect()
+        }
+        WorkType::ImageGallery | WorkType::Image => {
+            // One channel per image; live videos group by position.
+            let mut channels: Vec<PrimaryChannel<'a>> = Vec::new();
+            let mut video_positions: Vec<Option<u32>> = Vec::new();
+            for resource in &meta.media {
+                match resource.kind {
+                    MediaKind::Image => channels.push(PrimaryChannel {
+                        kind: MediaKind::Image,
+                        number: resource.position,
+                        resources: vec![resource],
+                    }),
+                    MediaKind::Video => {
+                        if !video_positions.contains(&resource.position) {
+                            video_positions.push(resource.position);
+                        }
+                    }
+                    MediaKind::Audio => {}
+                }
+            }
+            for position in video_positions {
+                let resources: Vec<&MediaResource> = meta
+                    .media
+                    .iter()
+                    .filter(|resource| {
+                        resource.kind == MediaKind::Video && resource.position == position
+                    })
+                    .collect();
+                channels.push(PrimaryChannel {
+                    kind: MediaKind::Video,
+                    number: position,
+                    resources,
+                });
+            }
+            // A lone primary file keeps the un-numbered name; otherwise
+            // every channel gets a number (its position when free, else
+            // the smallest unused one). Numbers are unique per *kind*,
+            // not overall: the adapter deliberately pairs a live video
+            // with its image's number (a different extension), and that
+            // pairing is a feature, not a collision.
+            if channels.len() == 1 {
+                channels[0].number = None;
+            } else {
+                let mut used_images: BTreeSet<u32> = BTreeSet::new();
+                let mut used_videos: BTreeSet<u32> = BTreeSet::new();
+                for channel in &mut channels {
+                    // Images and live videos number independently (the
+                    // pairing is per kind; audio is never primary media).
+                    let taken = match channel.kind {
+                        MediaKind::Image => &mut used_images,
+                        _ => &mut used_videos,
+                    };
+                    let number = match channel.number.filter(|p| !taken.contains(p)) {
+                        Some(position) => position,
+                        None => (1..).find(|candidate| !taken.contains(candidate)).expect(
+                            "a u32 counter over a finite channel set always finds a free number",
+                        ),
+                    };
+                    taken.insert(number);
+                    channel.number = Some(number);
+                }
+            }
+            channels
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Quality-tier selection (FR-DL-09)
+// ---------------------------------------------------------------------------
+
+/// One selectable quality tier: its label and its ordered candidates
+/// (the adapter's ordering — unwatermarked mirrors first).
+struct VideoTier<'a> {
+    quality: Option<&'a str>,
+    candidates: Vec<&'a MediaResource>,
+}
+
+/// The selected tier among one video channel's resources: the resources
+/// are grouped into tiers by their quality label (first-appearance
+/// order) and the choice picks one tier — never mixing tiers, because
+/// mirrors of one tier are byte-identical and tiers are not. `None`
+/// when the channel is empty.
+fn select_tier_among<'a>(
+    candidates: &[&'a MediaResource],
+    choice: &QualityChoice,
+) -> Option<VideoTier<'a>> {
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut tiers: Vec<VideoTier<'a>> = Vec::new();
+    for resource in candidates {
+        if let Some(tier) = tiers
+            .iter_mut()
+            .find(|tier| tier.quality == resource.quality.as_deref())
+        {
+            tier.candidates.push(resource);
+        } else {
+            tiers.push(VideoTier {
+                quality: resource.quality.as_deref(),
+                candidates: vec![resource],
+            });
+        }
+    }
+    let index = match choice {
+        QualityChoice::Highest => highest_tier(&tiers),
+        QualityChoice::Preferred(label) => preferred_tier(&tiers, label),
+    };
+    Some(tiers.swap_remove(index))
+}
+
+/// The index of the highest tier: the greatest numeric label value;
+/// ties (and label-less tiers) resolve to the earliest such entry.
+fn highest_tier(tiers: &[VideoTier<'_>]) -> usize {
+    // The descending index term breaks value ties by preferring the
+    // earliest tier (the adapter's first).
+    tiers
+        .iter()
+        .enumerate()
+        .max_by_key(|(index, tier)| (tier_value(tier.quality), usize::MAX - index))
+        .map(|(index, _)| index)
+        .expect("tiers is non-empty")
+}
+
+/// The index of the tier matching a preferred label — the exact match
+/// when present, else the next-highest available tier below the
+/// preferred value, else (everything available is higher) the lowest
+/// available tier. Label-less tiers never match a named preference.
+fn preferred_tier(tiers: &[VideoTier<'_>], label: &str) -> usize {
+    let wanted = label.trim().to_ascii_lowercase();
+    if let Some(index) = tiers.iter().position(|tier| {
+        tier.quality
+            .is_some_and(|q| q.eq_ignore_ascii_case(&wanted))
+    }) {
+        return index;
+    }
+    let Some(preferred_value) = tier_value(Some(label)) else {
+        return highest_tier(tiers);
+    };
+    let below = tiers
+        .iter()
+        .enumerate()
+        .filter(|(_, tier)| tier_value(tier.quality).is_some_and(|value| value < preferred_value))
+        .max_by_key(|(index, tier)| (tier_value(tier.quality), usize::MAX - index));
+    if let Some((index, _)) = below {
+        return index;
+    }
+    // Everything available is above the preference: the lowest tier.
+    tiers
+        .iter()
+        .enumerate()
+        .filter(|(_, tier)| tier_value(tier.quality).is_some())
+        .min_by_key(|(index, tier)| (tier_value(tier.quality), *index))
+        .map(|(index, _)| index)
+        .unwrap_or_else(|| highest_tier(tiers))
+}
+
+/// The numeric value of a quality label: `"1080p"` → `1080`, `"720p"` →
+/// `720`; `None` for a missing or numberless label.
+fn tier_value(label: Option<&str>) -> Option<u32> {
+    let label = label?.trim().trim_end_matches(['p', 'P']);
+    label.parse().ok()
+}
+
+// ---------------------------------------------------------------------------
+// File naming inside the work directory (data-model tree)
+// ---------------------------------------------------------------------------
+
+/// The file extension of a media URL: its last path segment's extension
+/// when it is a short alphanumeric run, else the kind's fallback
+/// (`mp4` / `jpg` / `mp3`).
+fn url_extension(url: &str, fallback: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|parsed| {
+            parsed
+                .path_segments()
+                .and_then(|mut segments| segments.next_back())
+                .and_then(|segment| segment.rsplit_once('.'))
+                .map(|(_, ext)| ext.to_ascii_lowercase())
+        })
+        .filter(|ext| {
+            (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
+// ---------------------------------------------------------------------------
+// WorkMeta → NameInput / RegisterInput (the boundary mappings this task owns)
+// ---------------------------------------------------------------------------
+
+/// `WorkMeta` → `NameInput` (the T 1.6 boundary): the platform
+/// contract's vocabulary mapped onto the naming engine's. A single-work
+/// download lands in the `post` mode layer; the fallback date is pinned
+/// to the download date for works whose publish time is missing or
+/// unusable.
+fn name_input(meta: &WorkMeta) -> NameInput {
+    NameInput {
+        platform: meta.platform.as_str().to_owned(),
+        work_id: meta.work_id.as_str().to_owned(),
+        title: meta.title.clone(),
+        author_nickname: meta.author.nickname.clone(),
+        author_id: meta.author.author_id.as_str().to_owned(),
+        published_at: meta.published_at,
+        fallback_date: Some(Local::now().date_naive()),
+        work_kind: work_kind(meta.work_type),
+        mode: ListMode::Post,
+    }
+}
+
+/// `WorkMeta` → `RegisterInput` (the T 1.7 boundary): the normalized
+/// metadata plus the finished files, with the adapter's audit payload
+/// retained on the entry (原始 JSON 留存审计) and the download facts —
+/// the tier actually served (FR-DL-09-A2) and the aggregated watermark
+/// mark (FR-DL-10-A2) — carried into the registration (migration 003).
+fn register_input(
+    meta: &WorkMeta,
+    files: Vec<RegisterFile>,
+    actual_quality: Option<String>,
+    watermarked: bool,
+) -> RegisterInput {
+    RegisterInput {
+        platform: meta.platform.as_str().to_owned(),
+        work_id: meta.work_id.as_str().to_owned(),
+        author_name: meta.author.nickname.clone(),
+        author_id: Some(meta.author.author_id.as_str().to_owned()),
+        description: meta.description.clone(),
+        published_at: meta.published_at,
+        media_type: work_kind(meta.work_type),
+        mode: Some(ListMode::Post),
+        account_id: None,
+        run_id: None,
+        raw_json: meta
+            .raw_json
+            .as_ref()
+            .map(|payload| RawAuditJson::new(payload.as_str())),
+        actual_quality,
+        watermarked,
+        files,
+    }
+}
+
+/// The platform contract's work type onto the naming/storage vocabulary.
+fn work_kind(work_type: WorkType) -> WorkKind {
+    match work_type {
+        WorkType::Video => WorkKind::Video,
+        WorkType::ImageGallery => WorkKind::ImageGallery,
+        WorkType::Image => WorkKind::Image,
+    }
+}
+
+/// The registration outcome's stable code.
+fn register_code(outcome: RegisterOutcome) -> &'static str {
+    match outcome {
+        RegisterOutcome::Created => "created",
+        RegisterOutcome::Skipped => "skipped",
+        RegisterOutcome::Conflict => "conflict",
+    }
+}
+
+/// One registered file's root-relative storage shape.
+fn stored_file(library: &LibraryStore, file: &RegisterFile) -> StoredFile {
+    let relative = file
+        .path
+        .strip_prefix(library.library_root())
+        .expect("the pipeline only ever places files below the library root");
+    StoredFile {
+        path: relative.to_string_lossy().replace('\\', "/"),
+        size: file.size,
+    }
+}
+
+/// The metadata JSON document: the normalized work metadata plus the
+/// download facts (actual quality tier, watermark mark) and the finished
+/// file list — `{work}_data.json`'s content (the data-model tree's
+/// metadata layer).
+fn metadata_document(meta: &WorkMeta, plan: &Plan, files: &[RegisterFile]) -> serde_json::Value {
+    serde_json::json!({
+        "platform": meta.platform.as_str(),
+        "work_id": meta.work_id.as_str(),
+        "work_type": meta.work_type.code(),
+        "title": meta.title,
+        "description": meta.description,
+        "published_at": meta.published_at,
+        "author": {
+            "id": meta.author.author_id.as_str(),
+            "nickname": meta.author.nickname,
+            "avatar_url": meta.author.avatar_url,
+        },
+        "cover_url": meta.cover_url,
+        "media": meta.media.iter().map(|resource| serde_json::json!({
+            "kind": resource.kind.code(),
+            "url": resource.url,
+            "quality": resource.quality,
+            "position": resource.position,
+            "watermarked": resource.watermarked,
+        })).collect::<Vec<_>>(),
+        "download": {
+            "actual_quality": plan.actual_quality,
+            "watermarked": plan.watermarked,
+            "files": files.iter().map(|file| serde_json::json!({
+                "name": file.path.file_name().map(|name| name.to_string_lossy())
+                    .unwrap_or_default(),
+                "size": file.size,
+            })).collect::<Vec<_>>(),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A video resource helper for the selection tables.
+    fn video(quality: Option<&str>, watermarked: bool) -> MediaResource {
+        MediaResource {
+            kind: MediaKind::Video,
+            url: format!("https://cdn.example/{quality:?}.mp4"),
+            quality: quality.map(str::to_owned),
+            position: None,
+            watermarked,
+        }
+    }
+
+    /// `tier_value` table: `<N>p` labels parse; anything else is None.
+    #[test]
+    fn tier_value_table() {
+        assert_eq!(tier_value(Some("1080p")), Some(1080));
+        assert_eq!(tier_value(Some("720P")), Some(720));
+        assert_eq!(tier_value(Some(" 540p ")), Some(540));
+        assert_eq!(tier_value(Some("high")), None);
+        assert_eq!(tier_value(None), None);
+    }
+
+    /// FR-DL-09-A1: the default choice takes the highest tier — and a
+    /// tie resolves to the adapter's first.
+    #[test]
+    fn highest_choice_picks_the_highest_tier() {
+        let tiers: Vec<MediaResource> = vec![
+            video(Some("720p"), false),
+            video(Some("1080p"), false),
+            video(Some("1080p"), false), // a second mirror of the top tier
+        ];
+        let candidates: Vec<&MediaResource> = tiers.iter().collect();
+        let selected = select_tier_among(&candidates, &QualityChoice::Highest)
+            .expect("a tier is always selected");
+        assert_eq!(selected.quality, Some("1080p"));
+        assert_eq!(selected.candidates.len(), 2, "both mirrors of the tier");
+        assert!(selected
+            .candidates
+            .iter()
+            .all(|r| r.quality.as_deref() == Some("1080p")));
+    }
+
+    /// FR-DL-09-A2: a missing preferred tier falls back to the
+    /// next-highest available one below it.
+    #[test]
+    fn missing_preferred_tier_falls_back_to_the_next_highest() {
+        let tiers: Vec<MediaResource> =
+            vec![video(Some("720p"), false), video(Some("540p"), false)];
+        let candidates: Vec<&MediaResource> = tiers.iter().collect();
+        let selected =
+            select_tier_among(&candidates, &QualityChoice::Preferred("1080p".to_owned()))
+                .expect("a fallback tier is selected");
+        assert_eq!(
+            selected.quality,
+            Some("720p"),
+            "the highest tier below 1080p"
+        );
+    }
+
+    /// A preferred tier that exists below higher tiers is served as-is.
+    #[test]
+    fn existing_preferred_tier_wins_over_higher_available() {
+        let tiers: Vec<MediaResource> = vec![
+            video(Some("1080p"), false),
+            video(Some("720p"), false),
+            video(Some("540p"), false),
+        ];
+        let candidates: Vec<&MediaResource> = tiers.iter().collect();
+        let selected = select_tier_among(&candidates, &QualityChoice::Preferred("720p".to_owned()))
+            .expect("the requested tier is selected");
+        assert_eq!(selected.quality, Some("720p"));
+    }
+
+    /// A preference below every available tier takes the lowest one
+    /// (the nearest available), never the highest.
+    #[test]
+    fn preference_below_everything_takes_the_lowest_tier() {
+        let tiers: Vec<MediaResource> =
+            vec![video(Some("1080p"), false), video(Some("720p"), false)];
+        let candidates: Vec<&MediaResource> = tiers.iter().collect();
+        let selected = select_tier_among(&candidates, &QualityChoice::Preferred("480p".to_owned()))
+            .expect("the nearest tier is selected");
+        assert_eq!(selected.quality, Some("720p"));
+    }
+
+    /// Label-less resources form one unlabeled tier that any choice
+    /// selects (nothing to rank).
+    #[test]
+    fn unlabeled_tiers_select_the_whole_channel() {
+        let tiers: Vec<MediaResource> = vec![video(None, false), video(None, false)];
+        let candidates: Vec<&MediaResource> = tiers.iter().collect();
+        for choice in [
+            QualityChoice::Highest,
+            QualityChoice::Preferred("1080p".to_owned()),
+        ] {
+            let selected =
+                select_tier_among(&candidates, &choice).expect("the single tier is selected");
+            assert_eq!(selected.quality, None);
+            assert_eq!(selected.candidates.len(), 2);
+        }
+    }
+
+    /// FR-DL-10-A1: the selected tier's candidates keep the adapter's
+    /// unwatermarked-first order for the downloader's failover.
+    #[test]
+    fn selected_candidates_keep_the_adapters_order() {
+        let tiers: Vec<MediaResource> =
+            vec![video(Some("1080p"), false), video(Some("720p"), false)];
+        let candidates: Vec<&MediaResource> = tiers.iter().collect();
+        let selected = select_tier_among(&candidates, &QualityChoice::Highest).expect("selected");
+        assert_eq!(selected.candidates[0].quality.as_deref(), Some("1080p"));
+    }
+
+    /// The URL extension table: real extensions pass through, junk and
+    /// query strings fall back to the kind's default.
+    #[test]
+    fn url_extension_table() {
+        assert_eq!(
+            url_extension("https://cdn.example/a/video.mp4?sign=x", "mp3"),
+            "mp4"
+        );
+        assert_eq!(url_extension("https://cdn.example/cover.jpg", "jpg"), "jpg");
+        assert_eq!(url_extension("https://cdn.example/audio", "mp3"), "mp3");
+        assert_eq!(url_extension("https://cdn.example/a.123456", "mp3"), "mp3");
+        assert_eq!(url_extension("not a url", "jpg"), "jpg");
+    }
+
+    /// Gallery primary channels: images in order, live videos grouped
+    /// by position, and the lone-file naming rule.
+    #[test]
+    fn gallery_primary_channels_group_by_position() {
+        let image = |position: u32| MediaResource {
+            kind: MediaKind::Image,
+            url: format!("https://cdn.example/{position}.jpg"),
+            quality: None,
+            position: Some(position),
+            watermarked: false,
+        };
+        let live = |position: u32| video(None, false).with_position(position);
+        let mut meta = WorkMeta {
+            platform: crate::platform::contract::PlatformId::new("test"),
+            work_id: crate::platform::contract::WorkId::new("w"),
+            work_type: WorkType::ImageGallery,
+            author: crate::platform::contract::AuthorMeta {
+                author_id: crate::platform::contract::AuthorId::new("a"),
+                nickname: "作者".to_owned(),
+                avatar_url: None,
+            },
+            title: None,
+            description: None,
+            cover_url: None,
+            published_at: None,
+            media: vec![image(1), live(1), image(2), image(3), live(3)],
+            raw_json: None,
+        };
+        let channels = primary_media(&meta);
+        // The images in work order, then one live-video channel per
+        // position; the position numbers stay the adapter's own.
+        assert_eq!(channels.len(), 5);
+        assert_eq!(channels[0].kind, MediaKind::Image);
+        assert_eq!(channels[0].number, Some(1));
+        assert_eq!(channels[1].kind, MediaKind::Image);
+        assert_eq!(channels[1].number, Some(2));
+        assert_eq!(channels[2].kind, MediaKind::Image);
+        assert_eq!(channels[2].number, Some(3));
+        assert_eq!(channels[3].kind, MediaKind::Video);
+        assert_eq!(channels[3].number, Some(1), "the live paired with image 1");
+        assert_eq!(
+            channels[3].resources.len(),
+            1,
+            "one live-video tier channel per position"
+        );
+        assert_eq!(channels[4].kind, MediaKind::Video);
+        assert_eq!(channels[4].number, Some(3), "the live paired with image 3");
+        // A lone image keeps the un-numbered name.
+        meta.media = vec![image(1)];
+        let channels = primary_media(&meta);
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].number, None);
+    }
+
+    /// Test helper extending [`MediaResource`] with a position.
+    trait WithPosition {
+        fn with_position(self, position: u32) -> Self;
+    }
+
+    impl WithPosition for MediaResource {
+        fn with_position(mut self, position: u32) -> Self {
+            self.position = Some(position);
+            self
+        }
+    }
+}

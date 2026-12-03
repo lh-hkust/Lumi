@@ -1,0 +1,30 @@
+{
+  "status": "ok",
+  "item": {
+    "id": "w-030",
+    "type": "gallery",
+    "title": "全水印图集作品",
+    "desc": "FR-DL-10-A2 图集聚合 fixture：每个图片资源都只有水印地址",
+    "cover": "https://cdn.mock.example/w-030/cover.jpg",
+    "create_time": 1760003000,
+    "author": {
+      "id": "a-030",
+      "nickname": "图集水印示例作者",
+      "avatar": "https://cdn.mock.example/a-030/avatar.jpg"
+    },
+    "media": [
+      {
+        "type": "image",
+        "url": "https://cdn.mock.example/w-030/1-watermarked.jpg",
+        "position": 1,
+        "watermarked": true
+      },
+      {
+        "type": "image",
+        "url": "https://cdn.mock.example/w-030/2-watermarked.jpg",
+        "position": 2,
+        "watermarked": true
+      }
+    ]
+  }
+}
