@@ -1,0 +1,8 @@
+# pnpm project settings (read by pnpm 10 and 11; pnpm 11 no longer reads a
+# project-level .npmrc for settings).
+#
+# The deps-status check cannot pass on this baseline: node_modules is
+# installed with pnpm 10 (pnpm 11 cannot fetch from the internal registry
+# under Node 25.6), and pnpm 11's workspace-state file is absent, so the
+# check would always try to purge and reinstall node_modules.
+verifyDepsBeforeRun: false

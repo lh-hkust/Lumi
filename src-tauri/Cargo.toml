@@ -1,0 +1,47 @@
+[package]
+name = "lumicatch"
+version = "0.1.0"
+description = "LumiCatch (拾光) — desktop collector for social platform works"
+authors = ["LumiCatch contributors"]
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "lumicatch_lib"
+# Desktop-only shell: `main.rs` links the lib directly, so a plain rlib is
+# enough. The template's `staticlib`/`cdylib` entries exist for mobile
+# targets and trip mingw's "export ordinal too large" on this GNU-ABI
+# toolchain — re-add them together with mobile support.
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "~2.6", features = [] }
+
+[dependencies]
+# Keep the Rust crate's major.minor aligned with the npm @tauri-apps/api
+# package — a mismatch makes the Tauri runtime show a version-error overlay
+# instead of the app. The npm side is pinned to ~2.11 in package.json.
+tauri = { version = "~2.11", features = [] }
+
+# Phase-4 plugins: declared but deliberately NOT registered in the builder
+# (disabled). Minor versions are locked (`~`) — plugin upgrades must go
+# through a dedicated PR with a full `scripts/check.sh` run.
+#   - autostart / updater / notification / clipboard-manager → Phase 4
+# single-instance (T 0.2) and tray (T 0.4) are added by their own tasks.
+# Version floor note: the local toolchain is rustc 1.87, so the stack is
+# pinned to the newest minors whose MSRV is <= 1.87 (tauri 2.12+ needs
+# rustc 1.90). Revisit the pins together with a toolchain upgrade.
+tauri-plugin-autostart = "~2.5"
+tauri-plugin-updater = "~2.12"
+tauri-plugin-notification = "~2.4"
+tauri-plugin-clipboard-manager = "~2.3"
+
+[profile.dev]
+incremental = true
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

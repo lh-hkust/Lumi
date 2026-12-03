@@ -1,0 +1,8 @@
+# Do not format generated or third-party artifacts.
+pnpm-lock.yaml
+dist/
+src-tauri/
+
+# Hand-maintained project docs keep their own formatting.
+docs/
+*.md
