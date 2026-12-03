@@ -1,0 +1,90 @@
+{
+  "status_code": 0,
+  "status_msg": "",
+  "aweme_detail": {
+    "aweme_id": "7350000000000000001",
+    "desc": "示例视频：城市夜景延时摄影",
+    "create_time": 1730200000,
+    "aweme_type": 0,
+    "author": {
+      "sec_uid": "MS4wLjABAAAASyntheticSecUid00000001",
+      "nickname": "拾光示例作者",
+      "avatar_larger": {
+        "uri": "aweme-avatar/mosaic-synthetic-avatar-0001",
+        "url_list": [
+          "https://p3.douyinpic.example/aweme-avatar/mosaic-synthetic-avatar-0001.jpeg"
+        ]
+      }
+    },
+    "video": {
+      "vid": "v0d00fg10000synthetic0001",
+      "ratio": "720p",
+      "duration": 15230,
+      "origin_cover": {
+        "uri": "tos-cn-i-0000-synthetic-origin-cover-0001",
+        "url_list": [
+          "https://p9.douyinpic.example/img/tos-cn-i-0000/synthetic-origin-cover-0001.jpeg"
+        ]
+      },
+      "cover": {
+        "uri": "tos-cn-i-0000-synthetic-cover-0001",
+        "url_list": [
+          "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-cover-0001.jpeg"
+        ]
+      },
+      "play_addr": {
+        "uri": "v0d00fg10000synthetic0001",
+        "url_list": [
+          "https://v3-web.douyinvod.example/video/tos/cn/tos-cn-ve-0000/synthetic-playaddr-0001.mp4"
+        ],
+        "width": 540,
+        "height": 960,
+        "data_size": 900000
+      },
+      "bit_rate": [
+        {
+          "gear_name": "adapt_1080_1",
+          "bit_rate": 1800000,
+          "is_bytebeat": 1,
+          "play_addr": {
+            "uri": "v0d00fg10000synthetic0001",
+            "url_list": [
+              "https://v26-web.douyinvod.example/video/tos/cn/tos-cn-ve-0000/synthetic-1080-0001.mp4",
+              "https://v3-web.douyinvod.example/video/tos/cn/tos-cn-ve-0000/synthetic-1080-mirror-0001.mp4"
+            ],
+            "width": 1080,
+            "height": 1920,
+            "data_size": 3400000
+          }
+        },
+        {
+          "gear_name": "adapt_720_1",
+          "bit_rate": 900000,
+          "is_bytebeat": 1,
+          "play_addr": {
+            "uri": "v0d00fg10000synthetic0001",
+            "url_list": [
+              "https://v26-web.douyinvod.example/video/tos/cn/playwm-synthetic-720-watermarked-0001.mp4",
+              "https://v3-web.douyinvod.example/video/tos/cn/tos-cn-ve-0000/synthetic-720-0001.mp4"
+            ],
+            "width": 720,
+            "height": 1280,
+            "data_size": 1700000
+          }
+        }
+      ]
+    },
+    "music": {
+      "id": 7500000000000000001,
+      "title": "示例原声",
+      "play_url": {
+        "uri": "https://v3-web.douyinvod.example/aweme/v1/music/synthetic-music-0001.mp3",
+        "url_list": [
+          "https://v3-web.douyinvod.example/aweme/v1/music/synthetic-music-0001.mp3"
+        ]
+      }
+    },
+    "charge_info": null
+  },
+  "msToken": "synthetic-fixture-msToken-scrub-assertion-0000000000000"
+}

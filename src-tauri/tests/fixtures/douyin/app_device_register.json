@@ -1,0 +1,9 @@
+{
+  "device_id_str": "5123456789012345001",
+  "install_id_str": "1823456789012345002",
+  "device_id": 5123456789012345001,
+  "install_id": 1823456789012345002,
+  "new_user": 1,
+  "server_time": 1730200999,
+  "message": "success"
+}

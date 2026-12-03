@@ -1,0 +1,50 @@
+{
+  "aweme_detail": {
+    "aweme_id": "7350000000000000006",
+    "desc": "示例日常作品：仅 App 接口返回详情",
+    "create_time": 1730200600,
+    "aweme_type": 0,
+    "author": {
+      "sec_uid": "MS4wLjABAAAASyntheticSecUid00000006",
+      "nickname": "拾光日常示例作者",
+      "avatar_larger": {
+        "uri": "aweme-avatar/mosaic-synthetic-avatar-0006",
+        "url_list": [
+          "https://p3.douyinpic.example/aweme-avatar/mosaic-synthetic-avatar-0006.jpeg"
+        ]
+      }
+    },
+    "video": {
+      "vid": "v0d00fg10000synthetic0006",
+      "ratio": "720p",
+      "duration": 11200,
+      "cover": {
+        "uri": "tos-cn-i-0000-synthetic-cover-0006",
+        "url_list": [
+          "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-cover-0006.jpeg"
+        ]
+      },
+      "play_addr": {
+        "uri": "v0d00fg10000synthetic0006",
+        "url_list": [
+          "https://v26-web.douyinvod.example/video/tos/cn/tos-cn-ve-0000/synthetic-app-0006.mp4"
+        ],
+        "width": 720,
+        "height": 1280,
+        "data_size": 1600000
+      }
+    },
+    "music": {
+      "id": 7500000000000000006,
+      "title": "示例日常原声",
+      "play_url": {
+        "uri": "https://v3-web.douyinvod.example/aweme/v1/music/synthetic-music-0006.mp3",
+        "url_list": [
+          "https://v3-web.douyinvod.example/aweme/v1/music/synthetic-music-0006.mp3"
+        ]
+      }
+    },
+    "charge_info": null
+  },
+  "status_code": 0
+}

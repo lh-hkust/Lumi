@@ -1,0 +1,9 @@
+{
+  "status_code": 0,
+  "status_msg": "success",
+  "aweme_detail": null,
+  "filter_detail": {
+    "filter_reason": "images_base",
+    "detail_msg": "当前 aid 下不返回该图集内容"
+  }
+}

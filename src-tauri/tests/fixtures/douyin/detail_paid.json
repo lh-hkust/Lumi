@@ -1,0 +1,57 @@
+{
+  "status_code": 0,
+  "status_msg": "",
+  "aweme_detail": {
+    "aweme_id": "7350000000000000003",
+    "desc": "示例付费作品：完整版为 CENC 加密正片",
+    "create_time": 1730200300,
+    "aweme_type": 0,
+    "author": {
+      "sec_uid": "MS4wLjABAAAASyntheticSecUid00000003",
+      "nickname": "拾光付费示例作者",
+      "avatar_larger": {
+        "uri": "aweme-avatar/mosaic-synthetic-avatar-0003",
+        "url_list": [
+          "https://p3.douyinpic.example/aweme-avatar/mosaic-synthetic-avatar-0003.jpeg"
+        ]
+      }
+    },
+    "video": {
+      "vid": "v0d00fg10000synthetic0003",
+      "ratio": "720p",
+      "duration": 30000,
+      "cover": {
+        "uri": "tos-cn-i-0000-synthetic-cover-0003",
+        "url_list": [
+          "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-cover-0003.jpeg"
+        ]
+      },
+      "play_addr": {
+        "uri": "v0d00fg10000synthetic0003",
+        "url_list": [
+          "https://v26-web.douyinvod.example/video/tos/cn/tos-cn-ve-0000/synthetic-preview-0003.mp4"
+        ],
+        "width": 720,
+        "height": 1280,
+        "data_size": 2100000
+      },
+      "download_addr": {
+        "uri": "v0d00fg10000synthetic0003cenc",
+        "url_list": [
+          "https://v26-web.douyinvod.example/video/tos/cn/tos-cn-ve-0000/synthetic-encrypted-0003.mp4"
+        ],
+        "width": 720,
+        "height": 1280,
+        "data_size": 9400000
+      }
+    },
+    "charge_info": {
+      "is_charge_content": true,
+      "has_paid": false,
+      "charge_type": 1,
+      "preview_config": {
+        "end_time": 60000
+      }
+    }
+  }
+}

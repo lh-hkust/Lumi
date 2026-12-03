@@ -1,0 +1,9 @@
+{
+  "status_code": 0,
+  "status_msg": "success",
+  "aweme_detail": null,
+  "filter_detail": {
+    "filter_reason": "story_25_filter",
+    "detail_msg": "该作品为日常(Story)作品，网页端不展示"
+  }
+}

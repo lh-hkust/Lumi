@@ -77,9 +77,57 @@ chain the local mock HTTP server answers with (the test substitutes the
 listener port for `{{port}}`); the expected target is asserted
 structurally in `src-tauri/tests/douyin_url_parser.rs`.
 
+The douyin work-metadata suite (T 1.4, FR-DL-01 采集 + FR-DL-10/11)
+adds the `douyin/` family: raw `aweme_detail` responses of the real
+douyin endpoints (field names and nesting faithful to the shapes the
+reference implementation parses; every value synthetic). The clean-video
+fixture also carries a top-level `"msToken"` key — not a real response
+field, but a deliberate synthetic sensitive key that pins the audit
+scrub (`WorkMeta.raw_json` must retain the body with the token
+redacted). The `douyin/tls/` pair is the mock backend's TLS identity
+(self-signed test CA + leaf certificate for the three mocked hosts),
+because the adapter's endpoints are https constants and the suite's
+resolve override therefore delivers real TLS handshakes. Regenerate the
+pair with openssl (Git for Windows ships it):
+
+```sh
+cd tests/fixtures/douyin/tls
+OPENSSL_CONF=/dev/null openssl req -x509 -newkey rsa:2048 -keyout ca_key.pem \
+  -out ca_cert.pem -days 3650 -nodes -subj "//CN=lumicatch-test-mock-ca" \
+  -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign"
+OPENSSL_CONF=/dev/null openssl req -newkey rsa:2048 -keyout mock_cert_key.pem \
+  -out mock_cert.csr -nodes -subj "//CN=www.douyin.com"
+printf "subjectAltName=DNS:www.douyin.com,DNS:log.snssdk.com,DNS:api.amemv.com\n" > mock_cert.ext
+OPENSSL_CONF=/dev/null openssl x509 -req -in mock_cert.csr -CA ca_cert.pem \
+  -CAkey ca_key.pem -CAcreateserial -out mock_cert.pem -days 3650 -extfile mock_cert.ext
+rm mock_cert.csr mock_cert.ext ca_cert.srl   # ca_key.pem stays for re-signing
+```
+
+Expected outputs are asserted structurally in
+`src-tauri/tests/douyin_work_meta.rs` (a local TLS mock serves the
+fixtures; signatures run through the real T 1.2 engine — only the HTTP
+responses are mocked).
+
 ```
 tests/fixtures/
 ├── README.md                           ← this file
+├── douyin/                             ← douyin detail responses (T 1.4)
+│   ├── detail_video_clean.json         ← clean video: bit_rate tiers, mixed watermark
+│   ├── detail_video_watermarked_only.json ← FR-DL-10-A2: watermark fallback
+│   ├── detail_paid.json                ← FR-DL-11-A1: charge_info.is_charge_content
+│   ├── detail_drm.json                 ← FR-DL-11-A2: video.is_need_set_cookie
+│   ├── detail_gallery.json             ← gallery: sources, positions, live photo
+│   ├── detail_story_filtered.json      ← web story_25_filter → App fallback
+│   ├── detail_filter_other.json        ← non-story filter → next aid candidate
+│   ├── detail_login_required.json      ← status_code 2483 → LoginExpired
+│   ├── detail_empty.json               ← answered-but-empty → TargetNotFound
+│   ├── app_device_register.json        ← App chain: device_register answer
+│   ├── app_detail_story.json           ← App chain: aweme_detail answer
+│   └── tls/                            ← the mock backend's TLS identity
+│       ├── ca_cert.pem                 ← self-signed test CA (client trust)
+│       ├── ca_key.pem                  ← CA key (re-signing only)
+│       ├── mock_cert.pem               ← leaf certificate (SANs: the 3 hosts)
+│       └── mock_cert_key.pem           ← leaf key (PKCS8)
 ├── douyin_short_link_share.json       ← douyin: share text + mock 302 chain (T 1.3)
 ├── mock_work_video.json               ← mock platform: video work detail
 ├── mock_work_gallery.json             ← mock platform: gallery work detail

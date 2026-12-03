@@ -1,0 +1,52 @@
+{
+  "status_code": 0,
+  "status_msg": "",
+  "aweme_detail": {
+    "aweme_id": "7350000000000000002",
+    "desc": "示例视频：仅有水印地址的回退作品",
+    "create_time": 1730200200,
+    "aweme_type": 0,
+    "author": {
+      "sec_uid": "MS4wLjABAAAASyntheticSecUid00000002",
+      "nickname": "拾光示例作者",
+      "avatar_larger": {
+        "uri": "aweme-avatar/mosaic-synthetic-avatar-0002",
+        "url_list": [
+          "https://p3.douyinpic.example/aweme-avatar/mosaic-synthetic-avatar-0002.jpeg"
+        ]
+      }
+    },
+    "video": {
+      "vid": "v0d00fg10000synthetic0002",
+      "ratio": "540p",
+      "duration": 9100,
+      "cover": {
+        "uri": "tos-cn-i-0000-synthetic-cover-0002",
+        "url_list": [
+          "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-cover-0002.jpeg"
+        ]
+      },
+      "play_addr": {
+        "uri": "v0d00fg10000synthetic0002",
+        "url_list": [
+          "https://v26-web.douyinvod.example/video/tos/cn/playwm-synthetic-watermarked-only-0002.mp4",
+          "https://v3-web.douyinvod.example/video/tos/cn/watermark_image-synthetic-watermarked-only-0002.mp4"
+        ],
+        "width": 540,
+        "height": 960,
+        "data_size": 820000
+      }
+    },
+    "music": {
+      "id": 7500000000000000002,
+      "title": "示例原声",
+      "play_url": {
+        "uri": "https://v3-web.douyinvod.example/aweme/v1/music/synthetic-music-0002.mp3",
+        "url_list": [
+          "https://v3-web.douyinvod.example/aweme/v1/music/synthetic-music-0002.mp3"
+        ]
+      }
+    },
+    "charge_info": null
+  }
+}

@@ -1,15 +1,23 @@
 //! Douyin (抖音) platform adapter, including the native Rust sign engine.
 //!
-//! T 1.3 lands the URL parser ([`url`] module, FR-DL-01 识别): six link
+//! T 1.3 landed the URL parser ([`url`] module, FR-DL-01 识别): six link
 //! shapes — share short links (302 expansion), videos, galleries (note),
 //! user homepages, collections, music pages — recognized into
 //! [`ParsedTarget`] targets or the standard adapter errors (the
-//! collection/music-page M1 口径 lives in the [`url`] module doc). Work
-//! metadata collection (T 1.4) and the paged listings (Phase 2, J2)
-//! follow; until then the adapter claims URLs and parses them, its
-//! capability declaration stays trimmed to the single-work link
-//! (FR-DL-01's M1 scope), and no app wiring registers it anywhere.
+//! collection/music-page M1 口径 lives in the [`url`] module doc).
+//!
+//! T 1.4 lands work metadata collection ([`meta`] module, FR-DL-01 采集 +
+//! FR-DL-10/11): the web detail endpoint first with the a_bogus/X-Bogus
+//! chain (plus the Argus gate signature when a session carries a uifid
+//! cookie), the X-Gorgon-signed App endpoint as the named fallback, paid
+//! and DRM/restricted content refused on sight, watermark-first media
+//! candidates, and the scrubbed detail response retained for audit.
+//!
+//! The paged listings (Phase 2, J2) follow; until then the capability
+//! declaration stays trimmed to the single-work link (FR-DL-01's M1
+//! scope), and no app wiring registers this adapter anywhere.
 
+pub mod meta;
 pub mod sign;
 pub mod url;
 
@@ -25,13 +33,17 @@ use async_trait::async_trait;
 /// The douyin platform id (UL #18).
 pub const PLATFORM: PlatformId = PlatformId::new("douyin");
 
-/// The douyin adapter (T 1.3 — URL parsing). Parsing is stateless and
-/// IO-free except short-link expansion, which rides the injected client;
-/// signing parameters belong to the sign engine's `sign_config.toml`,
-/// never here.
+/// The douyin adapter (T 1.3 — URL parsing; T 1.4 — work metadata). Parsing
+/// is stateless and IO-free except short-link expansion; metadata
+/// collection (T 1.4) rides the same injected client, and signing
+/// parameters belong to the sign engine's `sign_config.toml`, never here.
 pub struct DouyinAdapter {
     capabilities: CapabilityFlags,
     parser: UrlParser,
+    /// The shared HTTP client — short-link expansion and both metadata
+    /// chains ride the same one (redirects stay off; the App chain relies
+    /// on that for its no-redirect rule, the parser for its hop budget).
+    client: reqwest::Client,
 }
 
 impl DouyinAdapter {
@@ -41,12 +53,13 @@ impl DouyinAdapter {
     }
 
     /// The adapter with an injected HTTP client — the offline suite's hook
-    /// (`tests/douyin_url_parser.rs` resolves the douyin hosts onto a
-    /// local mock server through it).
+    /// (`tests/douyin_url_parser.rs` and `tests/douyin_work_meta.rs` resolve
+    /// the douyin hosts onto a local mock server through it).
     pub fn with_client(client: reqwest::Client) -> Self {
         Self {
             capabilities: m1_capabilities(),
-            parser: UrlParser::with_client(client),
+            parser: UrlParser::with_client(client.clone()),
+            client,
         }
     }
 }
@@ -62,8 +75,9 @@ impl Default for DouyinAdapter {
 /// (FR-PL-01-A1), but batch listing is Phase 2 (FR-DL-02 / J2) and
 /// `list_page` is not implemented yet — the flags widen together with
 /// that work, so a pipeline gating on them never reaches a stub. Work
-/// metadata for `single_work` follows in T 1.4, before any wiring
-/// consumes this declaration.
+/// metadata for `single_work` is implemented (T 1.4, the [`meta`]
+/// module); no wiring registers this adapter yet, so the declaration is
+/// still only exercised by the test suites.
 fn m1_capabilities() -> CapabilityFlags {
     CapabilityFlags {
         supports_single_work: true,
@@ -95,14 +109,13 @@ impl PlatformAdapter for DouyinAdapter {
 
     async fn fetch_work_meta(
         &self,
-        _work_id: &WorkId,
-        _session: Option<&AdapterSession>,
+        work_id: &WorkId,
+        session: Option<&AdapterSession>,
     ) -> Result<WorkMeta, AdapterError> {
-        // Unreachable in M1: no wiring registers this adapter anywhere
-        // before T 1.4 lands the real implementation (FR-DL-01-A2) — the
-        // same "not exercised yet" stub style the contract suite's mock
-        // uses.
-        panic!("douyin: work metadata collection lands in T 1.4")
+        // T 1.4 (FR-DL-01 采集 + FR-DL-10/11): the web-first dual chain,
+        // paid/DRM refusal, watermark-first candidates, audit retention —
+        // the [`meta`] module doc holds the full decision table.
+        meta::fetch_work_meta(&self.client, work_id, session).await
     }
 
     async fn list_page(

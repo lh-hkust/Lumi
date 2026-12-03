@@ -1,0 +1,42 @@
+{
+  "status_code": 0,
+  "status_msg": "",
+  "aweme_detail": {
+    "aweme_id": "7350000000000000004",
+    "desc": "示例受限作品：官方 App 需带受限标记访问",
+    "create_time": 1730200400,
+    "aweme_type": 0,
+    "author": {
+      "sec_uid": "MS4wLjABAAAASyntheticSecUid00000004",
+      "nickname": "拾光受限示例作者",
+      "avatar_larger": {
+        "uri": "aweme-avatar/mosaic-synthetic-avatar-0004",
+        "url_list": [
+          "https://p3.douyinpic.example/aweme-avatar/mosaic-synthetic-avatar-0004.jpeg"
+        ]
+      }
+    },
+    "video": {
+      "vid": "v0d00fg10000synthetic0004",
+      "ratio": "720p",
+      "duration": 12200,
+      "is_need_set_cookie": true,
+      "cover": {
+        "uri": "tos-cn-i-0000-synthetic-cover-0004",
+        "url_list": [
+          "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-cover-0004.jpeg"
+        ]
+      },
+      "play_addr": {
+        "uri": "v0d00fg10000synthetic0004",
+        "url_list": [
+          "https://v26-web.douyinvod.example/video/tos/cn/tos-cn-ve-0000/synthetic-restricted-0004.mp4"
+        ],
+        "width": 720,
+        "height": 1280,
+        "data_size": 1800000
+      }
+    },
+    "charge_info": null
+  }
+}

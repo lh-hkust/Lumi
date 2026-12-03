@@ -57,8 +57,10 @@ use crate::platform::contract::{
 const MAX_SHORT_LINK_HOPS: usize = 5;
 
 /// The desktop UA share flows present to the platform (the reference
-/// implementation's pool, `core/api_client.py::_USER_AGENT_POOL`).
-const DESKTOP_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
+/// implementation's pool, `core/api_client.py::_USER_AGENT_POOL`). The
+/// metadata collector (T 1.4) signs and sends with the same bytes — signing
+/// and sending must use one UA.
+pub(crate) const DESKTOP_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) \
 AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Safari/537.36";
 
 // ---------------------------------------------------------------------------

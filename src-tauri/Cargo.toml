@@ -71,7 +71,19 @@ rusqlite = { version = "~0.40", features = ["bundled"] }
 # hop budget doubles as loop detection (see platform/douyin/url.rs).
 # The minor is locked (~) per repo policy — upgrades go through a
 # dedicated PR.
-reqwest = { version = "~0.13", default-features = false, features = ["rustls-no-provider"] }
+# T 1.4 douyin metadata collection: gzip/deflate decompression —
+# douyin's App-API endpoints answer compressed bodies, and the reference
+# client (aiohttp) transparently negotiates and decompresses both;
+# without the features the app-chain responses would arrive as gzip
+# bytes and fail the JSON parse. Both features are implemented through
+# tower-http (already in the lock via reqwest); enabling them adds three
+# pure-Rust compression packages to the lock (async-compression,
+# compression-codecs, compression-core).
+reqwest = { version = "~0.13", default-features = false, features = [
+    "rustls-no-provider",
+    "gzip",
+    "deflate",
+] }
 
 # The ring crypto provider for the shared rustls-no-provider TLS stack
 # above — the same declaration tauri-plugin-updater carries

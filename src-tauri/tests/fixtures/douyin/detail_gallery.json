@@ -1,0 +1,121 @@
+{
+  "status_code": 0,
+  "status_msg": "",
+  "aweme_detail": {
+    "aweme_id": "7350000000000000005",
+    "desc": "示例图集：包含无水印、原画、仅下载版与实况四种素材",
+    "create_time": 1730200500,
+    "aweme_type": 150,
+    "author": {
+      "sec_uid": "MS4wLjABAAAASyntheticSecUid00000005",
+      "nickname": "拾光图集示例作者",
+      "avatar_larger": {
+        "uri": "aweme-avatar/mosaic-synthetic-avatar-0005",
+        "url_list": [
+          "https://p3.douyinpic.example/aweme-avatar/mosaic-synthetic-avatar-0005.jpeg"
+        ]
+      }
+    },
+    "video": {
+      "duration": 8600,
+      "cover": {
+        "uri": "tos-cn-i-0000-synthetic-cover-0005",
+        "url_list": [
+          "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-cover-0005.jpeg"
+        ]
+      }
+    },
+    "image_post_info": {
+      "images": [
+        {
+          "width": 1440,
+          "height": 1920,
+          "watermark_free_download_url_list": [
+            "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-gallery-1-free.jpeg"
+          ],
+          "display_image": {
+            "uri": "tos-cn-i-0000-synthetic-gallery-1-display",
+            "url_list": [
+              "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-gallery-1-display.jpeg"
+            ],
+            "width": 720,
+            "height": 960
+          }
+        },
+        {
+          "width": 1440,
+          "height": 1920,
+          "origin_image": {
+            "uri": "tos-cn-i-0000-synthetic-gallery-2-origin",
+            "url_list": [
+              "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-gallery-2-origin.heic"
+            ],
+            "width": 1440,
+            "height": 1920
+          }
+        },
+        {
+          "width": 1080,
+          "height": 1440,
+          "download_url": {
+            "uri": "tos-cn-i-0000-synthetic-gallery-3-download",
+            "url_list": [
+              "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-gallery-3-download.jpeg"
+            ],
+            "width": 1080,
+            "height": 1440
+          },
+          "owner_watermark_image": {
+            "uri": "tos-cn-i-0000-synthetic-gallery-3-owner",
+            "url_list": [
+              "https://p3.douyinpic.example/img/tos-cn-i-0000/tplv-dy-water-synthetic-gallery-3-owner.jpeg"
+            ],
+            "width": 1080,
+            "height": 1440
+          }
+        },
+        {
+          "width": 1080,
+          "height": 1440,
+          "display_image": {
+            "uri": "tos-cn-i-0000-synthetic-gallery-4-display",
+            "url_list": [
+              "https://p3.douyinpic.example/img/tos-cn-i-0000/synthetic-gallery-4-display.jpeg"
+            ],
+            "width": 720,
+            "height": 960
+          },
+          "video": {
+            "vid": "v0d00fg10000synthetic0005",
+            "duration": 4200,
+            "bit_rate": [
+              {
+                "bit_rate": 700000,
+                "play_addr": {
+                  "uri": "v0d00fg10000synthetic0005",
+                  "url_list": [
+                    "https://v26-web.douyinvod.example/video/tos/cn/tos-cn-ve-0000/synthetic-live-4.mp4"
+                  ],
+                  "width": 720,
+                  "height": 1280,
+                  "data_size": 420000
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "music": {
+      "id": 7500000000000000005,
+      "title": "示例图集原声",
+      "play_url": {
+        "uri": "https://v3-web.douyinvod.example/aweme/v1/music/synthetic-music-0005.mp3",
+        "url_list": [
+          "https://v3-web.douyinvod.example/aweme/v1/music/synthetic-music-0005.mp3"
+        ]
+      }
+    },
+    "charge_info": null
+  }
+}
