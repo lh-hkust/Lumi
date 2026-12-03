@@ -1,0 +1,18 @@
+# LumiCatch 签名引擎配置 —— 盐值与平台参数外部化。
+#
+# 换盐/换参数只改这个文件，无需重新编译（设计见
+# docs/explanation/sign-engine-design.md「盐值外部化设计」）。
+# 运行时查找顺序：$LUMICATCH_SIGN_CONFIG → 可执行文件旁 → 工作目录 → ../
+# （详见 src-tauri/src/platform/douyin/sign/config.rs 模块注释）。
+# 找不到或字段缺失时启动即明确报错，绝不静默使用默认盐。
+
+[douyin]
+# Argus x-secsdk-web-signature 的盐（来源：页面 secsdk-strategy 字符串表，
+# 抖音会定期轮换；轮换后直连会回到 403，届时更新此值即可恢复）。
+secsdk_salt = "A96D855A08C0A9707F8BEF0D9A527E4E"
+# a_bogus 摘要盐（参考实现 1.0.1.19 版为 "cus"，新版为 "dhzx"；随算法版本变化）。
+abogus_salt = "cus"
+# App 接口（X-Gorgon 签名链路，T 1.4 使用）的请求参数。
+app_id = 1128
+app_version = "39.5.0"
+device_model = "Pixel 6"

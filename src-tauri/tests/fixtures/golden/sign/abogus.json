@@ -1,0 +1,140 @@
+{
+  "vectors": [
+    {
+      "name": "get_basic",
+      "params": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50",
+      "body": "",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+      "fingerprint": "1536|864|1536|939|0|30|0|0|1536|864|1920|1080|1536|864|24|24|Win32",
+      "start_ms": 1735000000500,
+      "end_ms": 1735000000750,
+      "random_values": [
+        1234,
+        5678,
+        9000
+      ],
+      "salt": "cus",
+      "expected": "E7mhBdu2krjTDxWT51QLfY3q6fp3YQiS0SVkMD2fQxfPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gcf",
+      "expected_params_with_signature": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50&a_bogus=E7mhBdu2krjTDxWT51QLfY3q6fp3YQiS0SVkMD2fQxfPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gcf"
+    },
+    {
+      "name": "post_body",
+      "params": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50",
+      "body": "aweme_type=0&item_id=7467485482314763572&play_delta=1&source=0",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+      "fingerprint": "1536|864|1536|939|0|30|0|0|1536|864|1920|1080|1536|864|24|24|Win32",
+      "start_ms": 1735000000500,
+      "end_ms": 1735000000750,
+      "random_values": [
+        1234,
+        5678,
+        9000
+      ],
+      "salt": "cus",
+      "expected": "E7mhBdu2krjTDxWT51QLfY3q6fkwYQiS0SVkMD2fQOgPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gcN",
+      "expected_params_with_signature": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50&a_bogus=E7mhBdu2krjTDxWT51QLfY3q6fkwYQiS0SVkMD2fQOgPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gcN"
+    },
+    {
+      "name": "custom_ua_and_fp",
+      "params": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50",
+      "body": "",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+      "fingerprint": "1536|864|1536|939|0|30|0|0|1536|864|1920|1080|1536|864|24|24|Win32|测试",
+      "start_ms": 1735000000500,
+      "end_ms": 1735000000750,
+      "random_values": [
+        1234,
+        5678,
+        9000
+      ],
+      "salt": "cus",
+      "expected": "E7mhBdu2krjTDxWT51QLfY3q6fp3Y87S0SVkMD2fQxfZS639HMPy9exoRXvv0oyjNG/pIebjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gbt9b6X",
+      "expected_params_with_signature": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50&a_bogus=E7mhBdu2krjTDxWT51QLfY3q6fp3Y87S0SVkMD2fQxfZS639HMPy9exoRXvv0oyjNG/pIebjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gbt9b6X"
+    },
+    {
+      "name": "empty_params",
+      "params": "",
+      "body": "",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+      "fingerprint": "1536|864|1536|939|0|30|0|0|1536|864|1920|1080|1536|864|24|24|Win32",
+      "start_ms": 1735000000500,
+      "end_ms": 1735000000750,
+      "random_values": [
+        1234,
+        5678,
+        9000
+      ],
+      "salt": "cus",
+      "expected": "E7mhBdu2krjTDxWT51QLfY3q6fe3YQiS0SVkMD2fvxfPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gar",
+      "expected_params_with_signature": "&a_bogus=E7mhBdu2krjTDxWT51QLfY3q6fe3YQiS0SVkMD2fvxfPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gar"
+    },
+    {
+      "name": "unicode_params",
+      "params": "keyword=拾光收藏&filter=测试筛选&aweme_id=7301234567890123456",
+      "body": "body=中文",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+      "fingerprint": "1536|864|1536|939|0|30|0|0|1536|864|1920|1080|1536|864|24|24|Win32",
+      "start_ms": 1735000000500,
+      "end_ms": 1735000000750,
+      "random_values": [
+        1234,
+        5678,
+        9000
+      ],
+      "salt": "cus",
+      "expected": "E7mhBdu2krjTDxWT51QLfY3q6UyiYQiS0SVkMD2f4QSPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gGc",
+      "expected_params_with_signature": "keyword=拾光收藏&filter=测试筛选&aweme_id=7301234567890123456&a_bogus=E7mhBdu2krjTDxWT51QLfY3q6UyiYQiS0SVkMD2f4QSPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gGc"
+    },
+    {
+      "name": "long_params",
+      "params": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50&q0=yyyyyyyyyy&q1=yyyyyyyyyy&q2=yyyyyyyyyy&q3=yyyyyyyyyy&q4=yyyyyyyyyy&q5=yyyyyyyyyy&q6=yyyyyyyyyy&q7=yyyyyyyyyy&q8=yyyyyyyyyy&q9=yyyyyyyyyy&q10=yyyyyyyyyy&q11=yyyyyyyyyy&q12=yyyyyyyyyy&q13=yyyyyyyyyy&q14=yyyyyyyyyy&q15=yyyyyyyyyy&q16=yyyyyyyyyy&q17=yyyyyyyyyy&q18=yyyyyyyyyy&q19=yyyyyyyyyy&q20=yyyyyyyyyy&q21=yyyyyyyyyy&q22=yyyyyyyyyy&q23=yyyyyyyyyy&q24=yyyyyyyyyy&q25=yyyyyyyyyy&q26=yyyyyyyyyy&q27=yyyyyyyyyy&q28=yyyyyyyyyy&q29=yyyyyyyyyy&q30=yyyyyyyyyy&q31=yyyyyyyyyy&q32=yyyyyyyyyy&q33=yyyyyyyyyy&q34=yyyyyyyyyy&q35=yyyyyyyyyy&q36=yyyyyyyyyy&q37=yyyyyyyyyy&q38=yyyyyyyyyy&q39=yyyyyyyyyy&q40=yyyyyyyyyy&q41=yyyyyyyyyy&q42=yyyyyyyyyy&q43=yyyyyyyyyy&q44=yyyyyyyyyy&q45=yyyyyyyyyy&q46=yyyyyyyyyy&q47=yyyyyyyyyy&q48=yyyyyyyyyy&q49=yyyyyyyyyy&q50=yyyyyyyyyy&q51=yyyyyyyyyy&q52=yyyyyyyyyy&q53=yyyyyyyyyy&q54=yyyyyyyyyy&q55=yyyyyyyyyy&q56=yyyyyyyyyy&q57=yyyyyyyyyy&q58=yyyyyyyyyy&q59=yyyyyyyyyy&q60=yyyyyyyyyy&q61=yyyyyyyyyy&q62=yyyyyyyyyy&q63=yyyyyyyyyy&q64=yyyyyyyyyy&q65=yyyyyyyyyy&q66=yyyyyyyyyy&q67=yyyyyyyyyy&q68=yyyyyyyyyy&q69=yyyyyyyyyy&q70=yyyyyyyyyy&q71=yyyyyyyyyy&q72=yyyyyyyyyy&q73=yyyyyyyyyy&q74=yyyyyyyyyy&q75=yyyyyyyyyy&q76=yyyyyyyyyy&q77=yyyyyyyyyy&q78=yyyyyyyyyy&q79=yyyyyyyyyy&q80=yyyyyyyyyy&q81=yyyyyyyyyy&q82=yyyyyyyyyy&q83=yyyyyyyyyy&q84=yyyyyyyyyy&q85=yyyyyyyyyy&q86=yyyyyyyyyy&q87=yyyyyyyyyy&q88=yyyyyyyyyy&q89=yyyyyyyyyy&q90=yyyyyyyyyy&q91=yyyyyyyyyy&q92=yyyyyyyyyy&q93=yyyyyyyyyy&q94=yyyyyyyyyy&q95=yyyyyyyyyy&q96=yyyyyyyyyy&q97=yyyyyyyyyy&q98=yyyyyyyyyy&q99=yyyyyyyyyy&q100=yyyyyyyyyy&q101=yyyyyyyyyy&q102=yyyyyyyyyy&q103=yyyyyyyyyy&q104=yyyyyyyyyy&q105=yyyyyyyyyy&q106=yyyyyyyyyy&q107=yyyyyyyyyy&q108=yyyyyyyyyy&q109=yyyyyyyyyy&q110=yyyyyyyyyy&q111=yyyyyyyyyy&q112=yyyyyyyyyy&q113=yyyyyyyyyy&q114=yyyyyyyyyy&q115=yyyyyyyyyy&q116=yyyyyyyyyy&q117=yyyyyyyyyy&q118=yyyyyyyyyy&q119=yyyyyyyyyy",
+      "body": "",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+      "fingerprint": "1536|864|1536|939|0|30|0|0|1536|864|1920|1080|1536|864|24|24|Win32",
+      "start_ms": 1735000000500,
+      "end_ms": 1735000000750,
+      "random_values": [
+        1234,
+        5678,
+        9000
+      ],
+      "salt": "cus",
+      "expected": "E7mhBdu2krjTDxWT51QLfY3q6Ve3YQiS0SVkMD2fLnfPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gb2",
+      "expected_params_with_signature": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50&q0=yyyyyyyyyy&q1=yyyyyyyyyy&q2=yyyyyyyyyy&q3=yyyyyyyyyy&q4=yyyyyyyyyy&q5=yyyyyyyyyy&q6=yyyyyyyyyy&q7=yyyyyyyyyy&q8=yyyyyyyyyy&q9=yyyyyyyyyy&q10=yyyyyyyyyy&q11=yyyyyyyyyy&q12=yyyyyyyyyy&q13=yyyyyyyyyy&q14=yyyyyyyyyy&q15=yyyyyyyyyy&q16=yyyyyyyyyy&q17=yyyyyyyyyy&q18=yyyyyyyyyy&q19=yyyyyyyyyy&q20=yyyyyyyyyy&q21=yyyyyyyyyy&q22=yyyyyyyyyy&q23=yyyyyyyyyy&q24=yyyyyyyyyy&q25=yyyyyyyyyy&q26=yyyyyyyyyy&q27=yyyyyyyyyy&q28=yyyyyyyyyy&q29=yyyyyyyyyy&q30=yyyyyyyyyy&q31=yyyyyyyyyy&q32=yyyyyyyyyy&q33=yyyyyyyyyy&q34=yyyyyyyyyy&q35=yyyyyyyyyy&q36=yyyyyyyyyy&q37=yyyyyyyyyy&q38=yyyyyyyyyy&q39=yyyyyyyyyy&q40=yyyyyyyyyy&q41=yyyyyyyyyy&q42=yyyyyyyyyy&q43=yyyyyyyyyy&q44=yyyyyyyyyy&q45=yyyyyyyyyy&q46=yyyyyyyyyy&q47=yyyyyyyyyy&q48=yyyyyyyyyy&q49=yyyyyyyyyy&q50=yyyyyyyyyy&q51=yyyyyyyyyy&q52=yyyyyyyyyy&q53=yyyyyyyyyy&q54=yyyyyyyyyy&q55=yyyyyyyyyy&q56=yyyyyyyyyy&q57=yyyyyyyyyy&q58=yyyyyyyyyy&q59=yyyyyyyyyy&q60=yyyyyyyyyy&q61=yyyyyyyyyy&q62=yyyyyyyyyy&q63=yyyyyyyyyy&q64=yyyyyyyyyy&q65=yyyyyyyyyy&q66=yyyyyyyyyy&q67=yyyyyyyyyy&q68=yyyyyyyyyy&q69=yyyyyyyyyy&q70=yyyyyyyyyy&q71=yyyyyyyyyy&q72=yyyyyyyyyy&q73=yyyyyyyyyy&q74=yyyyyyyyyy&q75=yyyyyyyyyy&q76=yyyyyyyyyy&q77=yyyyyyyyyy&q78=yyyyyyyyyy&q79=yyyyyyyyyy&q80=yyyyyyyyyy&q81=yyyyyyyyyy&q82=yyyyyyyyyy&q83=yyyyyyyyyy&q84=yyyyyyyyyy&q85=yyyyyyyyyy&q86=yyyyyyyyyy&q87=yyyyyyyyyy&q88=yyyyyyyyyy&q89=yyyyyyyyyy&q90=yyyyyyyyyy&q91=yyyyyyyyyy&q92=yyyyyyyyyy&q93=yyyyyyyyyy&q94=yyyyyyyyyy&q95=yyyyyyyyyy&q96=yyyyyyyyyy&q97=yyyyyyyyyy&q98=yyyyyyyyyy&q99=yyyyyyyyyy&q100=yyyyyyyyyy&q101=yyyyyyyyyy&q102=yyyyyyyyyy&q103=yyyyyyyyyy&q104=yyyyyyyyyy&q105=yyyyyyyyyy&q106=yyyyyyyyyy&q107=yyyyyyyyyy&q108=yyyyyyyyyy&q109=yyyyyyyyyy&q110=yyyyyyyyyy&q111=yyyyyyyyyy&q112=yyyyyyyyyy&q113=yyyyyyyyyy&q114=yyyyyyyyyy&q115=yyyyyyyyyy&q116=yyyyyyyyyy&q117=yyyyyyyyyy&q118=yyyyyyyyyy&q119=yyyyyyyyyy&a_bogus=E7mhBdu2krjTDxWT51QLfY3q6Ve3YQiS0SVkMD2fLnfPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gb2"
+    },
+    {
+      "name": "salt_b",
+      "params": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50",
+      "body": "",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+      "fingerprint": "1536|864|1536|939|0|30|0|0|1536|864|1920|1080|1536|864|24|24|Win32",
+      "start_ms": 1735000000500,
+      "end_ms": 1735000000750,
+      "random_values": [
+        1234,
+        5678,
+        9000
+      ],
+      "salt": "dhzx",
+      "expected": "E7mhBdu2krjTDxWT51QLfY3q6XCBYQiS0SVkMD2fHfuPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gGM",
+      "expected_params_with_signature": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50&a_bogus=E7mhBdu2krjTDxWT51QLfY3q6XCBYQiS0SVkMD2fHfuPS639HMPy9exoRXvv0oyjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gGM"
+    },
+    {
+      "name": "different_randoms_and_gap",
+      "params": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50",
+      "body": "aweme_type=0&item_id=7467485482314763572&play_delta=1&source=0",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+      "fingerprint": "1536|864|1536|939|0|30|0|0|1536|864|1920|1080|1536|864|24|24|Win32",
+      "start_ms": 1735000001250,
+      "end_ms": 1735000010500,
+      "random_values": [
+        0,
+        9999,
+        5000
+      ],
+      "salt": "cus",
+      "expected": "DfmhQDuZsn9sDEWG51QLfY3q6fkwYQiS0SVkMD2fQOgPeg39HMPx9exoRXvvgRWjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gG7",
+      "expected_params_with_signature": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7380308675841297704&pc_client_type=1&pc_libra_divert=Windows&support_h265=1&support_dash=0&version_code=290100&version_name=29.1.0&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Edge&browser_version=130.0.0.0&browser_online=true&engine_name=Blink&engine_version=131.0.0.0&os_name=Windows&os_version=10&cpu_core_num=12&device_memory=8&platform=PC&downlink=10&effective_type=4g&round_trip_time=50&a_bogus=DfmhQDuZsn9sDEWG51QLfY3q6fkwYQiS0SVkMD2fQOgPeg39HMPx9exoRXvvgRWjNG/pIeLjy4hbT3ohrQc981wf9W0L/2AgQfSkKl12so0j53inCLf/E0iw5hsACFrQsv1lxOfkqwQbK8RslIee-wHvPjojx2f39gG7"
+    }
+  ]
+}

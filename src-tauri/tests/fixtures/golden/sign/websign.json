@@ -1,0 +1,114 @@
+{
+  "vectors": [
+    {
+      "name": "basic",
+      "uifid": "uifid-7f3a9c",
+      "timestamp": "1700000000",
+      "query": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7301234567890123456&version_code=290100&cookie_enabled=true&screen_width=1536&screen_height=864",
+      "salt": "A96D855A08C0A9707F8BEF0D9A527E4E",
+      "expected": "763e95695887e93efcdb5f2fd52213da"
+    },
+    {
+      "name": "empty_query",
+      "uifid": "u1",
+      "timestamp": "1700000000",
+      "query": "",
+      "salt": "A96D855A08C0A9707F8BEF0D9A527E4E",
+      "expected": "ee25c1e92fd01201c81acb01b7123235"
+    },
+    {
+      "name": "empty_uifid",
+      "uifid": "",
+      "timestamp": "1700000000",
+      "query": "a=1&b=2",
+      "salt": "A96D855A08C0A9707F8BEF0D9A527E4E",
+      "expected": "5d9dd8b0e6d031d9200dbd67e514ad50"
+    },
+    {
+      "name": "zero_timestamp",
+      "uifid": "u1",
+      "timestamp": "0",
+      "query": "a=1&b=2",
+      "salt": "A96D855A08C0A9707F8BEF0D9A527E4E",
+      "expected": "aaf446827d64bf19ba816d7dcaa875f3"
+    },
+    {
+      "name": "max_timestamp",
+      "uifid": "u1",
+      "timestamp": "4294967295",
+      "query": "a=1&b=2",
+      "salt": "A96D855A08C0A9707F8BEF0D9A527E4E",
+      "expected": "347c7eba4bb015edbc444cbe377df0be"
+    },
+    {
+      "name": "unicode_input",
+      "uifid": "uifid-测试",
+      "timestamp": "1733220000",
+      "query": "keyword=拾光收藏&filter=试炼#片段",
+      "salt": "A96D855A08C0A9707F8BEF0D9A527E4E",
+      "expected": "1bb4b975db3727cbbfeac90e8b7c05ea"
+    },
+    {
+      "name": "long_query",
+      "uifid": "uifid-7f3a9c",
+      "timestamp": "1733220001",
+      "query": "k0=v0&k1=v1&k2=v2&k3=v3&k4=v4&k5=v5&k6=v6&k7=v7&k8=v8&k9=v9&k10=v10&k11=v11&k12=v12&k13=v13&k14=v14&k15=v15&k16=v16&k17=v17&k18=v18&k19=v19&k20=v20&k21=v21&k22=v22&k23=v23&k24=v24&k25=v25&k26=v26&k27=v27&k28=v28&k29=v29&k30=v30&k31=v31&k32=v32&k33=v33&k34=v34&k35=v35&k36=v36&k37=v37&k38=v38&k39=v39&k40=v40&k41=v41&k42=v42&k43=v43&k44=v44&k45=v45&k46=v46&k47=v47&k48=v48&k49=v49&k50=v50&k51=v51&k52=v52&k53=v53&k54=v54&k55=v55&k56=v56&k57=v57&k58=v58&k59=v59&k60=v60&k61=v61&k62=v62&k63=v63&k64=v64&k65=v65&k66=v66&k67=v67&k68=v68&k69=v69&k70=v70&k71=v71&k72=v72&k73=v73&k74=v74&k75=v75&k76=v76&k77=v77&k78=v78&k79=v79",
+      "salt": "A96D855A08C0A9707F8BEF0D9A527E4E",
+      "expected": "4065cff8939df22b24d3a78de4ab28b2"
+    },
+    {
+      "name": "salt_b_basic",
+      "uifid": "uifid-7f3a9c",
+      "timestamp": "1700000000",
+      "query": "device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7301234567890123456&version_code=290100&cookie_enabled=true&screen_width=1536&screen_height=864",
+      "salt": "B7F1E2D3C4A59687F8B6A5C9E0D2F1A3",
+      "expected": "897e54232c9fe4217f264cf294905648"
+    },
+    {
+      "name": "salt_b_unicode",
+      "uifid": "uifid-测试",
+      "timestamp": "1733220000",
+      "query": "keyword=拾光收藏&filter=试炼#片段",
+      "salt": "B7F1E2D3C4A59687F8B6A5C9E0D2F1A3",
+      "expected": "b0fd4188d9c90bf3d07b7113eac06b54"
+    }
+  ],
+  "url_vectors": [
+    {
+      "name": "url_basic",
+      "url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=1&uifid=u1&a_bogus=ab/c=",
+      "uifid": "u1",
+      "verify_fp": "verify_x",
+      "timestamp": 1700000000,
+      "salt": "A96D855A08C0A9707F8BEF0D9A527E4E",
+      "expected_url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=1&uifid=u1&a_bogus=ab/c=&verifyFp=verify_x&fp=verify_x&timestamp=1700000000&x-secsdk-web-signature=dd403687ebbb03b0a035ec36758293d6"
+    },
+    {
+      "name": "url_without_verify_fp",
+      "url": "https://h/p?a=1",
+      "uifid": "u1",
+      "verify_fp": null,
+      "timestamp": 5,
+      "salt": "A96D855A08C0A9707F8BEF0D9A527E4E",
+      "expected_url": "https://h/p?a=1&timestamp=5&x-secsdk-web-signature=c7e25a8ce2bd63c10b41d085d2a11001"
+    },
+    {
+      "name": "url_verify_fp_needs_quoting",
+      "url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=7",
+      "uifid": "u1",
+      "verify_fp": "verify+/x y",
+      "timestamp": 1700000001,
+      "salt": "A96D855A08C0A9707F8BEF0D9A527E4E",
+      "expected_url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=7&verifyFp=verify%2B%2Fx%20y&fp=verify%2B%2Fx%20y&timestamp=1700000001&x-secsdk-web-signature=bad9a10538b0fa35f0f1be1b75180a46"
+    },
+    {
+      "name": "url_salt_b",
+      "url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=1&uifid=u1&a_bogus=ab/c=",
+      "uifid": "u1",
+      "verify_fp": "verify_x",
+      "timestamp": 1700000000,
+      "salt": "B7F1E2D3C4A59687F8B6A5C9E0D2F1A3",
+      "expected_url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?aweme_id=1&uifid=u1&a_bogus=ab/c=&verifyFp=verify_x&fp=verify_x&timestamp=1700000000&x-secsdk-web-signature=719208afd3394fe876c8a86dcabc515b"
+    }
+  ]
+}

@@ -79,6 +79,24 @@ regex = "~1.11"
 # tree through tauri's plugins, so no new crates enter the lock.
 async-trait = "~0.1"
 
+# --- T 1.2 douyin sign engine (Rust-native port of jiji262/douyin-downloader,
+# MIT; see docs/explanation/sign-engine-design.md). Salts live in
+# sign_config.toml — these crates are algorithm primitives only.
+# MD5 digests for websign (x-secsdk-web-signature), XBogus and XGorgon.
+# The classic zero-dependency md5 crate (`md5::compute`, LowerHex digest) —
+# MSRV 1.41-era, well below this repo's 1.77.2 baseline.
+md5 = "~0.7"
+# Standard Base64 (XBogus packs its UA digest); the sign algorithms' custom
+# alphabets stay hand-rolled inside the sign module.
+base64 = "~0.22"
+# SM3 digests for ABogus (the reference hashes via Python gmssl's sm3).
+sm3 = "~0.4"
+# Random draws for the msToken fallback string and ABogus's random prefix.
+rand = "~0.9"
+# Parses sign_config.toml (externalized salts/platform params) — hand-rolling
+# TOML would silently break on comments/arrays users legitimately write.
+toml = "~0.8"
+
 # Civil-date arithmetic for the daily file names and retention sweep
 # (parsing `app-YYYY-MM-DD.log`, day-delta cutoffs) and crash-entry
 # timestamps; chrono's signed Date/Duration API is the boring,
