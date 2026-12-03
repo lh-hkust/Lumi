@@ -3,8 +3,9 @@ import { CalendarClock, ClipboardList, Library, Settings, Users } from "lucide-r
 import { NavLink, Outlet } from "react-router";
 import { useTranslation } from "react-i18next";
 
+import { appButtonVariants } from "@/components/app/app-button";
 import { LanguageSwitch } from "@/components/language-switch";
-import { buttonVariants } from "@/components/ui/button";
+import { ThemeSwitch } from "@/components/theme-switch";
 import { cn } from "@/lib/utils";
 
 // One-screen navigation: narrow left rail + main content area.
@@ -35,7 +36,7 @@ function NavItem({
       end={to === "/"}
       className={({ isActive }) =>
         cn(
-          buttonVariants({ variant: "ghost" }),
+          appButtonVariants({ variant: "ghost" }),
           "w-full justify-start gap-2",
           isActive && "bg-accent",
         )
@@ -51,7 +52,7 @@ export function AppLayout() {
   const { t } = useTranslation();
   return (
     <div className="flex h-screen">
-      <aside className="flex w-52 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
+      <aside className="flex w-sidebar shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
         <div className="px-4 py-4 text-sm font-semibold tracking-wide">{t("app.title")}</div>
         <nav className="flex flex-col gap-1 px-2">
           {PRIMARY_NAV.map((item) => (
@@ -60,9 +61,11 @@ export function AppLayout() {
         </nav>
         <div className="mt-auto flex flex-col gap-1 border-t px-2 py-2">
           <NavItem to="/settings" labelKey="nav.settings" icon={Settings} />
-          {/* Temporary language switch for the T 0.7 pipeline check; the
-              settings page (T 0.8) replaces it with an App* control. */}
+          {/* Temporary language and theme switches for the T 0.7 / T 0.6
+              pipeline checks; the settings page (T 0.8) replaces them with
+              App* controls. */}
           <LanguageSwitch />
+          <ThemeSwitch />
         </div>
       </aside>
       <main className="flex min-w-0 flex-1 flex-col overflow-auto bg-background text-foreground">

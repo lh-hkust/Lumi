@@ -1,7 +1,5 @@
 {
-  "app": {
-    "title": "LumiCatch"
-  },
+  "app": { "title": "LumiCatch" },
   "nav": {
     "library": "Library",
     "tasks": "Tasks",
@@ -29,15 +27,60 @@
     "settings": {
       "title": "Settings",
       "description": "Settings placeholder — global configuration arrives in a later phase."
+    },
+    "design": {
+      "title": "Design System",
+      "description": "Three-layer primitive gallery — the visual baseline of tokens, adapter, and primitives for light/dark visual-regression comparison.",
+      "sections": {
+        "button": "AppButton",
+        "input": "AppInput",
+        "dialog": "AppDialog",
+        "table": "AppTable",
+        "switch": "AppSwitch"
+      },
+      "button": { "sample": "Collect", "state_disabled": "Disabled" },
+      "input": {
+        "placeholder": "Paste a work link",
+        "state_default": "Default",
+        "state_disabled": "Disabled",
+        "state_invalid": "Invalid"
+      },
+      "switch": { "state_on": "On", "state_off": "Off", "state_disabled": "Disabled" },
+      "dialog": {
+        "trigger": "Open dialog",
+        "title": "Confirm archiving",
+        "description": "The selected works will be archived into the local library using the current naming template.",
+        "confirm": "Archive"
+      },
+      "table": {
+        "column_platform": "Platform",
+        "column_status": "Status",
+        "column_note": "Note",
+        "row_douyin": {
+          "platform": "Douyin",
+          "status": "Collected",
+          "note": "Incremental archive done"
+        },
+        "row_tiktok": {
+          "platform": "TikTok",
+          "status": "Queued",
+          "note": "Waiting for account cookie"
+        },
+        "row_wechat": {
+          "platform": "Channels",
+          "status": "Archived",
+          "note": "Cover and metadata complete"
+        }
+      }
     }
   },
   "settings": {
     "language": "Language",
-    "languageOptions": {
-      "zh-CN": "简体中文",
-      "en-US": "English"
-    }
+    "languageOptions": { "zh-CN": "简体中文", "en-US": "English" },
+    "theme": "Theme",
+    "theme_options": { "light": "Light", "dark": "Dark", "system": "System" }
   },
+  "actions": { "close": "Close", "cancel": "Cancel" },
   "tray": {
     "open_main": "Open Main Window",
     "paste_and_collect": "Paste & Collect",

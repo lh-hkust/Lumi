@@ -26,6 +26,27 @@ export default tseslint.config(
     },
   },
   {
+    // Design-system boundary (T 0.6, docs/explanation/design-principles.md):
+    // pages and layouts compose App* primitives from @/components/app/* and
+    // must never import the shadcn bases directly. The adapter layer
+    // (src/components/app/) is the only consumer of src/components/ui/*.
+    files: ["src/pages/**/*.{ts,tsx}", "src/layouts/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["@/components/ui", "@/components/ui/*", "@/components/ui/**"],
+              message:
+                "Pages and layouts must use App* primitives from @/components/app/* (three-layer rule, docs/explanation/design-principles.md).",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     // ESLint config itself runs in Node, not the browser.
     files: ["eslint.config.js"],
     languageOptions: {

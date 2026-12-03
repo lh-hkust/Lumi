@@ -12,12 +12,48 @@
     "tasks": { "title": "任务", "description": "任务占位页——作业进度与历史在后续阶段实现。" },
     "accounts": { "title": "账号", "description": "账号占位页——平台账号管理在后续阶段实现。" },
     "schedules": { "title": "计划", "description": "计划占位页——定时任务管理在后续阶段实现。" },
-    "settings": { "title": "设置", "description": "设置占位页——全局配置在后续阶段实现。" }
+    "settings": { "title": "设置", "description": "设置占位页——全局配置在后续阶段实现。" },
+    "design": {
+      "title": "设计系统",
+      "description": "三层原语陈列——令牌/适配器/原语的视觉基线，供深浅两主题视觉回归对照。",
+      "sections": {
+        "button": "AppButton 按钮",
+        "input": "AppInput 输入框",
+        "dialog": "AppDialog 对话框",
+        "table": "AppTable 表格",
+        "switch": "AppSwitch 开关"
+      },
+      "button": { "sample": "收藏", "state_disabled": "禁用状态" },
+      "input": {
+        "placeholder": "粘贴作品链接",
+        "state_default": "默认状态",
+        "state_disabled": "禁用状态",
+        "state_invalid": "校验错误状态"
+      },
+      "switch": { "state_on": "开启状态", "state_off": "关闭状态", "state_disabled": "禁用状态" },
+      "dialog": {
+        "trigger": "打开对话框",
+        "title": "确认归档",
+        "description": "将把所选作品归档到本地收藏库，并沿用现有命名模板。",
+        "confirm": "确认归档"
+      },
+      "table": {
+        "column_platform": "平台",
+        "column_status": "状态",
+        "column_note": "说明",
+        "row_douyin": { "platform": "抖音", "status": "已收藏", "note": "增量归档完成" },
+        "row_tiktok": { "platform": "TikTok", "status": "排队中", "note": "等待账号 Cookie" },
+        "row_wechat": { "platform": "视频号", "status": "已归档", "note": "封面与元数据齐全" }
+      }
+    }
   },
   "settings": {
     "language": "语言",
-    "languageOptions": { "zh-CN": "简体中文", "en-US": "English" }
+    "languageOptions": { "zh-CN": "简体中文", "en-US": "English" },
+    "theme": "主题",
+    "theme_options": { "light": "浅色", "dark": "深色", "system": "跟随系统" }
   },
+  "actions": { "close": "关闭", "cancel": "取消" },
   "tray": {
     "open_main": "打开主窗口",
     "paste_and_collect": "粘贴并收藏",

@@ -2,6 +2,7 @@ import { RouterProvider, createHashRouter } from "react-router";
 
 import { AppLayout } from "@/layouts/app-layout";
 import { AccountsPage } from "@/pages/accounts-page";
+import { DesignPage } from "@/pages/design-page";
 import { LibraryPage } from "@/pages/library-page";
 import { SchedulesPage } from "@/pages/schedules-page";
 import { SettingsPage } from "@/pages/settings-page";
@@ -19,6 +20,10 @@ const router = createHashRouter([
       { path: "accounts", element: <AccountsPage /> },
       { path: "schedules", element: <SchedulesPage /> },
       { path: "settings", element: <SettingsPage /> },
+      // Internal design-system demo (T 0.6): not part of the five primary
+      // pages — reached by URL (#/design) for primitive form matrices and
+      // light/dark visual-regression screenshots.
+      { path: "design", element: <DesignPage /> },
     ],
   },
 ]);

@@ -16,6 +16,8 @@
 //      Known heuristic limits (documented, accepted): object-literal props
 //      like `{ title: "X" }`, lowercase single-word JSX text, and English
 //      prose behind code keywords ("if you like") are not reported.
+//      Multi-line import/export statements are span-tracked and skipped:
+//      their continuation lines are identifiers/renames, never copy.
 //
 // Whitelist mechanism (keep entries rare and justified):
 //   - WHITELIST below: path prefixes relative to the repo root, forward
@@ -164,6 +166,9 @@ function checkKeyParity(issues) {
 function looksLikeProse(line) {
   const text = line.trim();
   if (!PROSE_LINE.test(text) || !ENGLISH_WORD.test(text)) return false;
+  // Formatter-wrapped operator continuations ("showCloseButton &&"): no
+  // English prose line ends with a logical operator.
+  if (/(&&|\|\||=>)$/.test(text)) return false;
   const words = text.split(/\s+/);
   const firstWord = words[0].replace(/[^A-Za-z]/g, "").toLowerCase();
   if (CODE_FIRST_WORDS.has(firstWord)) return false;
@@ -184,9 +189,36 @@ function checkHardcodedText(issues) {
     scanned += 1;
 
     const lines = readFileSync(filePath, "utf8").split(/\r?\n/);
+    // Multi-line import/export statements: continuation lines hold
+    // identifiers and `name as alias` renames, which the prose heuristic (b)
+    // would misread as formatter-wrapped copy ("AppDialogTrigger," looks like
+    // a capitalized lone word). Track the statement spans and skip them —
+    // import/export statements cannot contain user-visible text.
+    let insideImport = false;
+    let insideExport = false;
     lines.forEach((line, index) => {
       const location = `${relPath}:${index + 1}`;
       if (line.includes(DISABLE_MARKER)) return;
+      const trimmed = line.trim();
+      if (insideImport) {
+        if (/from\s*["']/.test(trimmed)) insideImport = false;
+        return;
+      }
+      if (insideExport) {
+        if (/^\};?$/.test(trimmed)) insideExport = false;
+        return;
+      }
+      if (/^import\b/.test(trimmed) && !/from\s*["']/.test(trimmed)) {
+        // A multi-line import opener ("import {" / "import type {"); the
+        // single-line forms (with `from "..."` or a bare module specifier)
+        // fall through to the normal checks.
+        if (!/^import\s*["']/.test(trimmed)) insideImport = true;
+      } else if (/^export\s*\{/.test(trimmed) && !/\}\s*;?\s*$/.test(trimmed)) {
+        // A multi-line export list opener ("export {"); single-line export
+        // lists fall through to the normal checks.
+        insideExport = true;
+      }
+      if (insideImport || insideExport) return;
       if (CJK.test(line)) {
         issues.push(`${location}: hardcoded CJK text`);
         return;
