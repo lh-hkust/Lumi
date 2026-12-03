@@ -1,16 +1,30 @@
 //! Build script: tauri resource generation plus test-executable support.
 
-/// Common-Controls v6 dependency for test executables.
+/// The application manifest every Windows binary of this crate ships.
 ///
-/// Test binaries that link tauri's mock runtime (feature `test`) also link
-/// `muda`, whose Windows code imports `TaskDialogIndirect` — an export that
-/// only exists in comctl32 v6. `tauri_build` embeds this dependency into
-/// the application binary, but cargo-built test executables carry no
-/// manifest at all, so the loader would bind comctl32 v5 and the test exe
-/// would die at load time with `STATUS_ENTRYPOINT_NOT_FOUND`. The same
-/// manifest tauri-build ships for the app is therefore linked into test
-/// executables as well.
-const COMMON_CONTROLS_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+/// Two concerns live in it:
+///
+/// * **Common-Controls v6** — `muda` (through tauri's tray support)
+///   imports `TaskDialogIndirect`, an export that only exists in
+///   comctl32 v6. `tauri_build` embeds this dependency into the
+///   application binary, so cargo-built test executables (which carry
+///   no manifest at all) would bind comctl32 v5 and die at load time
+///   with `STATUS_ENTRYPOINT_NOT_FOUND` — the same manifest is
+///   therefore linked into test executables as well.
+/// * **`longPathAware`** — the T 1.6 handoff: the naming engine caps
+///   full paths at [`MAX_TOTAL_PATH_BYTES`] = 1023 bytes
+///   (`storage::naming`), far beyond Windows' traditional `MAX_PATH`
+///   of 260. The manifest opt-in (Windows 10 1607+) is the
+///   application-side declaration that lifts the limit; it takes
+///   effect together with the machine policy
+///   (`HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled`,
+///   default-on in current Windows 11 builds). Even below that, Rust
+///   std transparently switches long absolute paths to the `\\?\`
+///   verbatim form, so the declaration is belt-and-braces for std
+///   callers — but the app must not depend on that std behavior alone.
+///
+/// [`MAX_TOTAL_PATH_BYTES`]: storage::naming::MAX_TOTAL_PATH_BYTES
+const APP_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <dependency>
     <dependentAssembly>
       <assemblyIdentity
@@ -23,11 +37,38 @@ const COMMON_CONTROLS_MANIFEST: &str = r#"<assembly xmlns="urn:schemas-microsoft
       />
     </dependentAssembly>
   </dependency>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
 </assembly>
 "#;
 
 fn main() {
-    tauri_build::build();
+    // `tauri_build::build()` plus our app-manifest override: the same
+    // failure handling as the `build()` it replaces (including the
+    // unknown-field upgrade hint), the same default attributes — the
+    // only difference is the manifest, which tauri-build would
+    // otherwise take from its own windows-app-manifest.xml
+    // (Common-Controls, no longPathAware).
+    let windows = tauri_build::WindowsAttributes::new().app_manifest(APP_MANIFEST);
+    if let Err(error) =
+        tauri_build::try_build(tauri_build::Attributes::default().windows_attributes(windows))
+    {
+        let error = format!("{error:#}");
+        println!("{error}");
+        if error.starts_with("unknown field") {
+            print!(
+                "found an unknown configuration field. This usually means that you are using \
+                 a CLI version that is newer than `tauri-build` and is incompatible. "
+            );
+            println!(
+                "Please try updating the Rust crates by running `cargo update` in the Tauri app folder."
+            );
+        }
+        std::process::exit(1);
+    }
     mirror_webview2_loader_into_deps();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_test_manifest();
@@ -77,14 +118,18 @@ fn mirror_webview2_loader_into_deps() {
 /// lib unit-test binary, which also links `muda` through feature
 /// unification of the `tauri` dev-dependency. For the application binary
 /// the extra manifest is redundant but harmless — it is identical to the
-/// one `tauri_build` already embeds (Common-Controls v6 dependency), so
-/// resource duplication has no observable effect.
+/// one `tauri_build` now embeds from [`APP_MANIFEST`] (Common-Controls v6
+/// plus `longPathAware`), so resource duplication has no observable
+/// effect. Test executables get the same `longPathAware` declaration the
+/// app ships, keeping the T 1.7 storage tests (which place files below
+/// paths the naming engine allows up to 1023 bytes) on the same footing
+/// as production.
 fn embed_test_manifest() {
     let out_dir = std::path::PathBuf::from(
         std::env::var("OUT_DIR").expect("OUT_DIR is always set for build scripts"),
     );
     let manifest = out_dir.join("test-manifest.xml");
-    std::fs::write(&manifest, COMMON_CONTROLS_MANIFEST).expect("write test-manifest.xml");
+    std::fs::write(&manifest, APP_MANIFEST).expect("write test-manifest.xml");
 
     // 1 = resource id, 24 = RT_MANIFEST.
     let rc = out_dir.join("test-manifest.rc");

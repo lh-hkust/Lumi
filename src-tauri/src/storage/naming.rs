@@ -170,6 +170,20 @@ const WINDOWS_RESERVED_BASES: [&str; 28] = [
     "LPT¹", "LPT²", "LPT³",
 ];
 
+/// The publish date of a work in the platform's home-market clock (the
+/// fixed UTC+8 the date variables convert through, see the module docs).
+///
+/// Public so the Manifest projection (T 1.7, `storage::manifest`) derives
+/// a work's manifest `date` through the *same* conversion the `{date}`
+/// directory variable uses — one concept, one function, so the line's
+/// date can never drift from the directory name's date. `None` when no
+/// calendar can represent the timestamp; the caller falls back exactly
+/// like the engine does.
+pub fn publish_date(published_at: i64) -> Option<NaiveDate> {
+    DateTime::from_timestamp(published_at, 0)
+        .map(|moment| moment.with_timezone(&PLATFORM_HOME_OFFSET).date_naive())
+}
+
 // ---------------------------------------------------------------------------
 // Layer enums
 // ---------------------------------------------------------------------------
@@ -197,6 +211,19 @@ impl ListMode {
             ListMode::Collect => "collect",
         }
     }
+
+    /// The mode for a stable code — the decode side of [`Self::code`],
+    /// used by the storage layer to decode library-entry rows. `None`
+    /// for any other spelling (including SQL `NULL` handled by the
+    /// caller).
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "post" => Some(ListMode::Post),
+            "like" => Some(ListMode::Like),
+            "collect" => Some(ListMode::Collect),
+            _ => None,
+        }
+    }
 }
 
 /// The content shape of a work, for the `{type}` variable. Mirrors the
@@ -220,6 +247,18 @@ impl WorkKind {
             WorkKind::Video => "video",
             WorkKind::ImageGallery => "image_gallery",
             WorkKind::Image => "image",
+        }
+    }
+
+    /// The kind for a stable code — the decode side of [`Self::code`],
+    /// used by the storage layer to decode library-entry rows. `None`
+    /// for any other spelling.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "video" => Some(WorkKind::Video),
+            "image_gallery" => Some(WorkKind::ImageGallery),
+            "image" => Some(WorkKind::Image),
+            _ => None,
         }
     }
 }
@@ -807,12 +846,8 @@ impl NamingEngine {
     /// Resolves the date variables' value: publish time at fixed UTC+8,
     /// else the explicit fallback, else an error (see module docs).
     fn resolve_date(&self, input: &NameInput) -> Result<NaiveDate, NamingError> {
-        if let Some(published_at) = input.published_at {
-            // A timestamp no calendar can represent is as good as absent:
-            // it falls through to the explicit fallback.
-            if let Some(moment) = DateTime::from_timestamp(published_at, 0) {
-                return Ok(moment.with_timezone(&PLATFORM_HOME_OFFSET).date_naive());
-            }
+        if let Some(date) = input.published_at.and_then(publish_date) {
+            return Ok(date);
         }
         input.fallback_date.ok_or(NamingError::MissingDate)
     }
@@ -973,6 +1008,37 @@ pub fn validate_template(template: &str) -> Result<(), TemplateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // -- home-market date (shared with the Manifest projection) ----------
+
+    #[test]
+    fn publish_date_converts_at_fixed_utc8() {
+        // The domain sample: 1707292800 = 2024-02-07 08:00 UTC = 16:00 at
+        // the home-market clock — the same date the {date} variable and
+        // the Manifest line's `date` field render.
+        assert_eq!(
+            publish_date(1_707_292_800),
+            NaiveDate::from_ymd_opt(2024, 2, 7)
+        );
+        // A moment no calendar can represent is as good as absent: the
+        // caller falls back (the engine to its explicit date, the
+        // Manifest to a null date).
+        assert_eq!(publish_date(i64::MAX), None);
+    }
+
+    #[test]
+    fn stable_codes_roundtrip_through_from_code() {
+        // The decode side T 1.7's row mapping uses — every code decodes,
+        // and nothing else does.
+        for mode in [ListMode::Post, ListMode::Like, ListMode::Collect] {
+            assert_eq!(ListMode::from_code(mode.code()), Some(mode));
+        }
+        for kind in [WorkKind::Video, WorkKind::ImageGallery, WorkKind::Image] {
+            assert_eq!(WorkKind::from_code(kind.code()), Some(kind));
+        }
+        assert_eq!(ListMode::from_code("posts"), None);
+        assert_eq!(WorkKind::from_code("gif"), None);
+    }
 
     // -- character cleaning ------------------------------------------------
 

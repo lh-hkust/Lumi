@@ -2194,6 +2194,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rustls",
+ "serde",
  "serde_json",
  "sm3",
  "tauri",

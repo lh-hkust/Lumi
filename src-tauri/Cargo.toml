@@ -169,6 +169,12 @@ url = "~2.5"
 # in the dependency tree through tauri, so this adds no new crates.
 serde_json = "~1"
 
+# T 1.7 storage: typed (de)serialization of the Manifest JSONL lines
+# (FR-LB-03) and the library_entry `files` column. `serde` and
+# `serde_derive` are already resolved in the lock through serde_json and
+# tauri — this line only adds the lumicatch→serde edge, no new crates.
+serde = { version = "~1", features = ["derive"] }
+
 tauri-plugin-autostart = "~2.5"
 tauri-plugin-updater = "~2.12"
 tauri-plugin-notification = "~2.4"

@@ -4,8 +4,7 @@
 //! The library is three layers: SQLite records + Manifest JSONL + media
 //! files (see `docs/explanation/data-model.md`). T 0.3 lands the SQLite
 //! bootstrap, the versioned migration runner, and the settings key-value
-//! store; the Manifest JSONL and file-management layers wire up in
-//! Phase 1–2.
+//! store.
 //!
 //! T 1.5 lands the streaming downloader under `download/` — the
 //! `.part` + atomic-rename file lifecycle of INV-LIB-05 up to (and
@@ -17,10 +16,20 @@
 //! — template variable whitelist, component sanitization, id-preserving
 //! truncation, and byte-identical path determinism. T 1.7/T 1.8 consume
 //! it for file placement and the WorkMeta mapping respectively.
+//!
+//! T 1.7 lands the register API and the double-write (`library` +
+//! `manifest`, FR-LB-01/03): `register_work` closes the INV-LIB-05
+//! order — files verified inside the library root (INV-LIB-02), one
+//! SQLite registration transaction (INV-LIB-01), one append-only
+//! Manifest line (INV-LIB-03) — with `rebuild_manifest` as the
+//! projection's recovery verb and the configurable library root
+//! (`library.root` setting). The T 1.8 pipeline owns the WorkMeta →
+//! RegisterInput/NameInput mappings.
 
 pub mod database;
 pub mod download;
 pub mod file_manager;
+pub mod library;
 pub mod manifest;
 pub mod naming;
 pub mod settings;
@@ -32,7 +41,9 @@ pub(crate) mod test_support {
     //! `TempDb` allocates a unique database path under the system temp
     //! directory and removes the file — plus SQLite's WAL/SHM sidecars —
     //! when the guard drops, so file-backed reopen tests stay hermetic
-    //! without pulling in a temp-file crate.
+    //! without pulling in a temp-file crate. `TempDir` is the same guard
+    //! for the library-root directories the T 1.7 suite places files and
+    //! the Manifest in.
 
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -78,5 +89,33 @@ pub(crate) mod test_support {
             unique
         ));
         TempDb { path }
+    }
+
+    /// Unique temporary directory plus recursive cleanup guard — the
+    /// hermetic library root for tests that place real files and a
+    /// Manifest on disk.
+    pub(crate) struct TempDir {
+        /// Absolute path of the directory.
+        pub(crate) path: std::path::PathBuf,
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    /// Allocates a unique, not-yet-existing directory path under the
+    /// system temp directory (the caller or the code under test creates
+    /// the directory itself).
+    pub(crate) fn temp_dir(label: &str) -> TempDir {
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "lumicatch-{}-{}-{}",
+            label,
+            std::process::id(),
+            unique
+        ));
+        TempDir { path }
     }
 }

@@ -67,11 +67,18 @@ pub struct Migration {
 
 /// Every migration ever shipped, ascending from version 1 with no gaps.
 /// The runner validates this shape before touching the database.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "init",
-    sql: include_str!("migrations/001_init.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "init",
+        sql: include_str!("migrations/001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "library_entry",
+        sql: include_str!("migrations/002_library_entry.sql"),
+    },
+];
 
 /// Errors surfaced by the SQLite storage layer.
 ///
@@ -189,11 +196,17 @@ impl Database {
 
     /// Runs `f` with the shared connection, holding the mutex for the
     /// duration of the call.
-    pub(crate) fn with_conn<T>(
-        &self,
-        f: impl FnOnce(&Connection) -> Result<T, DbError>,
-    ) -> Result<T, DbError> {
-        let conn = self.lock()?;
+    ///
+    /// Generic over the error so sibling stores can surface their own
+    /// error enums through the same shared connection (a lock failure
+    /// converts into `E` via `From<DbError>`). Callers returning
+    /// `Result<_, DbError>` keep working unchanged.
+    pub(crate) fn with_conn<T, E, F>(&self, f: F) -> Result<T, E>
+    where
+        E: From<DbError>,
+        F: FnOnce(&Connection) -> Result<T, E>,
+    {
+        let conn = self.lock().map_err(E::from)?;
         f(&conn)
     }
 
@@ -348,9 +361,16 @@ mod tests {
     #[test]
     fn fresh_database_records_baseline_schema_version() {
         // FR-SH-11-A2 (storage side): the database carries a version field
-        // the migration runner can identify.
+        // the migration runner can identify. The baseline moves with the
+        // highest shipped migration (2 since T 1.7's `library_entry`).
         let db = Database::open_in_memory().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 1);
+        assert_eq!(
+            db.schema_version().unwrap(),
+            MIGRATIONS
+                .last()
+                .expect("MIGRATIONS is never empty")
+                .version
+        );
     }
 
     #[test]
@@ -366,8 +386,14 @@ mod tests {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(rows, 1);
-        assert_eq!(applied_version(&conn).unwrap(), 1);
+        assert_eq!(rows, MIGRATIONS.len() as i64);
+        assert_eq!(
+            applied_version(&conn).unwrap(),
+            MIGRATIONS
+                .last()
+                .expect("MIGRATIONS is never empty")
+                .version
+        );
     }
 
     #[test]
@@ -437,9 +463,15 @@ mod tests {
         drop(Database::open(&tmp.path).unwrap());
 
         let db = Database::open(&tmp.path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 1);
+        assert_eq!(
+            db.schema_version().unwrap(),
+            MIGRATIONS
+                .last()
+                .expect("MIGRATIONS is never empty")
+                .version
+        );
         let rows: i64 = db
-            .with_conn(|conn| {
+            .with_conn(|conn| -> Result<i64, DbError> {
                 Ok(
                     conn.query_row("SELECT COUNT(*) FROM schema_migrations", [], |row| {
                         row.get(0)
@@ -447,7 +479,7 @@ mod tests {
                 )
             })
             .unwrap();
-        assert_eq!(rows, 1);
+        assert_eq!(rows, MIGRATIONS.len() as i64);
     }
 
     #[test]
@@ -457,10 +489,15 @@ mod tests {
         let tmp = temp_db("newer");
         drop(Database::open(&tmp.path).unwrap());
 
+        let known = MIGRATIONS
+            .last()
+            .expect("MIGRATIONS is never empty")
+            .version;
+        let future = known + 1;
         let conn = Connection::open(&tmp.path).unwrap();
         conn.execute(
-            "INSERT INTO schema_migrations (version, name) VALUES (2, 'future')",
-            [],
+            "INSERT INTO schema_migrations (version, name) VALUES (?1, 'future')",
+            rusqlite::params![future],
         )
         .unwrap();
         drop(conn);
@@ -468,7 +505,10 @@ mod tests {
         let error = Database::open(&tmp.path).unwrap_err();
         assert!(matches!(
             error,
-            DbError::SchemaNewerThanBuild { found: 2, known: 1 }
+            DbError::SchemaNewerThanBuild {
+                found,
+                known: expected_known,
+            } if found == future && expected_known == known
         ));
         assert!(error.to_string().contains("newer"));
     }
