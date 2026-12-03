@@ -11,11 +11,18 @@
 //! `.part` + atomic-rename file lifecycle of INV-LIB-05 up to (and
 //! including) the rename; `file_manager` is its public re-export
 //! surface.
+//!
+//! T 1.6 lands the naming template engine (`naming`, FR-LB-02): the pure
+//! config + metadata → directory-path function behind LIB-DIR-01/02/03
+//! — template variable whitelist, component sanitization, id-preserving
+//! truncation, and byte-identical path determinism. T 1.7/T 1.8 consume
+//! it for file placement and the WorkMeta mapping respectively.
 
 pub mod database;
 pub mod download;
 pub mod file_manager;
 pub mod manifest;
+pub mod naming;
 pub mod settings;
 
 #[cfg(test)]
