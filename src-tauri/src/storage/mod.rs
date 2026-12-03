@@ -2,9 +2,68 @@
 //! management for the library on disk.
 //!
 //! The library is three layers: SQLite records + Manifest JSONL + media
-//! files (see `docs/explanation/data-model.md`). Wiring lands in
+//! files (see `docs/explanation/data-model.md`). T 0.3 lands the SQLite
+//! bootstrap, the versioned migration runner, and the settings key-value
+//! store; the Manifest JSONL and file-management layers wire up in
 //! Phase 1–2.
 
 pub mod database;
 pub mod file_manager;
 pub mod manifest;
+pub mod settings;
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    //! Shared helpers for storage tests.
+    //!
+    //! `TempDb` allocates a unique database path under the system temp
+    //! directory and removes the file — plus SQLite's WAL/SHM sidecars —
+    //! when the guard drops, so file-backed reopen tests stay hermetic
+    //! without pulling in a temp-file crate.
+
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    /// Unique temporary database path plus cleanup guard.
+    pub(crate) struct TempDb {
+        /// Absolute path of the main database file.
+        pub(crate) path: std::path::PathBuf,
+    }
+
+    impl TempDb {
+        /// Path of a `-wal`/`-shm` sidecar next to the database file.
+        fn sibling(&self, suffix: &str) -> std::path::PathBuf {
+            let mut name = self
+                .path
+                .file_name()
+                .expect("temp path has a file name")
+                .to_os_string();
+            name.push(suffix);
+            self.path
+                .parent()
+                .expect("temp path has a parent")
+                .join(name)
+        }
+    }
+
+    impl Drop for TempDb {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.path);
+            let _ = std::fs::remove_file(self.sibling("-wal"));
+            let _ = std::fs::remove_file(self.sibling("-shm"));
+        }
+    }
+
+    /// Allocates a unique database path under the system temp directory.
+    pub(crate) fn temp_db(label: &str) -> TempDb {
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "lumicatch-{}-{}-{}.db",
+            label,
+            std::process::id(),
+            unique
+        ));
+        TempDb { path }
+    }
+}

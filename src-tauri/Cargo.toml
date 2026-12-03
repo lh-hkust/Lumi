@@ -16,6 +16,9 @@ crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "~2.6", features = [] }
+# Compiles the test-executable manifest (Common-Controls v6) in build.rs.
+# Same crate tauri-build already uses, so no extra copy enters the tree.
+embed-resource = "~3.0"
 
 [dependencies]
 # Keep the Rust crate's major.minor aligned with the npm @tauri-apps/api
@@ -31,6 +34,16 @@ tauri = { version = "~2.11", features = [] }
 # Version floor note: the local toolchain is rustc 1.87, so the stack is
 # pinned to the newest minors whose MSRV is <= 1.87 (tauri 2.12+ needs
 # rustc 1.90). Revisit the pins together with a toolchain upgrade.
+# T 0.3 storage: SQLite via rusqlite with the bundled feature, so the app
+# ships its own SQLite and never depends on a system library. The minor is
+# locked — upgrades go through a dedicated PR. 0.41 raises the MSRV past
+# this repo's rustc 1.87 baseline, hence ~0.40.
+rusqlite = { version = "~0.40", features = ["bundled"] }
+
+# Derive-only helper for the storage error enum: user-readable Display
+# messages with the underlying rusqlite failure kept in the `source` chain.
+thiserror = "~2.0"
+
 tauri-plugin-autostart = "~2.5"
 tauri-plugin-updater = "~2.12"
 tauri-plugin-notification = "~2.4"
@@ -38,6 +51,12 @@ tauri-plugin-clipboard-manager = "~2.3"
 
 [profile.dev]
 incremental = true
+
+[dev-dependencies]
+# Mock runtime for direct-calling IPC commands in tests (tauri::test).
+# Feature unification keeps "test" out of normal builds: dev-dependencies
+# only participate when building tests and examples.
+tauri = { version = "~2.11", features = ["test"] }
 
 [profile.release]
 codegen-units = 1
