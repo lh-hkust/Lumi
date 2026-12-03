@@ -50,6 +50,49 @@ tauri-plugin-single-instance = "~2.4"
 # this repo's rustc 1.87 baseline, hence ~0.40.
 rusqlite = { version = "~0.40", features = ["bundled"] }
 
+# T 1.3 + T 1.5 HTTP clients: the douyin short-link 302 expansion
+# (platform layer) and the storage-layer streaming downloader with
+# ordered-candidate failover. `default-features = false` plus
+# `rustls-no-provider` mirrors exactly the feature set the tree already
+# compiles for tauri-plugin-updater (http1 + rustls/ring TLS, system
+# proxy, streaming responses), so this direct pin adds ZERO new crates —
+# the lock gains only the lumicatch→reqwest edge. Keeping defaults off
+# matters: reqwest 0.13's defaults are [default-tls, charset, http2,
+# system-proxy] — default-tls resolves to the rustls/aws-lc-rs provider
+# chain (aws-lc-sys pulls cmake into the build) and charset/http2 add
+# encoding_rs/h2 and friends, roughly a dozen new crates for nothing
+# these layers use — and rustls-no-provider keeps the crypto-provider
+# choice with the callers (the adapter and the downloader install ring,
+# exactly like the updater does). Feature-unification note: OS-level
+# system proxy currently reaches this pin through tauri-plugin-updater's
+# own "system-proxy" feature, not through this line — if the updater
+# plugin is ever removed from the app, add "system-proxy" to this
+# entry's feature list. The parser follows redirects manually so the
+# hop budget doubles as loop detection (see platform/douyin/url.rs).
+# The minor is locked (~) per repo policy — upgrades go through a
+# dedicated PR.
+reqwest = { version = "~0.13", default-features = false, features = ["rustls-no-provider"] }
+
+# The ring crypto provider for the shared rustls-no-provider TLS stack
+# above — the same declaration tauri-plugin-updater carries
+# (default-features off, ring only), so the lock stays untouched.
+# reqwest clients panic until a process-default provider is installed;
+# platform/douyin/url.rs (short-link expansion) and
+# StreamingDownloader::new both install this exact provider before
+# building their clients, mirroring the updater plugin.
+rustls = { version = "~0.23", default-features = false, features = ["ring"] }
+
+# Async runtime primitives for the storage layer: tokio::fs for all file
+# I/O (never the renderer thread), tokio::time for the read-gap watchdog
+# and progress throttling, tokio::sync for the progress channel.
+#   - "fs"      → tokio::fs (part file writes, atomic rename);
+#   - "io-util" → AsyncWriteExt (write_all/flush on the part file);
+#   - "time"    → tokio::time::timeout / Instant;
+#   - "sync"    → mpsc progress channel (FB-01 throttled events).
+# tokio itself is already in the dependency tree through tauri, so this
+# only turns feature flags on — no new crates enter the lock.
+tokio = { version = "~1.53", features = ["fs", "io-util", "time", "sync"] }
+
 # Derive-only helper for the storage error enum: user-readable Display
 # messages with the underlying rusqlite failure kept in the `source` chain.
 thiserror = "~2.0"
@@ -103,31 +146,10 @@ toml = "~0.8"
 # well-known tool for the day math here.
 chrono = "~0.4"
 
-# T 1.3 douyin URL parser (FR-DL-01 识别): short-link 302 expansion needs
-# an HTTP client. Pinned to ~0.13: reqwest 0.13.3 is already resolved in
-# the lock through tauri-plugin-updater, so this adds no new crates, and
-# the build gate is this repo's own toolchain — rustc 1.87 via
-# scripts/check.sh, which compiles the whole tree including this dep.
-# Feature set mirrors
-# the updater's declaration: rustls-no-provider keeps the crypto-provider
-# choice with the caller (the adapter installs ring, exactly like the
-# updater does) instead of pulling reqwest's aws-lc-rs default — that
-# would drop a C-based crate into the Windows build for nothing.
-# Redirects are followed manually by the parser itself so the hop budget
-# doubles as loop detection (see platform/douyin/url.rs).
-reqwest = { version = "~0.13", default-features = false, features = ["rustls-no-provider"] }
-
 # T 1.3: URL grammar for the douyin link shapes — parsing pasted text,
 # normalizing scheme/host case, joining redirect `Location` headers.
 # Already resolved in the lock through tauri (2.5.x); no new crates.
 url = "~2.5"
-
-# T 1.3: the ring crypto provider for the shared rustls-no-provider TLS
-# stack above — the same declaration tauri-plugin-updater carries
-# (default-features off, ring only), so the lock stays untouched.
-# platform/douyin/url.rs installs it process-default before building the
-# expansion client, mirroring the updater plugin.
-rustls = { version = "~0.23", default-features = false, features = ["ring"] }
 
 # T 0.4 tray menu i18n: parses the locale JSON documents the frontend also
 # consumes (src/locales/*.json, embedded at compile time via include_str!).
@@ -154,7 +176,27 @@ tauri = { version = "~2.11", features = ["test"] }
 # dev-only tokio-macros proc-macro crate (see Cargo.lock) — dev
 # dependencies never reach shipped builds. The minor stays pinned to the
 # version already resolved in the lock (via tauri).
-tokio = { version = "~1.53", features = ["rt", "macros"] }
+# T 1.5 streaming downloader suite extends the feature set:
+#   - "net" + "io-util" → the loopback mock HTTP server (accept, read
+#     requests, write responses) and AsyncRead/WriteExt;
+#   - "time"            → trickle/hang injection sleeps;
+#   - "test-util"       → the paused clock for deterministic watchdog /
+#     progress-throttle unit tests (`#[tokio::test(start_paused = true)]`).
+tokio = { version = "~1.53", features = [
+    "rt",
+    "macros",
+    "net",
+    "io-util",
+    "time",
+    "test-util",
+] }
+
+# T 1.5 downloader integration suite: the mock-server tests build their
+# own `no_proxy()` reqwest clients (loopback must never be rerouted
+# through a machine proxy), and any client build needs the process-
+# default rustls provider installed first — same pin as [dependencies]
+# above, so this entry adds no crates.
+rustls = { version = "~0.23", default-features = false, features = ["ring"] }
 
 [profile.dev]
 incremental = true

@@ -6,8 +6,14 @@
 //! bootstrap, the versioned migration runner, and the settings key-value
 //! store; the Manifest JSONL and file-management layers wire up in
 //! Phase 1–2.
+//!
+//! T 1.5 lands the streaming downloader under `download/` — the
+//! `.part` + atomic-rename file lifecycle of INV-LIB-05 up to (and
+//! including) the rename; `file_manager` is its public re-export
+//! surface.
 
 pub mod database;
+pub mod download;
 pub mod file_manager;
 pub mod manifest;
 pub mod settings;
