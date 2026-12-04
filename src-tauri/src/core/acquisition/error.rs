@@ -31,11 +31,11 @@ use crate::storage::download::{CandidateFailure, DownloadError, IoStage};
 use crate::storage::library::LibraryError;
 use crate::storage::naming::NamingError;
 
-/// Every stable code the pipeline can report — the authoritative list
-/// the `errors.*` locale namespace is built against (a code here without
-/// its key pair would render the raw key, which the parity gate and the
-/// pipeline suite both check).
-pub const ALL_CODES: [&str; 17] = [
+/// Every stable code the failure surfaces can report — the authoritative
+/// list the `errors.*` locale namespace is built against (a code here
+/// without its key pair would render the raw key, which the parity gate
+/// and the pipeline suite both check).
+pub const ALL_CODES: [&str; 18] = [
     // Adapter-side (AdapterError::code, passed through).
     "network",
     "rate_limited",
@@ -56,6 +56,12 @@ pub const ALL_CODES: [&str; 17] = [
     "no_content_available",
     // Run control (T 2.1): the run-level cancelled terminal.
     "cancelled",
+    // Crash recovery (T 2.4, TSK-17): the startup sweep's mark on runs
+    // and items a crash left non-terminal (程序中断). Not produced by any
+    // `PipelineError` — the recovery sweep writes it directly into the
+    // `failure_code` columns — but it is part of the same vocabulary the
+    // locale namespace maps, so it belongs in the authoritative list.
+    "interrupted",
 ];
 
 /// The single-work pipeline's failure: one stable user-facing

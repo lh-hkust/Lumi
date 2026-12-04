@@ -461,6 +461,18 @@ pub enum TaskModelError {
         state: RunState,
     },
 
+    /// The run is already terminal — TSK-17's crash sweep (T 2.4) only
+    /// closes *non-terminal* runs, so a run that reached a terminal
+    /// state between the sweep's query and its write (a racing executor
+    /// or retry) is refused rather than re-marked.
+    #[error("run {run_id} is {state} — the crash sweep only closes non-terminal runs")]
+    RunNotInterrupted {
+        /// The run the sweep declined to close.
+        run_id: RunId,
+        /// Its current (terminal) state.
+        state: RunState,
+    },
+
     /// A stored value (state code, options JSON, trigger kind) does not
     /// parse — the row predates or outlives this build's vocabulary.
     #[error("a task-model row is unreadable: {detail}")]

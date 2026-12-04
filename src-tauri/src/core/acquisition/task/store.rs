@@ -352,9 +352,9 @@ impl TaskModelStore {
         next: RunState,
     ) -> Result<RunRecord, TaskModelError> {
         self.db.with_conn(|conn| {
-            let current = load_run_state(conn, run_id)?;
+            let (task_id, current) = load_run_task_and_state(conn, run_id)?;
             let checked = apply_run_transition(current, next)?;
-            write_run_state(conn, run_id, checked)?;
+            write_run_state(conn, run_id, task_id, checked)?;
             refresh_run_stats(conn, run_id).map_err(db)?;
             load_run(conn, run_id)
         })
@@ -373,13 +373,13 @@ impl TaskModelStore {
         failure_code: Option<&str>,
     ) -> Result<RunRecord, TaskModelError> {
         self.db.with_conn(|conn| {
-            let current = load_run_state(conn, run_id)?;
+            let (task_id, current) = load_run_task_and_state(conn, run_id)?;
             // Reaching the finish step twice (a stale executor racing a
             // retry reopen, say) is an illegal transition, rejected here.
             let checked = apply_run_transition(current, RunState::Finishing)?;
-            write_run_state(conn, run_id, checked)?;
+            write_run_state(conn, run_id, task_id, checked)?;
             let terminal = apply_run_transition(RunState::Finishing, terminal)?;
-            write_run_state(conn, run_id, terminal)?;
+            write_run_state(conn, run_id, task_id, terminal)?;
             if terminal == RunState::Failed {
                 conn.execute(
                     "UPDATE run SET failure_code = ?2 WHERE id = ?1",
@@ -462,7 +462,7 @@ impl TaskModelStore {
     /// does — a half-reopened run is never left behind.
     pub fn reopen_for_retry(&self, run_id: RunId, item_id: ItemId) -> Result<(), TaskModelError> {
         self.db.with_conn(|conn| {
-            let run_state = load_run_state(conn, run_id)?;
+            let (task_id, run_state) = load_run_task_and_state(conn, run_id)?;
             let checked_run = apply_run_transition(run_state, RunState::Running)?;
             let item = load_item(conn, item_id)?;
             apply_item_transition(item.state, ItemState::FetchingMeta)?;
@@ -471,7 +471,7 @@ impl TaskModelStore {
                 // a legal backjump past the limit (重试上限 3).
                 return Err(TaskModelError::MaxRetriesExceeded { item_id });
             }
-            write_run_state(conn, run_id, checked_run)?;
+            write_run_state(conn, run_id, task_id, checked_run)?;
             conn.execute(
                 "UPDATE run_item SET state = 'fetching_meta', failure_code = NULL,
                         attempt_count = ?2
@@ -538,6 +538,100 @@ impl TaskModelStore {
                 )
                 .map_err(db)?;
             Ok(unfinished == 0)
+        })
+    }
+
+    // -- crash recovery (T 2.4, TSK-17) ---------------------------------------
+
+    /// Every non-terminal run (`queued`/`running`/`finishing`), oldest
+    /// first — the crash sweep's input. A healthy database at a clean
+    /// shutdown answers empty (all runs reached a terminal state).
+    pub fn interrupted_runs(&self) -> Result<Vec<RunRecord>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(&format!(
+                    "SELECT {} FROM run
+                     WHERE state IN ('queued', 'running', 'finishing') ORDER BY id",
+                    Self::RUN_COLUMNS
+                ))
+                .map_err(db)?;
+            let rows = statement
+                .query_map([], run_columns_of_row)
+                .map_err(db)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db)?;
+            rows.into_iter().map(decode_run_row).collect()
+        })
+    }
+
+    /// Closes one non-terminal run as `failed{interrupted}` — TSK-17's
+    /// 崩溃恢复 mark (程序中断), applied with its items in **one
+    /// transaction** and through the state machine's own legal edges —
+    /// no transition was added for the sweep.
+    ///
+    /// The documented walk:
+    ///
+    /// * **Run** — `queued → running → finishing → failed` (or the
+    ///   suffix of that path from wherever the crash froze the run).
+    ///   TSK-17's mark is a run-level block in §3.2's sense (like 登录
+    ///   失效/目标不存在), and the existing edges already admit a path
+    ///   from every non-terminal state to `failed` — so the sweep walks
+    ///   them instead of adding `queued → failed` shortcuts. Walking
+    ///   through `running` stamps `started_at` for a run that never
+    ///   actually started (a `queued` crash): ASSUMPTION — the sweep
+    ///   runs the run's lifecycle forward to its terminal, so both
+    ///   stamps read "resolved by the sweep at restart", which is the
+    ///   truthful account of a run whose executor died.
+    /// * **Items** — each non-terminal item lands in the *retryable*
+    ///   `failed{interrupted}` bucket (§3.3): `fetching_meta`/`downloading`
+    ///   have a direct `→ failed` edge; `pending` does not, so it walks
+    ///   `pending → fetching_meta → failed`. Terminal items keep the
+    ///   state they genuinely reached (the crash did not un-finish
+    ///   them), and `attempt_count` is untouched — the sweep is not a
+    ///   retry, and the untouched budget keeps 可重试语义 available:
+    ///   after the restart the user can either retry an item in place
+    ///   (重试不新建 Run, the run reopens from `failed`) or re-execute
+    ///   the whole task (a fresh run — TSK-17: 任务不变，可重新触发).
+    /// * A run found already terminal is refused with
+    ///   [`TaskModelError::RunNotInterrupted`] — it closed between the
+    ///   sweep's query and this write, and re-marking a legitimately
+    ///   finished run as interrupted would be a lie.
+    ///
+    /// A crash *during* the sweep leaves the transaction rolled back —
+    /// the next startup re-selects the still-non-terminal run and sweeps
+    /// it again (idempotent by construction).
+    pub fn fail_interrupted_run(&self, run_id: RunId) -> Result<RunRecord, TaskModelError> {
+        let code = super::recovery::INTERRUPTED_CODE;
+        self.db.with_conn(|conn| {
+            let (task_id, current) = load_run_task_and_state(conn, run_id)?;
+            let run_path: &[RunState] = match current {
+                RunState::Queued => &[RunState::Running, RunState::Finishing, RunState::Failed],
+                RunState::Running => &[RunState::Finishing, RunState::Failed],
+                RunState::Finishing => &[RunState::Failed],
+                terminal => {
+                    return Err(TaskModelError::RunNotInterrupted {
+                        run_id,
+                        state: terminal,
+                    })
+                }
+            };
+            let transaction = conn.unchecked_transaction().map_err(db)?;
+            sweep_run_items(&transaction, run_id, code)?;
+            let mut from = current;
+            for next in run_path {
+                apply_run_transition(from, *next)?;
+                write_run_state(&transaction, run_id, task_id, *next)?;
+                from = *next;
+            }
+            transaction
+                .execute(
+                    "UPDATE run SET failure_code = ?2 WHERE id = ?1",
+                    params![run_id as i64, code],
+                )
+                .map_err(db)?;
+            refresh_run_stats(&transaction, run_id).map_err(db)?;
+            transaction.commit().map_err(db)?;
+            load_run(conn, run_id)
         })
     }
 
@@ -676,20 +770,24 @@ fn decode_item_row(row: ItemRow) -> Result<ItemRecord, TaskModelError> {
     })
 }
 
-/// Loads a run's state (query-row + strict parse).
-fn load_run_state(conn: &Connection, run_id: RunId) -> Result<RunState, TaskModelError> {
-    let code: Option<String> = conn
+/// Loads a run's owning task and state (query-row + strict parse).
+fn load_run_task_and_state(
+    conn: &Connection,
+    run_id: RunId,
+) -> Result<(TaskId, RunState), TaskModelError> {
+    let row: Option<(TaskId, String)> = conn
         .query_row(
-            "SELECT state FROM run WHERE id = ?1",
+            "SELECT task_id, state FROM run WHERE id = ?1",
             params![run_id as i64],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(db)?;
-    let code = code.ok_or(TaskModelError::RunNotFound { run_id })?;
-    RunState::from_code(&code).ok_or_else(|| TaskModelError::CorruptRow {
+    let (task_id, code) = row.ok_or(TaskModelError::RunNotFound { run_id })?;
+    let state = RunState::from_code(&code).ok_or_else(|| TaskModelError::CorruptRow {
         detail: format!("unknown run state {code:?}"),
-    })
+    })?;
+    Ok((task_id, state))
 }
 
 /// Loads one item row.
@@ -734,10 +832,23 @@ fn load_run(conn: &Connection, run_id: RunId) -> Result<RunRecord, TaskModelErro
 
 /// Writes one run-state change plus its stamps (`started_at` on entering
 /// running, `finished_at` on entering a terminal state).
-fn write_run_state(conn: &Connection, run_id: RunId, next: RunState) -> Result<(), TaskModelError> {
+///
+/// Entering `running` also **clears the terminal stamps** (`finished_at`,
+/// `failure_code`): the only edge back into running from a terminal state
+/// is the retry reopen, and a reader judging terminality by timestamps
+/// would otherwise see a reopened run still carrying its previous
+/// terminal's stamps (T 2.1 review, minor 2). Fresh `queued → running`
+/// runs already hold `NULL` stamps, so the clear is a no-op there.
+fn write_run_state(
+    conn: &Connection,
+    run_id: RunId,
+    task_id: TaskId,
+    next: RunState,
+) -> Result<(), TaskModelError> {
     let changed = if next == RunState::Running {
         conn.execute(
-            "UPDATE run SET state = ?2, started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+            "UPDATE run SET state = ?2, started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                    finished_at = NULL, failure_code = NULL
              WHERE id = ?1",
             params![run_id as i64, next.code()],
         )
@@ -753,9 +864,79 @@ fn write_run_state(conn: &Connection, run_id: RunId, next: RunState) -> Result<(
             params![run_id as i64, next.code()],
         )
     }
-    .map_err(db)?;
+    .map_err(|error| map_run_write_error(error, task_id))?;
     if changed == 0 {
         return Err(TaskModelError::RunNotFound { run_id });
+    }
+    Ok(())
+}
+
+/// The TSK-02 write-side mapping (T 2.1 review, minor 1): an UPDATE that
+/// moves a run *into* the non-terminal set can trip the partial unique
+/// index when another non-terminal run for the same task already exists
+/// — the retry reopen (`partial/failed → running`, which does not hold
+/// the engine's spawn lock) racing a fresh `spawn_run` that won the
+/// insert. [`TaskModelStore::insert_run`] already maps its own violation
+/// to [`TaskModelError::TaskMutexViolation`]; this is the write-side
+/// twin, so that race surfaces as the typed mutex error instead of a
+/// generic `Storage(DbError::Query)` — the engine's spawn path can
+/// coalesce on it, and TSK-02's invariant stays observable. The
+/// invariant itself is unchanged: the UPDATE is rejected either way.
+fn map_run_write_error(error: rusqlite::Error, task_id: TaskId) -> TaskModelError {
+    match error {
+        rusqlite::Error::SqliteFailure(failure, _)
+            if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+        {
+            TaskModelError::TaskMutexViolation { task_id }
+        }
+        other => db(other),
+    }
+}
+
+/// The item half of [`TaskModelStore::fail_interrupted_run`]: lands every
+/// non-terminal item of one swept run in the retryable `failed` bucket
+/// with the sweep's failure code, through the §3.3 table's own edges.
+/// Terminal items are left exactly as they are; `attempt_count` never
+/// moves (the sweep is not a retry — see `fail_interrupted_run`'s docs).
+fn sweep_run_items(conn: &Connection, run_id: RunId, code: &str) -> Result<(), TaskModelError> {
+    let mut statement = conn
+        .prepare("SELECT id, state FROM run_item WHERE run_id = ?1 ORDER BY id")
+        .map_err(db)?;
+    let rows = statement
+        .query_map(params![run_id as i64], |row| {
+            Ok((row.get::<_, ItemId>("id")?, row.get::<_, String>("state")?))
+        })
+        .map_err(db)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db)?;
+    for (item_id, state_code) in rows {
+        let state =
+            ItemState::from_code(&state_code).ok_or_else(|| TaskModelError::CorruptRow {
+                detail: format!("unknown item state {state_code:?}"),
+            })?;
+        // `pending` has no direct failed edge (§3.3) — its walk steps
+        // through `fetching_meta` first; only the final step of a walk
+        // carries the failure code (it documents a terminal failure).
+        let walk: &[ItemState] = match state {
+            ItemState::Pending => &[ItemState::FetchingMeta, ItemState::Failed],
+            ItemState::FetchingMeta | ItemState::Downloading => &[ItemState::Failed],
+            _ => continue, // terminal: the crash did not un-finish it
+        };
+        let mut from = state;
+        for (step, next) in walk.iter().enumerate() {
+            apply_item_transition(from, *next)?;
+            let failure_code = if step + 1 == walk.len() {
+                Some(code)
+            } else {
+                None
+            };
+            conn.execute(
+                "UPDATE run_item SET state = ?2, failure_code = ?3 WHERE id = ?1",
+                params![item_id, next.code(), failure_code],
+            )
+            .map_err(db)?;
+            from = *next;
+        }
     }
     Ok(())
 }

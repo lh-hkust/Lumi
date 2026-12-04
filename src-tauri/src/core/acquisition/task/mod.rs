@@ -6,8 +6,12 @@
 //! * [`store`] — the §7 table mapping (`task` / `run` / `run_item` /
 //!   `incremental_cursor`) over SQLite, with gated transitions;
 //! * [`engine`] — the engine surface: `spawn_run` (TSK-02's mutex →
-//!   `Coalesced`), `retry_item` (重试不新建 Run), `cancel_run`, and the
-//!   migrated J1 entry (`start_single_work`).
+//!   `Coalesced`), `retry_item` (重试不新建 Run), `cancel_run`, the
+//!   migrated J1 entry (`start_single_work`), and the TSK-17 startup
+//!   sweep entry (`recover_interrupted_state`);
+//! * [`recovery`] — the T 2.4 crash sweep itself: non-terminal runs →
+//!   `failed{interrupted}` through the legal edges, orphaned `.part`
+//!   half-products removed.
 //!
 //! Terms follow the ubiquitous language: Task is the 意图 (intent), Run
 //! is one execution (历史/统计的主体), Item is one work's execution unit
@@ -16,6 +20,7 @@
 
 pub mod engine;
 pub mod model;
+pub mod recovery;
 pub mod store;
 
 pub(crate) use engine::RunLedger;
@@ -24,4 +29,5 @@ pub use model::{
     judge_terminal, ItemId, ItemState, ResolvedTarget, RunId, RunState, TaskId, TaskModelError,
     TaskState, TriggerKind, MAX_ITEM_RETRIES,
 };
+pub use recovery::{SweepReport, INTERRUPTED_CODE};
 pub use store::{ItemRecord, RunRecord, RunStats, TaskModelStore, TaskRecord};

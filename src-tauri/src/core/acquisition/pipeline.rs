@@ -346,8 +346,10 @@ impl SingleWorkPipeline {
         let count = plan.items.len() as u32;
         let mut files: Vec<RegisterFile> = Vec::new();
         for (index, item) in plan.items.iter().enumerate() {
-            // cancel_run takes effect at file boundaries (mid-file
-            // aborts are T 2.4's Range work).
+            // cancel_run takes effect at file boundaries (a mid-file
+            // interruption instead survives as a `.part` prefix the item
+            // retry resumes via Range — T 2.4's TSK-18, not a cancel
+            // path).
             if self.cancelled() {
                 return Err(PipelineError::Cancelled);
             }

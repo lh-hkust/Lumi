@@ -32,8 +32,11 @@
 //! to reject races (a second concurrent retry of the same run fails
 //! `partial → running` cleanly). Cancellation is cooperative: the
 //! engine flips a per-run flag the executor checks at phase boundaries,
-//! so a cancel never blocks on the download loop (mid-file abort lands
-//! with T 2.4's Range work).
+//! so a cancel never blocks on the download loop — an interrupted
+//! mid-file transfer instead survives on disk as a `.part` prefix that
+//! the item-level retry resumes via `Range` (TSK-18, landed with T 2.4)
+//! and a crashed process loses to the startup sweep (TSK-17,
+//! [`WorkEngine::recover_interrupted_state`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,6 +50,7 @@ use crate::platform::contract::{ParsedTarget, WorkId};
 use super::model::{
     judge_terminal, ItemId, ItemState, RunState, TaskId, TaskModelError, MAX_ITEM_RETRIES,
 };
+use super::recovery::{sweep_interrupted_runs, sweep_orphan_part_files, SweepReport};
 use super::store::{ItemRecord, RunRecord, TaskModelStore, TaskRecord};
 
 // ---------------------------------------------------------------------------
@@ -476,9 +480,14 @@ impl WorkEngine {
     /// is already terminal. The J1-style progress surface gets its
     /// terminal row (`errors.cancelled`).
     ///
-    /// Mid-file aborts land with T 2.4's Range work; here cancellation
-    /// takes effect between files/phases (the download loop checks at
-    /// every file boundary).
+    /// Mid-file *interruptions* (network breaks, a killed process) are
+    /// T 2.4's business: the `.part` prefix survives and the item-level
+    /// retry resumes via `Range` (TSK-18), while a crash loses the
+    /// prefix to the startup sweep (TSK-17). User-initiated cancellation
+    /// is different and stays boundary-grained: it takes effect between
+    /// files/phases (the download loop checks at every file boundary) —
+    /// unwinding a live socket mid-file would buy nothing the surviving
+    /// `.part` does not already preserve.
     ///
     /// ASSUMPTION (T 2.1): the hub terminal for a cancelled run renders
     /// through the new `errors.cancelled` key pair (pre-landing the copy
@@ -495,6 +504,47 @@ impl WorkEngine {
         self.hub
             .fail(run_id, PipelineError::Cancelled.code().to_owned());
         Ok(())
+    }
+
+    /// The TSK-17 startup sweep (T 2.4, 断点与崩溃恢复): every non-terminal
+    /// run a crash left behind is closed as `failed{interrupted}` through
+    /// the state machine's legal edges (see `recovery`'s module docs for
+    /// the walk), and every orphaned `.part` half-product under the
+    /// library root is removed — 不续跑半途 Run (the sweep never spawns an
+    /// executor, never judges items, and never touches the cursor). The
+    /// task itself is unchanged and re-triggerable the moment the sweep
+    /// returns: a swept run is terminal, so [`WorkEngine::spawn_run`] no
+    /// longer coalesces onto the zombie (TSK-02).
+    ///
+    /// **Sequencing contract** (the app wiring's position —
+    /// `app::init_engine_state`): call this *before* the engine becomes
+    /// reachable by the UI or any spawn path. The store half must precede
+    /// any `spawn_run` or a fresh trigger would coalesce onto a zombie
+    /// run whose executor is gone (a hung paste); the disk half must
+    /// precede any new download or a live run's `.part` would look like
+    /// an orphan to the walk. "Before the engine is managed" satisfies
+    /// both by construction and keeps the sweep ahead of UI
+    /// observability (the hub starts empty; swept runs are store rows
+    /// only).
+    ///
+    /// Cost: one bounded SQLite pass over the non-terminal runs (tiny by
+    /// definition — TSK-02 caps them at one per task) plus one
+    /// library-root walk, both on the blocking pool (SQLite and file I/O
+    /// never run on an async worker or the render thread). Errors: a
+    /// store failure aborts the sweep and surfaces to the wiring (the
+    /// task tables are unreadable — a hard startup failure, `init_config`'s
+    /// stance); a file-removal failure is logged, skipped, and counted.
+    pub async fn recover_interrupted_state(&self) -> Result<SweepReport, TaskModelError> {
+        let store = Arc::clone(&self.tasks);
+        let runs_failed = blocking(move || sweep_interrupted_runs(&store)).await?;
+        let root = self.library.library_root().to_path_buf();
+        let (parts_removed, part_failures) =
+            blocking(move || Ok(sweep_orphan_part_files(&root))).await?;
+        Ok(SweepReport {
+            runs_failed,
+            parts_removed,
+            part_failures,
+        })
     }
 
     // -- executor plumbing ----------------------------------------------------

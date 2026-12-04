@@ -99,12 +99,18 @@ fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
 /// * the **downloader** is the one pooled client for the app's
 ///   lifetime (T 1.5's cost note), production timeouts.
 ///
-/// The one-shot opens and the directory creation are the only
-/// synchronous storage work here, mirroring `init_config`'s stance. A
-/// failure aborts startup with the readable chain — after `init_config`
-/// validated the database file, what can still fail here is the
-/// user-configured library root (rejected with a readable error rather
-/// than silently archiving elsewhere).
+/// The one-shot opens, the directory creation, and the T 2.4 crash-recovery
+/// sweep (one bounded SQLite pass over the non-terminal runs plus one
+/// library-root `.part` walk, blocking — the sweep must complete before
+/// the engine is managed, or a fresh trigger could coalesce onto a
+/// zombie run or race the `.part` cleanup) are the synchronous storage
+/// work here, mirroring `init_config`'s stance. A failure aborts startup
+/// with the readable chain — after `init_config` validated the database
+/// file, what can still fail here is the user-configured library root
+/// (rejected with a readable error rather than silently archiving
+/// elsewhere) or the crash sweep's store half (the task tables are
+/// unreadable; the file half of the sweep never fails — it logs and
+/// skips).
 fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle();
     let data_dir = handle
@@ -170,6 +176,25 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
         Arc::new(options_source),
         tasks,
     ));
+
+    // T 2.4 (TSK-17 崩溃恢复): the startup sweep runs *before* the engine
+    // is managed — no IPC surface exists yet, so no zombie run can be
+    // observed or coalesced onto (TSK-02), and no new download can race
+    // the `.part` cleanup (an orphan only while no executor exists).
+    // This is the one blocking call of the step, the same one-shot
+    // stance as `init_config`'s synchronous open: a bounded SQLite pass
+    // over the non-terminal runs plus one library-root walk. A store
+    // failure aborts startup with the readable chain (the task tables
+    // are unreadable); file-removal failures are logged and skipped
+    // inside the sweep.
+    let sweep = tauri::async_runtime::block_on(engine.recover_interrupted_state())?;
+    tracing::info!(
+        runs = sweep.runs_failed.len(),
+        parts = sweep.parts_removed.len(),
+        part_failures = sweep.part_failures,
+        "startup crash-recovery sweep complete (TSK-17)"
+    );
+
     spawn_progress_forwarder(handle.clone(), Arc::clone(&engine));
     spawn_entry_forwarder(handle.clone(), Arc::clone(&engine));
     app.manage(engine);
