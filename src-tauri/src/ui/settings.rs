@@ -14,6 +14,11 @@
 //! [`get_concurrency_limit`]): the one knob that is not a pure settings
 //! row — it moves the engine's live gate at the same time as it
 //! persists (TSK-05: 闸门调整即时生效不重启).
+//!
+//! T 2.5 adds the boolean pair ([`get_setting_bool`] /
+//! [`set_setting_bool`]) — the typed face of `"1"`/`"0"` rows; the
+//! `download.redownload_missing` toggle (TSK-14's fork) is its first
+//! consumer.
 
 use tauri::Manager;
 
@@ -70,6 +75,35 @@ pub async fn set_setting_i64<R: tauri::Runtime>(
     value: i64,
 ) -> Result<(), String> {
     run_db_task(app, move |store| store.set_i64(&key, value)).await
+}
+
+/// Reads one setting as a boolean; `null` when the key has no stored
+/// value.
+///
+/// The typed variant for boolean settings (T 2.5): values are stored as
+/// `"1"`/`"0"` and parsed strictly, so a corrupted value surfaces as a
+/// readable type-mismatch error instead of silently reaching the UI as
+/// text. First consumer: the `download.redownload_missing` toggle
+/// (TSK-14's fork, FR-LB-07-H1) — the settings page (T 2.7) renders it.
+#[tauri::command]
+pub async fn get_setting_bool<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    key: String,
+) -> Result<Option<bool>, String> {
+    run_db_task(app, move |store| store.get_bool(&key)).await
+}
+
+/// Writes one setting as a boolean (`"1"`/`"0"`), typed companion of
+/// [`get_setting_bool`]. Invalid input is impossible by shape (the IPC
+/// payload is already a boolean); downstream consumers tolerate a
+/// missing row with their documented defaults.
+#[tauri::command]
+pub async fn set_setting_bool<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    key: String,
+    value: bool,
+) -> Result<(), String> {
+    run_db_task(app, move |store| store.set_bool(&key, value)).await
 }
 
 /// Moves the global run-concurrency limit (T 2.3, TSK-05 设置页可调 +

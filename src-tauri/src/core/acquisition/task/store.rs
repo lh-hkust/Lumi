@@ -700,10 +700,14 @@ impl TaskModelStore {
         })
     }
 
-    // -- incremental cursor (the table is §7's mapping; T 2.5 owns the
-    //    behavior — TSK-15: 游标只在 Run 终态时持久化) -----------------------
+    // -- incremental cursor (the table is §7's mapping; T 2.5 landed the
+    //    behavior — TSK-15: 游标只在 Run 终态时持久化, written by the
+    //    live executor's settle tail via the ledger's `write_cursor`;
+    //    never mid-run, never the startup sweep) ------------------------
 
-    /// Persists the task's incremental cursor.
+    /// Persists the task's incremental cursor (the posts caliber's
+    /// watermark — decimal Unix seconds; likes/collections tasks never
+    /// write one, 早停无游标值).
     pub fn upsert_cursor(&self, task_id: TaskId, cursor_value: &str) -> Result<(), TaskModelError> {
         self.db.with_conn(|conn| {
             conn.execute(

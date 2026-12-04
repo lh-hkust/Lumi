@@ -1,6 +1,7 @@
-//! The batch listing pipeline (T 2.2, FR-DL-02/03/04): the batch Run's
-//! execution path and the J2-E2 visibility probe — the acquisition
-//! context's second growth step over the single-work pipeline.
+//! The batch listing pipeline (T 2.2, FR-DL-02/03/04; T 2.5's
+//! incremental cursors and fetch-boundary dedup, FR-LB-07): the batch
+//! Run's execution path and the J2-E2 visibility probe — the
+//! acquisition context's growth steps over the single-work pipeline.
 //!
 //! # The batch execution path (翻页发现作品 → 建 Item → 逐项执行 → Run 终态汇总)
 //!
@@ -17,12 +18,27 @@
 //!   the ledger's **idempotent discovery** (a page re-served after a
 //!   retry returns the standing row; FR-DL-02-A1 条目零重复).
 //! * **过滤** — the snapshot's listing filters ([`ListingFilters`](super::options::ListingFilters)):
-//!   the 数量上限 caps fresh discoveries (and stops fetching further
-//!   pages once reached — the lazy, page-at-a-time walk), the 时间范围
-//!   keeps works whose `published_at` falls inside the window. A work
-//!   outside the window never becomes an item (it is not this run's
-//!   scope); T 2.5's incremental cursors own the precise per-caliber
-//!   filter semantics.
+//!   the 数量上限 caps the run's in-scope discoveries — **including
+//!   the fetch-boundary skips a re-run produces** (a discovery budget,
+//!   not a download budget: a capped re-run over collected works
+//!   consumes its slots on skips and stops; pinned by test) — and
+//!   stops fetching further pages once reached (the lazy,
+//!   page-at-a-time walk); the 时间范围 keeps works whose
+//!   `published_at` falls inside the window. A work outside the window
+//!   never becomes an item (it is not this run's scope); a work with
+//!   no publish time passes (the range cannot judge it — 宁可多查不漏,
+//!   same as the cursors' own ruling below).
+//! * **判重前移** (T 2.5, TSK-14) — at the fetch boundary, right after a
+//!   discovered item enters `fetching_meta`: the library lookup
+//!   `(platform, work_id)` plus the on-disk file check. Entry **and**
+//!   files present → the item lands `skipped` directly
+//!   (§3.3's `fetching_meta → skipped` — the 判重前移后 main path; no
+//!   meta fetch, no media download, FR-LB-07-A1); entry with files
+//!   missing → the `redownload_missing` fork (re-download at the same
+//!   path, FR-LB-07-A2, or skip); no entry → the unchanged T 2.1 item
+//!   pipeline. The M1 registration-time dedup
+//!   (`downloading → skipped`) stays as the compatibility edge — the
+//!   re-download fork and the single-work journey still land on it.
 //! * **执行** — one [`SingleWorkPipeline`] per discovered work, its
 //!   ledger preset to that item (the exact shape the T 2.1 retry path
 //!   uses), driving the unchanged item pipeline 采集 → 命名 → 下载 →
@@ -50,6 +66,42 @@
 //! 失效) — items keep the states they stopped at, mirroring a cancel's
 //! freeze.
 //!
+//! # The incremental cursors (T 2.5, 任务模型 §5 — 增量是默认)
+//!
+//! Repeat executions only download what is new (FR-LB-07), by caliber:
+//!
+//! * **`author_posts` (含合集/音乐页变体) — 水位线**: the task's persisted
+//!   cursor = max listing `publish_time` over the works its runs
+//!   confirmed in the library (created registrations and boundary
+//!   skips alike — 已下载作品). The walk stops at the **first strictly
+//!   older** work (the caliber is publish-time descending — everything
+//!   after it is older); works **at** the watermark (timestamp ties)
+//!   and works with no timestamp stay in scope (保守放行: the boundary
+//!   work re-checks every run, and a missing timestamp cannot be
+//!   judged). The watermark is only the paging bound — **never the
+//!   dedup basis**: every in-scope work still runs the fetch-boundary
+//!   library check (双保险, 宁可多查不漏).
+//! * **likes / collections — 早停**: no cursor value (行为时间 has no
+//!   stable watermark). The walk stops after **20 consecutive**
+//!   boundary-dedup skips — a fresh work or a pending re-download
+//!   resets the streak, so a mixed (混排) listing pages on (断流即续翻);
+//!   twenty in a row is the "deep in the old region" signal (不空翻).
+//! * **`single_work` — 无游标**: never enters this path; the M1
+//!   registration dedup stands (J1 semantics unchanged).
+//!
+//! **TSK-15 (游标只在 Run 终态时持久化)**: the watermark write is the
+//! settle tail's own step, gated on the run's *judgment* having landed
+//! (`succeeded`/`partial`/`failed` — 与 Run 成败无关: the domain's
+//! watermark is 已下载作品的 max publish_time, so a partial run still
+//! advances over its created works; their failed neighbors recover
+//! through the in-place item retry, the designed minimal unit). A
+//! run-level block, a cancellation, or a crash never reaches the
+//! settle tail, so none of them advances the cursor — the unexamined
+//! tail stays reachable for the next run (宁可下次多查几页，不可漏作品),
+//! and the T 2.4 startup sweep never writes cursors (its guard test).
+//! **TSK-16**: 全量任务重跑自动增量 — the cursor is per-task, read by
+//! every `run_batch` of that task; no new task, no user action.
+//!
 //! # The probe (可见性探测, J2-E2)
 //!
 //! [`WorkEngine::probe_modes`] is the creation-path gate: parse a link,
@@ -74,7 +126,7 @@ use crate::platform::contract::{
     TargetRef,
 };
 use crate::platform::PlatformAdapter;
-use crate::storage::library::StoredFile;
+use crate::storage::library::{LibraryError, LibraryStore, StoredFile};
 
 use super::task::{ItemState, RunState};
 
@@ -92,6 +144,13 @@ const PAGE_RETRY_BUDGET: u32 = 3;
 /// contract violation is not a network fault, so it never wears the
 /// `network` code).
 const MAX_LIST_PAGES: u32 = 10_000;
+
+/// The likes/collections early-stop streak (任务模型 §5, T 2.5's 早停):
+/// this many **consecutive** boundary-dedup skips stop the walk. The
+/// streak is the cursor semantics for behavior-time calibers — a mixed
+/// (混排) listing resets it (断流即续翻), so only a genuine run of
+/// already-collected works ends the paging (不空翻).
+const EARLY_STOP_STREAK: u32 = 20;
 
 // ---------------------------------------------------------------------------
 // The batch execution path
@@ -149,14 +208,40 @@ pub(crate) async fn run_batch(
         "batch listing run started"
     );
 
+    // — T 2.5, the caliber's cursor policy (任务模型 §5) —
+    // The posts caliber reads its watermark (TSK-15/16: 只拉更新, the
+    // walk's lower bound — never the dedup basis); every other caliber
+    // answers `None` (早停无游标值 / single works never enter the walk).
+    let watermark = read_watermark(&pipeline, run_id, request.kind).await;
+    // The early-stop streak is the behavior-time calibers' cursor
+    // (likes/collections, the "my" spellings included — Phase 3 will
+    // route them here through the login gate without touching this).
+    let early_stop = matches!(
+        request.kind,
+        TargetKind::AuthorLikes
+            | TargetKind::AuthorCollections
+            | TargetKind::MyLikes
+            | TargetKind::MyCollections
+    );
+
     // The walk's accumulators: fresh discoveries (the 数量上限 counts
     // them), the seen set (idempotence bookkeeping for the cap), and
-    // the aggregate facts the single hub terminal reports.
+    // the aggregate facts the single hub terminal reports. The
+    // `waterline` candidate tracks the listing publish times of this
+    // run's **library-confirmed** works — created registrations,
+    // boundary skips, and idempotent re-registrations alike (已下载作品
+    // 的 max publish_time in the domain's own sense; failed/rejected
+    // works never raise it) — the value TSK-15 persists at the
+    // terminal.
     let mut discovered: u64 = 0;
     let mut seen: HashSet<String> = HashSet::new();
     let mut files: Vec<StoredFile> = Vec::new();
     let mut any_created = false;
     let mut watermarked_any = false;
+    let mut waterline: Option<i64> = None;
+    // The consecutive boundary-dedup skips (早停's streak): a fresh or
+    // pending-re-download work resets it, a skip verdict grows it.
+    let mut streak: u32 = 0;
 
     let cancelled = || pipeline.cancel.load(Ordering::Relaxed);
 
@@ -209,9 +294,32 @@ pub(crate) async fn run_batch(
             if cancelled() {
                 return;
             }
-            // 数量上限: fresh in-scope discoveries only; once the cap is
-            // reached the walk stops (no further items, no further
-            // pages).
+            // T 2.5, the posts watermark (只拉更新): a work *strictly*
+            // older stops the walk — the caliber is publish-time
+            // descending, so everything after it is older too. Works
+            // AT the watermark (ties: the newest collected work, and
+            // any work sharing its timestamp) and works with no
+            // timestamp stay in scope — 保守放行 (the boundary work
+            // re-checks every run; a missing timestamp cannot be
+            // judged). The per-item library check still runs for
+            // everything in scope (双保险).
+            if let Some(bound) = watermark {
+                if meta.published_at.is_some_and(|at| at < bound) {
+                    tracing::info!(
+                        run_id,
+                        work_id = %meta.work_id.as_str(),
+                        bound,
+                        "the work is below the task's watermark; the walk stops (只拉更新)"
+                    );
+                    break 'listing;
+                }
+            }
+            // 数量上限: the run's in-scope discoveries — new to this
+            // walk (a re-served work does not count twice) but
+            // **including the boundary skips a re-run produces** (a
+            // discovery budget, not a download budget; see the module
+            // docs). Once the cap is reached the walk stops (no
+            // further items, no further pages).
             if let Some(cap) = filters.max_works {
                 if discovered >= u64::from(cap) {
                     break 'listing;
@@ -262,6 +370,52 @@ pub(crate) async fn run_batch(
                 return;
             }
 
+            // — T 2.5 判重前移 (TSK-14): the fetch-boundary dedup —
+            // the library half (entry exists) plus the disk half (its
+            // files exist). A hit lands the item `skipped` right here
+            // (§3.3's main path: no meta fetch, no media download,
+            // FR-LB-07-A1); a miss hands the work to the unchanged
+            // item pipeline (fresh works, and missing-file works under
+            // `redownload_missing=true` — the same-path re-download
+            // whose idempotent re-registration then lands the M1
+            // compatibility edge `downloading → skipped`).
+            let verdict = dedup_check(&pipeline.library, platform, &work_id).await;
+            let boundary_skip = match verdict {
+                DedupVerdict::Present => true,
+                DedupVerdict::MissingFiles => !pipeline.redownload_missing,
+                DedupVerdict::Fresh => false,
+            };
+            if boundary_skip {
+                // The confirmed-in-library work raises the waterline
+                // candidate (已下载作品): the value the terminal
+                // persists. A boundary skip costs no network at all.
+                waterline = waterline.max(meta.published_at);
+                if let Err(error) = item_ledger.item_terminal(ItemState::Skipped, None).await {
+                    tracing::warn!(
+                        run_id,
+                        error = %error,
+                        "the skipped item's terminal state failed to persist"
+                    );
+                }
+                if early_stop {
+                    streak += 1;
+                    if streak >= EARLY_STOP_STREAK {
+                        tracing::info!(
+                            run_id,
+                            streak,
+                            "consecutive already-collected works reached the early-stop; the walk stops (早停)"
+                        );
+                        break 'listing;
+                    }
+                }
+                continue;
+            }
+            // A work the boundary could not settle (fresh, or a pending
+            // re-download): the streak resets — the walk is still
+            // finding unprocessed works, and a mixed (混排) listing
+            // must keep paging (断流即续翻).
+            streak = 0;
+
             // — one item through the unchanged T 2.1 pipeline —
             let item_pipeline = SingleWorkPipeline {
                 hub: Arc::clone(&pipeline.hub),
@@ -273,6 +427,7 @@ pub(crate) async fn run_batch(
                 ledger: item_ledger,
                 cancel: Arc::clone(&pipeline.cancel),
                 mode,
+                redownload_missing: pipeline.redownload_missing,
             };
             let outcome = item_pipeline
                 .execute_item(run_id, platform, &meta.work_id)
@@ -287,6 +442,13 @@ pub(crate) async fn run_batch(
                     } else {
                         ItemState::Skipped
                     };
+                    // T 2.5: every successful execution confirms the
+                    // work in the library (created, idempotent repeat,
+                    // or conflict — the stored entry wins either way),
+                    // so its listing publish time feeds the waterline
+                    // candidate (已下载作品); a failed or rejected work
+                    // never does (its recovery is the retry primitive).
+                    waterline = waterline.max(meta.published_at);
                     if let Err(error) = item_pipeline.ledger.item_terminal(state, None).await {
                         tracing::warn!(
                             run_id,
@@ -355,8 +517,214 @@ pub(crate) async fn run_batch(
     // The zero-item listing (or a ledger fault on the last judgment)
     // still needs the judgment: an empty listing walks every item (none)
     // and succeeds vacuously.
-    judge_if_ready(&pipeline, run_id).await;
-    settle_hub_terminal(&pipeline, run_id, files, any_created, watermarked_any).await;
+    let judged = judge_if_ready(&pipeline, run_id).await;
+    // TSK-15: the watermark persists *after* the judgment landed a
+    // terminal — the one cursor write in the engine (see
+    // `persist_watermark`).
+    persist_watermark(
+        &pipeline,
+        run_id,
+        request.kind,
+        watermark,
+        waterline,
+        judged,
+    )
+    .await;
+    settle_hub_terminal(
+        &pipeline,
+        run_id,
+        files,
+        any_created,
+        watermarked_any,
+        judged,
+    )
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// T 2.5 — the incremental machinery (watermark / early stop / dedup)
+// ---------------------------------------------------------------------------
+
+/// TSK-15/16 (the posts caliber): reads the task's persisted watermark
+/// — `None` for every other caliber (早停无游标值; a `single_work` run
+/// never enters the walk) and for a task that never reached a
+/// cursor-writing terminal (a fresh task, or one whose every run was
+/// cut short). A malformed or unreadable stored value answers `None` —
+/// the walk goes 全量, never the other way around (宁可多查不漏).
+async fn read_watermark(
+    pipeline: &SingleWorkPipeline,
+    run_id: RunId,
+    kind: TargetKind,
+) -> Option<i64> {
+    if kind != TargetKind::AuthorPosts {
+        return None;
+    }
+    let stored = match pipeline.ledger.cursor_value().await {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::warn!(
+                run_id,
+                error = %error,
+                "the task's cursor could not be read; the walk goes full (宁可多查不漏)"
+            );
+            return None;
+        }
+    };
+    let watermark = stored
+        .as_deref()
+        .and_then(|value| value.parse::<i64>().ok());
+    if watermark.is_none() && stored.is_some() {
+        tracing::warn!(
+            run_id,
+            stored = ?stored,
+            "the task's cursor value is malformed; the walk goes full (宁可多查不漏)"
+        );
+    }
+    if let Some(bound) = watermark {
+        tracing::info!(
+            run_id,
+            bound,
+            "the walk bounds itself by the task's watermark (只拉更新; the per-item library check still double-guards)"
+        );
+    }
+    watermark
+}
+
+/// TSK-14's verdict at the fetch boundary (判重前移): the library half
+/// (the `(platform, work_id)` entry exists) plus the disk half (every
+/// file the entry lists is present under the library root).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DedupVerdict {
+    /// No library entry — the work is new to the library; collect it.
+    Fresh,
+    /// Entry exists and its files are all on disk — the item skips
+    /// (FR-LB-07-A1: no meta fetch, no media download).
+    Present,
+    /// Entry exists but at least one file is missing — the
+    /// `redownload_missing` fork (FR-LB-07-A2).
+    MissingFiles,
+}
+
+/// The fetch-boundary dedup lookup (TSK-14): SQLite on the blocking
+/// pool, the file-existence check on the entry's own recorded paths.
+/// A lookup failure answers [`DedupVerdict::Fresh`] — 宁可多查不漏: the
+/// item proceeds and registration's own INV-LIB-01 arbitration still
+/// guards duplicates (a database broken badly enough to matter here
+/// fails the walk's own row inserts first).
+async fn dedup_check(library: &Arc<LibraryStore>, platform: &str, work_id: &str) -> DedupVerdict {
+    // The lookup AND the file-existence check run together on the
+    // blocking pool (AGENTS.md: SQLite and file I/O never run on the
+    // async workers — the same rule every other storage touch follows).
+    let lookup_library = Arc::clone(library);
+    let platform_owned = platform.to_owned();
+    let work_id_owned = work_id.to_owned();
+    let checked = tokio::task::spawn_blocking(move || -> Result<DedupVerdict, LibraryError> {
+        let entry = lookup_library.lookup(&platform_owned, &work_id_owned)?;
+        let verdict = match entry {
+            None => DedupVerdict::Fresh,
+            Some(entry) => {
+                let root = lookup_library.library_root();
+                let files_present = entry
+                    .files
+                    .iter()
+                    .all(|file| root.join(&file.path).is_file());
+                if files_present {
+                    DedupVerdict::Present
+                } else {
+                    DedupVerdict::MissingFiles
+                }
+            }
+        };
+        Ok(verdict)
+    })
+    .await;
+    match checked {
+        Ok(Ok(verdict)) => verdict,
+        error => {
+            tracing::warn!(
+                platform,
+                work_id,
+                error = ?error,
+                "the dedup lookup failed; the work proceeds as fresh (registration still guards INV-LIB-01)"
+            );
+            DedupVerdict::Fresh
+        }
+    }
+}
+
+/// TSK-15: the watermark's terminal persistence — the **only** cursor
+/// write in the engine, and only when all of these hold:
+///
+/// * the caliber is `author_posts` (its 合集/音乐页 variants included —
+///   they are posts semantics by classification; likes/collections
+///   carry no cursor value, 早停无游标值);
+/// * the run's **judgment** landed a terminal — `succeeded`/`partial`/
+///   `failed`, the walk having completed under its own power (natural
+///   end, the watermark bound, the early stop, or the 数量上限). 与 Run
+///   成败无关 is the domain's own ruling: a partial/failed judgment
+///   still advances over its library-confirmed works (their failed
+///   neighbors recover through the in-place item retry, the designed
+///   minimal unit — a re-run is the incremental verb, not the retry
+///   verb). A run-level block (the walk cut short by the rate-limit
+///   budget, login expiry, or the page guard), a cancellation, and a
+///   crash **never reach this site by construction** — they return
+///   before the settle tail, so the cursor stays exactly where it was
+///   and the unexamined tail stays reachable next run (TSK-15: 宁可
+///   下次多查几页，不可漏作品). The T 2.4 startup sweep writes no cursors
+///   either (its guard test);
+/// * the candidate advances: max(previous, this run's library-confirmed
+///   publish times) strictly above the previous watermark — the domain's
+///   literal 水位线 = 已下载作品的 max publish_time. The confirmed set is
+///   every work the walk verified in the library (boundary skips,
+///   created registrations, idempotent re-registrations); failed and
+///   rejected works never confirm (their states are unresolved, so the
+///   watermark deliberately passes under them). Safe by construction:
+///   the caliber's descending order means everything strictly above
+///   the candidate was examined this run.
+async fn persist_watermark(
+    pipeline: &SingleWorkPipeline,
+    run_id: RunId,
+    kind: TargetKind,
+    previous: Option<i64>,
+    candidate: Option<i64>,
+    judged: Option<RunState>,
+) {
+    if kind != TargetKind::AuthorPosts {
+        return;
+    }
+    let Some(new) = candidate else {
+        return;
+    };
+    let judged_terminal = matches!(
+        judged,
+        Some(RunState::Succeeded) | Some(RunState::Partial) | Some(RunState::Failed)
+    );
+    if !judged_terminal {
+        // Not judged (the run cancelled, or the judgment failed to
+        // persist): TSK-15's gate — no terminal, no write.
+        return;
+    }
+    // The first watermark (previous `None`) always writes; later runs
+    // only rewrite on a strictly higher candidate (已下载作品的 max
+    // publish_time never regresses). `map_or` spelling: the declared
+    // MSRV (1.77.2) predates `Option::is_none_or`.
+    let advances = previous.map_or(true, |old| new > old);
+    if !advances {
+        return;
+    }
+    tracing::info!(
+        run_id,
+        previous = ?previous,
+        new,
+        "the task's watermark advances at the run's terminal (TSK-15)"
+    );
+    if let Err(error) = pipeline.ledger.write_cursor(&new.to_string()).await {
+        tracing::warn!(
+            run_id,
+            error = %error,
+            "the watermark failed to persist; the next walk re-covers the window (宁可多查不漏)"
+        );
+    }
 }
 
 /// Why a page fetch gave up: the user cancelled mid-retry, or the run
@@ -459,14 +827,26 @@ async fn fetch_page(
 
 /// Runs the terminal judgment if the run is ready (the ledger's own
 /// gate); warnings only — a judgment fault leaves the row `running` for
-/// the final settle to force.
-async fn judge_if_ready(pipeline: &SingleWorkPipeline, run_id: RunId) {
-    if let Err(error) = pipeline.ledger.finish_run_if_ready().await {
-        tracing::warn!(
-            run_id,
-            error = %error,
-            "the run's terminal judgment failed to persist"
-        );
+/// the final settle to force. Returns the terminal the judgment landed
+/// (`None` when the run was not ready, was cancelled, or the judgment
+/// failed to persist) — the return value is TSK-15's gate: the
+/// watermark only ever persists behind a landed judgment.
+async fn judge_if_ready(pipeline: &SingleWorkPipeline, run_id: RunId) -> Option<RunState> {
+    match pipeline.ledger.finish_run_if_ready().await {
+        Ok(terminal) => {
+            if let Some(terminal) = terminal {
+                tracing::info!(run_id, ?terminal, "batch listing run judged terminal");
+            }
+            terminal
+        }
+        Err(error) => {
+            tracing::warn!(
+                run_id,
+                error = %error,
+                "the run's terminal judgment failed to persist"
+            );
+            None
+        }
     }
 }
 
@@ -493,26 +873,85 @@ async fn close_run_level(pipeline: &SingleWorkPipeline, run_id: RunId, code: &st
 /// (T 2.7) is the batch journey's real surface); `cancelled` already
 /// has its terminal; a row stuck `running` (a judgment that could not
 /// persist) is forced closed as the disk family.
+///
+/// T 2.5's review finding (the retry race): the settle tail now holds
+/// the watermark write between the judgment and this terminal, so the
+/// run row can legitimately **move on** under the settle — a retried
+/// item reopens the just-judged run (`partial/failed → running`) while
+/// the walk's executor is still settling. The **landed judgment**
+/// (`judged: Some(_)`) is therefore the authority for the terminal:
+/// the legacy row re-read could observe the reopen as "stuck running"
+/// and force a spurious `disk_error` over a run a retry is already
+/// re-driving. `judged: None` (the run cancelled, or the judgment
+/// itself failed to persist) keeps the legacy behavior — re-read the
+/// row, and force the block if it never reached a terminal, so the
+/// surface never hangs.
 async fn settle_hub_terminal(
     pipeline: &SingleWorkPipeline,
     run_id: RunId,
     files: Vec<StoredFile>,
     any_created: bool,
     watermarked_any: bool,
+    judged: Option<RunState>,
 ) {
-    let run = match pipeline.ledger.run_row().await {
-        Ok(run) => run,
-        Err(error) => {
+    let terminal = match judged {
+        Some(terminal @ (RunState::Succeeded | RunState::Partial | RunState::Failed)) => {
+            // The judgment landed — report it. The failure code (partial
+            // and failed judgments record the first negative item's
+            // reason in the row) is a best-effort re-read: a concurrent
+            // retry reopen may already have cleared it, in which case
+            // the surface falls back to the network family until the
+            // retry's own judgment rewrites it — a cosmetic gap on a
+            // live-progress cache, never a store fact.
+            if terminal == RunState::Succeeded {
+                let outcome = WorkOutcome {
+                    register: if any_created { "created" } else { "skipped" },
+                    actual_quality: None,
+                    watermarked: watermarked_any,
+                };
+                pipeline.hub.finish(run_id, files, outcome);
+                return;
+            }
+            let code = pipeline
+                .ledger
+                .run_row()
+                .await
+                .ok()
+                .and_then(|run| run.failure_code)
+                .unwrap_or_else(|| "network".to_owned());
+            pipeline.hub.fail(run_id, code);
+            return;
+        }
+        // Not judged: the run cancelled (its terminal is already
+        // written by the cancel path), or the judgment could not
+        // persist — the legacy read-and-force below decides.
+        None => match pipeline.ledger.run_row().await {
+            Ok(run) => run,
+            Err(error) => {
+                tracing::warn!(
+                    run_id,
+                    error = %error,
+                    "the judged run row could not be read; the hub terminal falls back"
+                );
+                pipeline.hub.fail(run_id, "disk_error".to_owned());
+                return;
+            }
+        },
+        // A judgment never yields these states; unreachable by
+        // construction (finish_run_if_ready only judges into the three
+        // terminals above).
+        Some(other) => {
             tracing::warn!(
                 run_id,
-                error = %error,
-                "the judged run row could not be read; the hub terminal falls back"
+                ?other,
+                "the judgment returned a non-terminal state; forcing the block"
             );
+            let _ = pipeline.ledger.fail_run_level("disk_error").await;
             pipeline.hub.fail(run_id, "disk_error".to_owned());
             return;
         }
     };
-    match run.state {
+    match terminal.state {
         RunState::Succeeded => {
             let outcome = WorkOutcome {
                 register: if any_created { "created" } else { "skipped" },
@@ -522,7 +961,9 @@ async fn settle_hub_terminal(
             pipeline.hub.finish(run_id, files, outcome);
         }
         RunState::Partial | RunState::Failed => {
-            let code = run.failure_code.unwrap_or_else(|| "network".to_owned());
+            let code = terminal
+                .failure_code
+                .unwrap_or_else(|| "network".to_owned());
             pipeline.hub.fail(run_id, code);
         }
         RunState::Cancelled => {
@@ -531,7 +972,7 @@ async fn settle_hub_terminal(
         RunState::Queued | RunState::Running | RunState::Finishing => {
             // The judgment could not land (its persistence warned on the
             // way); force the block so the surface never hangs.
-            tracing::warn!(run_id, ?run.state, "the batch run never judged; forcing the block");
+            tracing::warn!(run_id, ?terminal.state, "the batch run never judged; forcing the block");
             let _ = pipeline.ledger.fail_run_level("disk_error").await;
             pipeline.hub.fail(run_id, "disk_error".to_owned());
         }

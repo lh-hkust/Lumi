@@ -37,6 +37,11 @@
 //!   `Coalesced` onto the zombie — TSK-02's mutex dissolved with the
 //!   terminal state);
 //! * the cursor is untouched (T 2.5's boundary: 启动清扫不得推进/清除游标);
+//! * FR-DL-02-A3 (T 2.5): a **batch listing** run crashes mid-walk —
+//!   one item registered, the walk parked on a gated meta fetch — so
+//!   no cursor exists when the restart's sweep closes the zombie
+//!   (TSK-15: the watermark only ever persists behind the live
+//!   executor's landed judgment; 游标未推进);
 //! * TSK-18 (文件级续传, in-Item): a single-file download whose stream
 //!   breaks lands the item `failed` with the `.part` prefix intact, and
 //!   the item-level retry resumes with `Range: bytes=<prefix>-` — the
@@ -109,11 +114,18 @@ impl CrashBehavior {
     };
 }
 
+/// One programmed listing page: the works' (id, publish time) pairs.
+type ListingPage = Vec<(String, i64)>;
+
 /// The mock adapter: per-work behaviors behind a shared table the tests
-/// flip at will (the task-model suite's pattern).
+/// flip at will (the task-model suite's pattern), plus a one-page
+/// listing table (T 2.5's FR-DL-02-A3 batch-crash scenario: the
+/// walk's discovery source).
 struct CrashAdapter {
     base: String,
     behaviors: Arc<Mutex<HashMap<String, CrashBehavior>>>,
+    /// One programmed listing page per author id (T 2.5's A3 fixture).
+    listings: Arc<Mutex<HashMap<String, ListingPage>>>,
     capabilities: CapabilityFlags,
 }
 
@@ -123,8 +135,10 @@ impl CrashAdapter {
         Self {
             base,
             behaviors: Arc::new(Mutex::new(HashMap::new())),
+            listings: Arc::new(Mutex::new(HashMap::new())),
             capabilities: CapabilityFlags {
                 supports_single_work: true,
+                supports_author_posts: true,
                 ..CapabilityFlags::default()
             },
         }
@@ -136,6 +150,15 @@ impl CrashAdapter {
             .lock()
             .expect("behavior table lock")
             .insert(work_id.to_owned(), behavior);
+    }
+
+    /// Programs one author's listing page (the single page the walk
+    /// fetches; no continuation cursor).
+    fn program_listing(&self, author: &str, works: ListingPage) {
+        self.listings
+            .lock()
+            .expect("listing table lock")
+            .insert(author.to_owned(), works);
     }
 
     /// The work's metadata: one 720p video resource at the behavior's
@@ -184,6 +207,17 @@ impl PlatformAdapter for CrashAdapter {
         &self,
         url: &str,
     ) -> Result<lumicatch_lib::platform::ParsedTarget, AdapterError> {
+        // 作者主页 (T 2.5's A3 batch fixture): the listing journey's
+        // parse shape.
+        if let Some(id) = url.strip_prefix("crash://author/") {
+            return Ok(lumicatch_lib::platform::ParsedTarget {
+                platform: PLATFORM_CRASH,
+                kind: TargetKind::AuthorPosts,
+                reference: TargetRef::Author {
+                    author_id: AuthorId::new(id),
+                },
+            });
+        }
         let id =
             url.strip_prefix("crash://work/")
                 .ok_or_else(|| AdapterError::UnsupportedLink {
@@ -225,7 +259,30 @@ impl PlatformAdapter for CrashAdapter {
         _cursor: Option<lumicatch_lib::platform::PageCursor>,
         _session: Option<&lumicatch_lib::platform::AdapterSession>,
     ) -> Result<PageBatch, AdapterError> {
-        panic!("crash: list_page is for list kinds, got {}", target.kind)
+        // The programmed one-page listing (the A3 fixture's source);
+        // an unprogrammed author is an empty listing.
+        let author = match &target.author_id {
+            Some(author_id) => author_id.as_str().to_owned(),
+            None => String::new(),
+        };
+        let works = self
+            .listings
+            .lock()
+            .expect("listing table lock")
+            .get(&author)
+            .cloned()
+            .unwrap_or_default();
+        Ok(PageBatch {
+            items: works
+                .into_iter()
+                .map(|(work_id, published_at)| {
+                    let mut meta = self.meta(&work_id, "/full.mp4");
+                    meta.published_at = Some(published_at);
+                    meta
+                })
+                .collect(),
+            next_cursor: None,
+        })
     }
 }
 
@@ -233,22 +290,41 @@ impl PlatformAdapter for CrashAdapter {
 // The crash world: file-backed DB + library root + mock server
 // ---------------------------------------------------------------------------
 
-/// Unique temporary directory plus recursive cleanup guard (the
-/// task-model suite's guard, over the file DB and library root this
-/// suite must share across "restarts").
+/// Unique temporary directory plus recursive cleanup guard.
 struct TempDir {
     path: PathBuf,
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A per-launch nonce (the process's start time, captured once): the
+/// temp dir name carries pid **and launch**, because Windows reuses
+/// pids aggressively across short-lived test processes while the
+/// best-effort cleanup below leaks dirs whose gated executors still
+/// hold handles — two concurrently-testing checkouts sharing %TEMP%
+/// could otherwise collide through a reused pid (one checkout's
+/// leftover database opening inside the other's world: the schema
+/// guard fails as `SchemaNewerThanBuild`, or a stale row set flips a
+/// count). Observed live while the T 2.7 worktree's suite ran beside
+/// this one.
+fn launch_nonce() -> u128 {
+    static NONCE: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *NONCE.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or_default()
+    })
+}
+
 impl TempDir {
     fn new(label: &str) -> Self {
         let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "lumicatch-t24-{}-{}-{}",
+            "lumicatch-t24-{}-{}-{:x}-{}",
             label,
             std::process::id(),
+            launch_nonce(),
             unique
         ));
         fs::create_dir_all(&path).expect("create the temp world root");
@@ -329,6 +405,7 @@ impl CrashWorld {
         registry.register(Box::new(CrashAdapter {
             base: self.adapter.base.clone(),
             behaviors: Arc::clone(&self.adapter.behaviors),
+            listings: Arc::clone(&self.adapter.listings),
             capabilities: self.adapter.capabilities,
         }));
         let downloader = StreamingDownloader::with_client(
@@ -824,6 +901,120 @@ async fn sweep_leaves_terminal_runs_and_the_cursor_alone() {
         .expect("the second sweep runs");
     assert!(again.runs_failed.is_empty());
     assert!(again.parts_removed.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// T 2.5 — FR-DL-02-A3: the batch run's crash leaves the cursor unadvanced
+// ---------------------------------------------------------------------------
+
+/// FR-DL-02-A3 (TSK-15/17): a batch listing run crashes mid-walk — the
+/// first work registers, the second parks on a never-released meta
+/// gate (the executor is logically dead: exactly the killed process's
+/// durable state, a `running` run with a half-walked item set) — so
+/// the settle tail never runs and **no cursor exists**. The restart
+/// (a fresh engine over the same file-backed database, the app wiring's
+/// own launch shape) sweeps the zombie to `failed{interrupted}` and
+/// the cursor row still does not appear: the sweep never writes
+/// cursors, and the watermark only ever persists behind a landed
+/// judgment (TSK-15: 宁可下次多查几页，不可漏作品 — the unexamined tail
+/// stays reachable for the re-triggered task).
+#[tokio::test]
+async fn fr_dl_02_a3_batch_crash_leaves_the_cursor_unadvanced() {
+    let world = CrashWorld::new("t25-a3").await;
+    // The walk's page: the first work serves (registers), the second
+    // parks on the gate forever — the in-process kill.
+    world.adapter.program_listing(
+        "author-1",
+        vec![("w-001".to_owned(), 500), ("w-002".to_owned(), 400)],
+    );
+    let gate = Arc::new(Notify::new());
+    world
+        .adapter
+        .set("w-002", CrashBehavior::Gate(Arc::clone(&gate)));
+
+    let (engine, store) = world.engine();
+    let target = lumicatch_lib::platform::ParsedTarget {
+        platform: PLATFORM_CRASH,
+        kind: TargetKind::AuthorPosts,
+        reference: TargetRef::Author {
+            author_id: AuthorId::new("author-1"),
+        },
+    };
+    let task_id = engine
+        .create_list_task(
+            "crash://author/author-1",
+            &target,
+            &DownloadOptions::default(),
+        )
+        .await
+        .expect("the batch task persists");
+    let run_id = match engine.spawn_run(task_id).await.expect("the spawn resolves") {
+        SpawnOutcome::Started(run_id) => run_id,
+        SpawnOutcome::Coalesced { active_run_id } => {
+            panic!("the fresh task spawned into a coalesce: {active_run_id}")
+        }
+    };
+
+    // The crash moment: the first item settled, the walk parked on the
+    // gated second item — the executor is logically dead from here.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let items = store.items_of_run(run_id).expect("the items load");
+        let first_done = items
+            .iter()
+            .any(|item| item.work_id == "w-001" && item.state == ItemState::Succeeded);
+        let second_parked = items
+            .iter()
+            .any(|item| item.work_id == "w-002" && item.state == ItemState::FetchingMeta);
+        if first_done && second_parked {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the walk never reached the gated item (currently {items:?})"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // 游标未推进: the mid-walk crash wrote nothing — a succeeded item
+    // alone never advances the watermark (only the settle tail writes,
+    // and the executor died before it).
+    assert!(
+        store.cursor(task_id).expect("the cursor reads").is_none(),
+        "the crashed run persisted no cursor (FR-DL-02-A3)"
+    );
+
+    // The restart: a fresh engine over the same database — the sweep
+    // marks the zombie failed and still touches no cursor.
+    let (engine2, store2) = world.engine();
+    let report = engine2
+        .recover_interrupted_state()
+        .await
+        .expect("the sweep runs");
+    assert_eq!(report.runs_failed, vec![run_id], "the zombie closed");
+    let swept = store2.run(run_id).expect("the run row exists");
+    assert_eq!(swept.state, RunState::Failed, "Run 标记 failed");
+    assert_eq!(swept.failure_code.as_deref(), Some("interrupted"));
+    assert!(
+        store2.cursor(task_id).expect("the cursor reads").is_none(),
+        "the sweep advanced no cursor (TSK-15/17: 启动清扫不得推进/清除游标)"
+    );
+    // The task re-triggers: the terminal zombie no longer coalesces
+    // (TSK-17), and the re-run re-walks the whole listing — the
+    // unexamined tail is still reachable because nothing advanced.
+    match engine2
+        .spawn_run(task_id)
+        .await
+        .expect("the re-trigger resolves")
+    {
+        SpawnOutcome::Started(_) => {}
+        SpawnOutcome::Coalesced { active_run_id } => {
+            panic!("the swept task re-triggered into a coalesce: {active_run_id}")
+        }
+    }
+    assert!(
+        store2.cursor(task_id).expect("the cursor reads").is_none(),
+        "the fresh re-run's cursor is still untouched at spawn"
+    );
 }
 
 // ---------------------------------------------------------------------------

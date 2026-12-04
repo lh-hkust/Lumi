@@ -23,8 +23,10 @@
 //! * FR-DL-04-A1 — 2 个分组收藏夹 fixture，仅选 1 组 → 只下载该组条目
 //!   (the group mechanism: a 分组 is a collection-variant listing keyed
 //!   by its own id — the T 2.2 classification);
-//! * FR-DL-03-A2's本任务侧断言 — mixed listings page fully (the 早停
-//!   cursor is T 2.5's; the pre-T 2.5 semantics pinned as-is);
+//! * FR-DL-03-A2 — the mixed listing pages fully **while its
+//!   consecutive-existing runs stay short** (the streak breaks at every
+//!   new work, 断流即续翻); the 20-consecutive early stop itself is the
+//!   T 2.5 section's own scenario below;
 //! * PageBatch 流式产出 — 逐页消费/背压 (page N+1 fetches only after
 //!   page N's items settled) and the 数量上限's lazy stop;
 //! * the mode layers (post/like/collect) the naming tree lands each
@@ -33,9 +35,27 @@
 //! T 2.3's own section (below) pins the risk-control surfaces over the
 //! same harness: the TSK-11 ladder's wait sequence and the J2-E
 //! `backing_off` payload, the TSK-12 circuit's single-platform pause
-//! and cooldown recovery, and the TSK-05 gate's concurrency injection
-//! (超闸门任务排队 + 运行时调整即时生效) — all through the real engine,
-//! the simulated clock where time matters.
+//!   and cooldown recovery, and the TSK-05 gate's concurrency injection
+//!   (超闸门任务排队 + 运行时调整即时生效) — all through the real engine,
+//!   the simulated clock where time matters.
+//!
+//! T 2.5's own section (the last one) pins the incremental machinery —
+//! FR-LB-07's dedup double-guard and the per-caliber cursors:
+//!
+//! * FR-LB-07-A1 — 库有记录且文件存在 → 下载项=skipped，无网络下载
+//!   (the fetch-boundary dedup decides before the adapter is asked —
+//!   the gated-meta proof);
+//! * FR-DL-02-A2 / TSK-16 — the watermark repeat run (首跑全量 → Run
+//!   终态写水位线 → 重跑只拉更新, 仍逐条查库双保险);
+//! * FR-DL-03-A2 — 混排列表含连续 20 条已存在 → 早停生效，不空翻
+//!   (streak reset on the fresh work, the stop mid-page);
+//! * the second-run shape (第二次全 skipped 且零新文件, FR-LB-07-A3)
+//!   and the deleted-file `redownload_missing` fork (FR-LB-07-A2:
+//!   true 重下原子替换同路径 / false skipped);
+//! * TSK-15's write discipline: 崩溃/取消/Run 级阻断/早停口径 all
+//!   leave the cursor untouched; partial/failed judgments advance over
+//!   their created works (the crash-restart composition lives in the
+//!   crash_recovery suite, T 2.4's world).
 
 // The shared helper module serves the downloader suite's full surface;
 // this suite uses a subset of it.
@@ -44,8 +64,8 @@ mod common;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,7 +82,8 @@ use lumicatch_lib::platform::{
 };
 use lumicatch_lib::storage::database::Database;
 use lumicatch_lib::storage::download::{DownloaderConfig, StreamingDownloader};
-use lumicatch_lib::storage::library::LibraryStore;
+use lumicatch_lib::storage::library::{LibraryStore, RegisterFile, RegisterInput};
+use lumicatch_lib::storage::naming::WorkKind;
 use tokio::sync::Notify;
 
 // ---------------------------------------------------------------------------
@@ -95,6 +116,13 @@ enum ListingStep {
     /// and the continuation cursor when more follows.
     Page {
         works: Vec<(String, i64)>,
+        next: Option<&'static str>,
+    },
+    /// A page whose works may lack publish timestamps (T 2.5: the
+    /// watermark's 保守放行 fixtures — a `None` timestamp cannot be
+    /// judged, so the work stays in scope).
+    PageSparse {
+        works: Vec<(String, Option<i64>)>,
         next: Option<&'static str>,
     },
     /// An injected 429 (retryable, with the server's wait hint).
@@ -206,6 +234,12 @@ impl ListingMockAdapter {
             .iter()
             .filter(|(fetched, _)| fetched == key)
             .count()
+    }
+
+    /// Clears the fetch log (T 2.5: the multi-run scenarios assert
+    /// per-run page counts without the earlier runs' fetches).
+    fn reset_fetches(&self) {
+        self.fetches.lock().expect("fetch log lock").clear();
     }
 
     /// The normal video work's metadata (its published timestamp drives
@@ -386,6 +420,17 @@ impl PlatformAdapter for ListingMockAdapter {
                     .collect(),
                 next_cursor: next.map(PageCursor::new),
             }),
+            Some(ListingStep::PageSparse { works, next }) => Ok(PageBatch {
+                items: works
+                    .into_iter()
+                    .map(|(work_id, published_at)| {
+                        let mut meta = self.meta(&work_id, 0);
+                        meta.published_at = published_at;
+                        meta
+                    })
+                    .collect(),
+                next_cursor: next.map(PageCursor::new),
+            }),
             Some(ListingStep::RateLimited(retry_after)) => Err(AdapterError::RateLimited {
                 platform: self.platform,
                 retry_after,
@@ -461,13 +506,31 @@ struct TempDir {
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A per-launch nonce (the process's start time, captured once): the
+/// temp dir name carries pid **and launch** — Windows reuses pids
+/// across short-lived test processes while the best-effort cleanup
+/// below leaks dirs whose gated executors still hold handles, so two
+/// concurrently-testing checkouts sharing %TEMP% could otherwise
+/// collide through a reused pid (same class as the crash suite's
+/// documented observation).
+fn launch_nonce() -> u128 {
+    static NONCE: std::sync::OnceLock<u128> = std::sync::OnceLock::new();
+    *NONCE.get_or_init(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or_default()
+    })
+}
+
 impl TempDir {
     fn new(label: &str) -> Self {
         let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "lumicatch-t22-{}-{}-{}",
+            "lumicatch-t22-{}-{}-{:x}-{}",
             label,
             std::process::id(),
+            launch_nonce(),
             unique
         ));
         fs::create_dir_all(&path).expect("create the temp library root");
@@ -481,12 +544,20 @@ impl Drop for TempDir {
     }
 }
 
-/// A defaults source that always answers the default options.
-struct FixedSource;
+/// A defaults source that answers the default options plus a flippable
+/// `redownload_missing` live setting (T 2.5: the fork control the
+/// redownload scenarios flip between runs).
+struct FixedSource {
+    redownload_missing: Arc<AtomicBool>,
+}
 
 impl OptionsSource for FixedSource {
     fn defaults(&self) -> Result<DownloadOptions, lumicatch_lib::storage::database::DbError> {
         Ok(DownloadOptions::default())
+    }
+
+    fn redownload_missing(&self) -> Result<bool, lumicatch_lib::storage::database::DbError> {
+        Ok(self.redownload_missing.load(Ordering::Relaxed))
     }
 }
 
@@ -500,6 +571,12 @@ struct Harness {
     /// tables — the breaker-isolation scenarios run tpipe into its
     /// circuit and assert qpipe keeps working.
     second: Arc<ListingMockAdapter>,
+    /// The `redownload_missing` live setting behind the engine's source
+    /// (T 2.5): flip it between runs — the next spawn samples it.
+    redownload: Arc<AtomicBool>,
+    /// The library store (T 2.5: the dedup fixtures seed entries
+    /// directly through it).
+    library: Arc<LibraryStore>,
     root: PathBuf,
     _server: common::MockHttpServer,
     _tmp: TempDir,
@@ -550,11 +627,14 @@ async fn harness(label: &str) -> Harness {
     let store = Arc::new(TaskModelStore::new(
         Database::open_in_memory().expect("in-memory db"),
     ));
+    let redownload = Arc::new(AtomicBool::new(false));
     let engine = Arc::new(WorkEngine::new(
         Arc::clone(&registry),
         Arc::new(downloader),
         Arc::clone(&library),
-        Arc::new(FixedSource),
+        Arc::new(FixedSource {
+            redownload_missing: Arc::clone(&redownload),
+        }),
         Arc::clone(&store),
     ));
     Harness {
@@ -563,6 +643,8 @@ async fn harness(label: &str) -> Harness {
         registry,
         adapter,
         second,
+        redownload,
+        library,
         root: tmp.path.clone(),
         _server: server,
         _tmp: tmp,
@@ -583,8 +665,9 @@ async fn await_run_state(
         }
         assert!(
             Instant::now() < deadline,
-            "run {run_id} never reached {want} (currently {:?})",
-            run.state
+            "run {run_id} never reached {want} (currently {:?}, failure code {:?})",
+            run.state,
+            run.failure_code
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -650,6 +733,26 @@ async fn await_hub_terminal(
     }
 }
 
+/// Waits (bounded) for a task's cursor to hold `want` — the T 2.5
+/// settle-tail writes the watermark *after* the judgment lands the
+/// terminal the run-state waits observe, so a cursor assertion right
+/// behind `await_run_state` races the write; this helper closes the
+/// gap (bounded, same shape as the run-state wait).
+async fn await_cursor(harness: &Harness, task_id: i64, want: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let cursor = harness.store.cursor(task_id).expect("the cursor reads");
+        if cursor.as_deref() == Some(want) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "task {task_id}'s cursor never reached {want:?} (currently {cursor:?})"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// The listing filters over the defaults.
 fn filters(max_works: Option<u32>, since: Option<i64>, until: Option<i64>) -> ListingFilters {
     ListingFilters {
@@ -657,6 +760,61 @@ fn filters(max_works: Option<u32>, since: Option<i64>, until: Option<i64>) -> Li
         since,
         until,
     }
+}
+
+/// Directly seeds one library entry with its file on disk (T 2.5's fast
+/// fixture path — the early-stop streak needs a page's worth of
+/// already-collected works without running that many item pipelines).
+/// The seed lands under `seed/` with the real registration contract
+/// (files verified, manifest appended).
+fn seed_library_entry(harness: &Harness, work_id: &str, published_at: i64) {
+    let dir = harness.root.join("seed");
+    fs::create_dir_all(&dir).expect("the seed directory exists");
+    let bytes: &[u8] = b"seeded fixture bytes";
+    let path = dir.join(format!("{work_id}.mp4"));
+    fs::write(&path, bytes).expect("the seed file lands");
+    let input = RegisterInput {
+        platform: "tpipe".to_owned(),
+        work_id: work_id.to_owned(),
+        author_name: "作者示例".to_owned(),
+        author_id: Some("author-1".to_owned()),
+        title: Some(format!("作品 {work_id}")),
+        description: None,
+        published_at: Some(published_at),
+        media_type: WorkKind::Video,
+        mode: None,
+        account_id: None,
+        run_id: None,
+        raw_json: None,
+        actual_quality: None,
+        watermarked: false,
+        files: vec![RegisterFile {
+            path,
+            size: bytes.len() as u64,
+        }],
+    };
+    harness
+        .library
+        .register_work(&input)
+        .expect("the seed entry registers");
+}
+
+/// Counts every regular file under the root (recursively) — the
+/// FR-LB-07-A3 零重复 observable (产物文件数不变).
+fn count_files(root: &Path) -> usize {
+    let mut count = 0;
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).expect("the directory reads") {
+            let entry = entry.expect("the entry reads");
+            if entry.file_type().expect("the type reads").is_dir() {
+                stack.push(entry.path());
+            } else {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 // ---------------------------------------------------------------------------
@@ -777,11 +935,14 @@ async fn fr_dl_02_paging_caliber_is_publish_time_descending() {
     assert_eq!(times, sorted, "publish times are descending in item order");
 }
 
-/// FR-DL-03-A2's 本任务侧断言 (the 早停 cursor itself is T 2.5's): a
-/// mixed listing — works already in the library interleaved with new
-/// ones — pages **fully** in M2 (the pre-T 2.5 semantics: no early
-/// stop, dedup at registration), every work discovered once, the
-/// already-registered ones landing `skipped`.
+/// FR-DL-03-A2's streak-floor half (the 20-consecutive early stop
+/// itself is the T 2.5 section's own scenario): a mixed listing —
+/// works already in the library interleaved with new ones — pages
+/// **fully** because the consecutive-existing runs never reach the
+/// early-stop threshold (a fresh work resets the streak at every
+/// break; 断流即续翻), every work discovered once, the already-
+/// registered one landing `skipped` at the T 2.5 fetch boundary
+/// (判重前移: no meta fetch, no media download for it).
 #[tokio::test]
 async fn fr_dl_03_a2_mixed_listing_pages_fully_with_registration_dedup() {
     let harness = harness("mixed").await;
@@ -825,18 +986,19 @@ async fn fr_dl_03_a2_mixed_listing_pages_fully_with_registration_dedup() {
     assert_eq!(order, ["w-new-1", "w-old", "w-new-2"]);
     assert_eq!(
         terminal.stats.skipped, 1,
-        "the registered work skips at registration"
+        "the registered work skips at the T 2.5 fetch boundary (判重前移)"
     );
     assert_eq!(terminal.stats.succeeded, 2, "the new works download");
     assert_eq!(terminal.stats.total_items, 3);
-    // Both pages fetched — no early stop in M2 (T 2.5's cursor owns it).
+    // Both pages fetched — the streak never reached 20 (the fresh works
+    // reset it at every break; 断流即续翻).
     assert_eq!(
         harness.adapter.fetch_count(&ListingKey::Author(
             "author-1".into(),
             TargetKind::AuthorLikes
         )),
         2,
-        "the mixed listing pages fully (早停 is T 2.5's)"
+        "the mixed listing pages fully (the early stop needs 20 consecutive)"
     );
 }
 
@@ -908,9 +1070,10 @@ async fn page_walk_is_lazy_with_backpressure() {
     );
 }
 
-/// The 数量上限 caps fresh discoveries and stops the walk lazily: the
-/// page holding the cap's last work is fetched, the works past the cap
-/// in it are never discovered, and no further page fetches at all.
+/// The 数量上限 caps the run's in-scope discoveries and stops the walk
+/// lazily: the page holding the cap's last work is fetched, the works
+/// past the cap in it are never discovered, and no further page
+/// fetches at all.
 #[tokio::test]
 async fn max_works_cap_stops_discovery_lazily() {
     let harness = harness("cap").await;
@@ -953,6 +1116,60 @@ async fn max_works_cap_stops_discovery_lazily() {
         2,
         "page 3 never fetched (the lazy stop), page 2 fetched for the 4th work"
     );
+}
+
+/// The 数量上限's counting semantics, pinned for T 2.5 (the
+/// module-doc wording fix): the cap is a **discovery** budget, not a
+/// download budget — a re-run's fetch-boundary skips consume the
+/// slots. A capped re-run over collected works stops after its slots
+/// of skips; the fresh work behind them is never discovered (the lazy
+/// stop, exactly as a fresh-only cap would stop it — only the slot
+/// winners differ). ASSUMPTION-6's capped-task boundary rests on this
+/// counting.
+#[tokio::test]
+async fn max_works_cap_counts_boundary_skips_on_a_rerun() {
+    let harness = harness("t25-cap-skip").await;
+    // Three collected works ahead of one fresh one (likes caliber: no
+    // watermark — the cap alone bounds the walk).
+    for index in 0..3 {
+        seed_library_entry(
+            &harness,
+            &format!("w-old-{index}"),
+            1_000 - i64::from(index),
+        );
+    }
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorLikes);
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![
+                ("w-old-0".into(), 900),
+                ("w-old-1".into(), 890),
+                ("w-old-2".into(), 880),
+                ("w-new".into(), 870),
+            ],
+            next: None,
+        }],
+    );
+    let options = DownloadOptions {
+        listing: filters(Some(3), None, None),
+        ..DownloadOptions::default()
+    };
+    let task_id = list_task_with(&harness, "tpipe://author/author-1/likes", &options).await;
+    let run_id = spawn(&harness, task_id).await;
+
+    let terminal = await_run_state(&harness, run_id, RunState::Succeeded).await;
+    // The cap's three slots went to the three boundary skips; the
+    // fresh work behind them was never discovered.
+    assert_eq!(terminal.stats.total_items, 3);
+    assert_eq!(
+        terminal.stats.skipped, 3,
+        "the skips consumed the cap's slots"
+    );
+    assert_eq!(terminal.stats.succeeded, 0);
+    let items = harness.store.items_of_run(run_id).unwrap();
+    let order: Vec<&str> = items.iter().map(|item| item.work_id.as_str()).collect();
+    assert_eq!(order, ["w-old-0", "w-old-1", "w-old-2"]);
 }
 
 /// The 时间范围 filters discovery: an out-of-window work never becomes
@@ -2157,5 +2374,574 @@ async fn page_guard_blocks_with_the_dedicated_code() {
         harness.adapter.fetch_count(&key),
         10_000,
         "the guard tripped exactly at the ceiling"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// T 2.5 — the incremental machinery (FR-LB-07, TSK-14/15/16)
+// ---------------------------------------------------------------------------
+
+/// FR-LB-07-A1: 库有记录且文件存在 → 执行 → 下载项=skipped，无网络下载.
+/// The fetch-boundary dedup (判重前移) decides before the adapter is
+/// ever asked — w-old's meta behavior is flipped to a never-released
+/// Gate (had the pipeline reached the meta fetch, the run would park
+/// forever and the bounded wait below would fail) — and the media
+/// server sees exactly one request this run (the fresh work's): the
+/// boundary work's bytes never move.
+#[tokio::test]
+async fn fr_lb_07_a1_existing_work_skips_at_the_fetch_boundary_without_network() {
+    let harness = harness("t25-a1").await;
+    // Seed w-old through the real single-work journey: a registered
+    // entry with its file on disk.
+    let seed = harness
+        .engine
+        .start_single_work("tpipe://work/w-old", None)
+        .await
+        .expect("the seed work registers");
+    await_run_state(&harness, seed, RunState::Succeeded).await;
+
+    // Any meta fetch for w-old would park here forever — the boundary
+    // dedup must decide before the adapter is asked (无网络下载).
+    let gate = Arc::new(Notify::new());
+    harness
+        .adapter
+        .set("w-old", WorkBehavior::Gate(Arc::clone(&gate)));
+    let requests_before = harness._server.requests_for("/video.mp4").len();
+
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![
+                ("w-old".into(), 1_733_241_600),
+                ("w-new".into(), 1_733_241_500),
+            ],
+            next: None,
+        }],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_id = spawn(&harness, task_id).await;
+
+    let terminal = await_run_state(&harness, run_id, RunState::Succeeded).await;
+    assert_eq!(terminal.stats.total_items, 2);
+    assert_eq!(terminal.stats.skipped, 1, "the boundary work lands skipped");
+    assert_eq!(terminal.stats.succeeded, 1, "the fresh work downloads");
+    let items = harness.store.items_of_run(run_id).unwrap();
+    let order: Vec<&str> = items.iter().map(|item| item.work_id.as_str()).collect();
+    assert_eq!(order, ["w-old", "w-new"]);
+    // 无网络下载: exactly one media request this run — the fresh work's.
+    assert_eq!(
+        harness._server.requests_for("/video.mp4").len(),
+        requests_before + 1,
+        "the skipped work costs no media download (FR-LB-07-A1)"
+    );
+}
+
+/// FR-DL-02-A2 + TSK-16: the watermark repeat run. First run 首跑全量 (no
+/// cursor): both works download and the run's terminal writes the
+/// watermark = the confirmed works' max listing publish time. The
+/// re-run (the SAME task — 全量任务重跑自动增量, no new task) pulls only
+/// the new work; a library work *above* the watermark still
+/// double-checks (双保险 — the watermark is the paging bound, never the
+/// dedup basis); the boundary work (publish == watermark, ties stay in
+/// scope) re-checks every run; the strictly-older work stops the walk
+/// mid-page (只拉更新).
+#[tokio::test]
+async fn fr_dl_02_a2_watermark_repeat_run_pulls_only_new_works() {
+    let harness = harness("t25-a2").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![("w-001".into(), 500), ("w-002".into(), 400)],
+            next: None,
+        }],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_1 = spawn(&harness, task_id).await;
+    let first = await_run_state(&harness, run_1, RunState::Succeeded).await;
+    assert_eq!(first.stats.succeeded, 2, "首跑全量: both works download");
+    // 首跑全量 → Run 终态写水位线 (the confirmed works' max listing time;
+    // the write trails the judgment — poll for it).
+    await_cursor(&harness, task_id, "500").await;
+
+    // A work above the future window, already in the library (another
+    // task's registration): the watermark never becomes the dedup basis.
+    seed_library_entry(&harness, "w-pre", 550);
+
+    // One new work appeared; the listing re-serves the collected ones.
+    harness.adapter.reset_fetches();
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![
+                ("w-new".into(), 600),
+                ("w-pre".into(), 550),
+                ("w-001".into(), 500),
+                ("w-002".into(), 400),
+                ("w-003".into(), 300),
+            ],
+            next: None,
+        }],
+    );
+    let run_2 = spawn(&harness, task_id).await;
+    let second = await_run_state(&harness, run_2, RunState::Succeeded).await;
+    // 仅下新作: w-new registers; w-pre (双保险) and the boundary w-001
+    // skip at the fetch boundary; w-002 (strictly older) stops the walk
+    // — w-003 is never discovered.
+    assert_eq!(second.stats.succeeded, 1);
+    assert_eq!(second.stats.skipped, 2);
+    assert_eq!(second.stats.total_items, 3);
+    let items = harness.store.items_of_run(run_2).unwrap();
+    let order: Vec<&str> = items.iter().map(|item| item.work_id.as_str()).collect();
+    assert_eq!(order, ["w-new", "w-pre", "w-001"]);
+    // 只拉更新: the walk stopped inside page 1 (one page this run).
+    assert_eq!(
+        harness.adapter.fetch_count(&key),
+        1,
+        "the repeat run pages only until the bound"
+    );
+    // The watermark advanced to the new created max (600).
+    await_cursor(&harness, task_id, "600").await;
+}
+
+/// The watermark's 保守放行: a work with no publish timestamp cannot be
+/// judged against the bound — it stays in scope every run (同 T 2.2 缺
+/// 时间戳放行, 宁可多查不漏); the strictly-older timestamped work still
+/// stops the walk; and a created work without a timestamp does not
+/// raise the watermark (no value to compare — conservative).
+#[tokio::test]
+async fn watermark_passes_works_without_a_publish_time() {
+    let harness = harness("t25-sparse").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![("w-001".into(), 500)],
+            next: None,
+        }],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_1 = spawn(&harness, task_id).await;
+    await_run_state(&harness, run_1, RunState::Succeeded).await;
+    // The watermark write trails the judgment — poll for it.
+    await_cursor(&harness, task_id, "500").await;
+
+    harness.adapter.reset_fetches();
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::PageSparse {
+            works: vec![
+                ("w-none".into(), None),
+                ("w-001".into(), Some(500)),
+                ("w-002".into(), Some(400)),
+            ],
+            next: None,
+        }],
+    );
+    let run_2 = spawn(&harness, task_id).await;
+    let second = await_run_state(&harness, run_2, RunState::Succeeded).await;
+    // w-none passes the bound (no timestamp → cannot judge) and
+    // downloads; w-001 re-checks at the boundary (tie); w-002 stops.
+    assert_eq!(second.stats.succeeded, 1);
+    assert_eq!(second.stats.skipped, 1);
+    let items = harness.store.items_of_run(run_2).unwrap();
+    let order: Vec<&str> = items.iter().map(|item| item.work_id.as_str()).collect();
+    assert_eq!(order, ["w-none", "w-001"]);
+    // The created w-none carries no timestamp, so the only confirmed
+    // publish is the boundary skip's 500 — the watermark does not move.
+    await_cursor(&harness, task_id, "500").await;
+}
+
+/// FR-LB-07-A3 and the phase acceptance's second-run shape: the same
+/// task re-run right after a full one — the boundary works (timestamp
+/// ties with the watermark) re-check and land `skipped`, the
+/// strictly-older rest is never re-discovered, and the product file
+/// count does not move (整任务重复执行 → 产物文件数不变; 第二次全 skipped
+/// 且零新文件).
+#[tokio::test]
+async fn fr_lb_07_second_run_all_skipped_and_zero_new_files() {
+    let harness = harness("t25-second").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    let works = vec![
+        ("w-001".into(), 500),
+        ("w-001b".into(), 500),
+        ("w-002".into(), 400),
+    ];
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: works.clone(),
+            next: None,
+        }],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_1 = spawn(&harness, task_id).await;
+    let first = await_run_state(&harness, run_1, RunState::Succeeded).await;
+    assert_eq!(first.stats.succeeded, 3);
+    let files_after_first = count_files(&harness.root);
+
+    // The immediate re-run: same listing (re-programmed — the mock's
+    // program is one-shot), same task (TSK-16).
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: works.clone(),
+            next: None,
+        }],
+    );
+    let run_2 = spawn(&harness, task_id).await;
+    let second = await_run_state(&harness, run_2, RunState::Succeeded).await;
+    // The two works at the watermark (ties) re-check → skipped; the
+    // strictly-older w-002 is below the bound → never re-discovered.
+    assert_eq!(second.stats.total_items, 2);
+    assert_eq!(second.stats.skipped, 2, "第二次全 skipped");
+    assert_eq!(second.stats.succeeded, 0, "零新文件");
+    // The hub terminal reports the skipped outcome (no created work).
+    let snapshot = await_hub_terminal(&harness, run_2).await;
+    assert_eq!(
+        snapshot.outcome.map(|outcome| outcome.register),
+        Some("skipped")
+    );
+    // FR-LB-07-A3: 产物文件数不变 (零重复).
+    assert_eq!(
+        count_files(&harness.root),
+        files_after_first,
+        "整任务重复执行: the product file count does not move"
+    );
+}
+
+/// FR-DL-03-A2: 混排列表含连续 20 条已存在 → 翻页早停生效，不空翻. The
+/// fresh work resets the streak (断流), the twenty consecutive collected
+/// works grow it to the threshold, and the walk stops mid-page — the
+/// works after the streak in the same page and the whole second page
+/// are never fetched or discovered. The behavior calibers never write
+/// a cursor (早停无游标值).
+#[tokio::test]
+async fn fr_dl_03_a2_early_stop_after_twenty_consecutive_existing_works() {
+    let harness = harness("t25-early").await;
+    // Twenty-two collected works (the streak's raw material plus two
+    // the stopped walk must never reach), seeded directly.
+    let mut old_ids = Vec::new();
+    for index in 0..22 {
+        let work_id = format!("w-old-{index:02}");
+        seed_library_entry(&harness, &work_id, 1_000 - i64::from(index));
+        old_ids.push(work_id);
+    }
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorLikes);
+    let mut works = vec![("w-new".to_owned(), 1_200_i64)];
+    works.extend(old_ids.iter().take(20).map(|id| (id.clone(), 900_i64)));
+    works.push(("w-new-2".to_owned(), 1_199_i64));
+    harness.adapter.program(
+        key.clone(),
+        vec![
+            ListingStep::Page {
+                works,
+                next: Some("p2"),
+            },
+            ListingStep::Page {
+                works: vec![(old_ids[20].clone(), 880), (old_ids[21].clone(), 870)],
+                next: None,
+            },
+        ],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/likes").await;
+    let run_id = spawn(&harness, task_id).await;
+
+    let terminal = await_run_state(&harness, run_id, RunState::Succeeded).await;
+    // The streak: w-new resets, then twenty consecutive skips stop the
+    // walk — w-new-2 (after the streak, same page) is never discovered.
+    assert_eq!(terminal.stats.total_items, 21);
+    assert_eq!(terminal.stats.succeeded, 1, "the fresh work downloads");
+    assert_eq!(terminal.stats.skipped, 20, "the streak's works skip");
+    let items = harness.store.items_of_run(run_id).unwrap();
+    let order: Vec<&str> = items.iter().map(|item| item.work_id.as_str()).collect();
+    assert_eq!(order[0], "w-new");
+    let expected: Vec<&str> = old_ids.iter().take(20).map(String::as_str).collect();
+    assert_eq!(
+        order[1..].to_vec(),
+        expected,
+        "the streak, in listing order"
+    );
+    // 不空翻: page 2 was never fetched.
+    assert_eq!(
+        harness.adapter.fetch_count(&key),
+        1,
+        "the early stop fired before page 2 (不空翻)"
+    );
+    // 早停无游标值: the behavior caliber never persists a cursor.
+    assert_eq!(harness.store.cursor(task_id).unwrap(), None);
+}
+
+/// FR-LB-07-A2: 库有记录但文件被删且 redownload_missing=true → 重新下载
+/// 并原子替换同路径. The boundary work (at the watermark — ties stay in
+/// scope, which is exactly what makes the deleted-file fork reachable
+/// on a re-run) re-examines, the missing file forks to the re-download:
+/// the same deterministic path (LIB-DIR-03), the media bytes move
+/// again, and the file is restored byte-identical.
+#[tokio::test]
+async fn fr_lb_07_a2_missing_file_redownloads_at_the_same_path_when_enabled() {
+    let harness = harness("t25-redl-true").await;
+    harness.redownload.store(true, Ordering::Relaxed);
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![("w-001".into(), 500), ("w-002".into(), 400)],
+            next: None,
+        }],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_1 = spawn(&harness, task_id).await;
+    await_run_state(&harness, run_1, RunState::Succeeded).await;
+    let entry = harness
+        .library
+        .lookup("tpipe", "w-001")
+        .expect("the entry reads")
+        .expect("w-001 registered");
+    let path = harness.root.join(&entry.files[0].path);
+    let bytes = fs::read(&path).expect("the file is on disk");
+    let requests_after_first = harness._server.requests_for("/video.mp4").len();
+    // The user deletes the file.
+    fs::remove_file(&path).expect("the file is deleted");
+    assert!(!path.exists());
+
+    // The re-run: w-001 sits at the watermark (tie → in scope), its
+    // entry exists but the file is missing → the fork re-downloads.
+    harness.adapter.reset_fetches();
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![("w-001".into(), 500), ("w-002".into(), 400)],
+            next: None,
+        }],
+    );
+    let run_2 = spawn(&harness, task_id).await;
+    let second = await_run_state(&harness, run_2, RunState::Succeeded).await;
+    assert_eq!(
+        second.stats.total_items, 1,
+        "only the boundary work is in scope"
+    );
+    assert_eq!(
+        second.stats.skipped, 1,
+        "the idempotent re-registration reports skipped"
+    );
+    // 重新下载: the media moved again (one more request).
+    assert_eq!(
+        harness._server.requests_for("/video.mp4").len(),
+        requests_after_first + 1,
+        "the missing file forked to a re-download"
+    );
+    // 原子替换同路径: the file is back at the recorded path, byte-identical.
+    assert!(path.exists(), "the file is restored at the same path");
+    assert_eq!(
+        fs::read(&path).expect("the restored file reads"),
+        bytes,
+        "the re-download is byte-identical at the same path"
+    );
+    // The watermark did not move: the re-download's publish (500)
+    // matches the standing watermark — an idempotent re-registration
+    // confirms the work but advances nothing past it.
+    await_cursor(&harness, task_id, "500").await;
+}
+
+/// The fork's other side (the documented default): redownload_missing
+/// = false → the missing-file work skips at the boundary — no media
+/// request, the file stays deleted (缺文件补下 is FR-LB-08's explicit
+/// verb, Phase 3; the run itself stays silent).
+#[tokio::test]
+async fn redownload_missing_false_leaves_the_missing_file_skipped() {
+    let harness = harness("t25-redl-false").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![("w-001".into(), 500), ("w-002".into(), 400)],
+            next: None,
+        }],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_1 = spawn(&harness, task_id).await;
+    await_run_state(&harness, run_1, RunState::Succeeded).await;
+    let entry = harness
+        .library
+        .lookup("tpipe", "w-001")
+        .expect("the entry reads")
+        .expect("w-001 registered");
+    let path = harness.root.join(&entry.files[0].path);
+    let requests_after_first = harness._server.requests_for("/video.mp4").len();
+    fs::remove_file(&path).expect("the file is deleted");
+
+    // The default flag is false (never stored) — the re-run skips. The
+    // listing is re-programmed (the mock's program is one-shot).
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![("w-001".into(), 500), ("w-002".into(), 400)],
+            next: None,
+        }],
+    );
+    let run_2 = spawn(&harness, task_id).await;
+    let second = await_run_state(&harness, run_2, RunState::Succeeded).await;
+    assert_eq!(second.stats.total_items, 1);
+    assert_eq!(second.stats.skipped, 1, "the missing-file work skips");
+    assert_eq!(
+        harness._server.requests_for("/video.mp4").len(),
+        requests_after_first,
+        "no re-download: the fork defaults to skipping"
+    );
+    assert!(!path.exists(), "the file stays deleted");
+}
+
+/// TSK-15's 与 Run 成败无关: a partial judgment (one item failed
+/// retryably, the walk completed) still advances the watermark over
+/// its library-confirmed works — the failed work never confirms (its
+/// recovery is the in-place retry, 重试不新建 Run, the designed minimal
+/// unit), so the watermark passes under it.
+#[tokio::test]
+async fn watermark_advances_from_confirmed_works_on_a_partial_judgment() {
+    let harness = harness("t25-partial").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.set("w-002", WorkBehavior::Network);
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![
+                ("w-001".into(), 500),
+                ("w-002".into(), 450),
+                ("w-003".into(), 400),
+            ],
+            next: None,
+        }],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_id = spawn(&harness, task_id).await;
+    let terminal = await_run_state(&harness, run_id, RunState::Partial).await;
+    assert_eq!(terminal.stats.succeeded, 2);
+    assert_eq!(terminal.stats.failed, 1);
+    // The partial run's watermark: the max listing publish of its
+    // confirmed works (500 — w-002's 450 never confirms), advanced at
+    // the terminal (the write trails the judgment — poll for it).
+    await_cursor(&harness, task_id, "500").await;
+}
+
+/// TSK-15's 宁可多查不漏, the cut-short side: a run-level block (here a
+/// mid-walk login expiry — any Run 级阻断 cuts the walk the same way)
+/// never writes the cursor — even with a succeeded item behind it — so
+/// the unexamined tail stays reachable: the next run re-walks past the
+/// already-collected work and downloads the tail the block froze out.
+#[tokio::test]
+async fn run_level_block_leaves_the_cursor_untouched() {
+    let harness = harness("t25-block").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![
+            ListingStep::Page {
+                works: vec![("w-001".into(), 500)],
+                next: Some("p2"),
+            },
+            // The page-2 run-level block: a final refusal (no retry, no
+            // circuit — the walk is simply cut short).
+            ListingStep::LoginExpired,
+        ],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_1 = spawn(&harness, task_id).await;
+    let blocked = await_run_state(&harness, run_1, RunState::Failed).await;
+    assert_eq!(blocked.failure_code.as_deref(), Some("login_expired"));
+    assert_eq!(blocked.stats.succeeded, 1, "the first work landed");
+    // The walk was cut short: no cursor — w-001's success advanced
+    // nothing (the unexamined tail stays reachable).
+    assert_eq!(
+        harness.store.cursor(task_id).unwrap(),
+        None,
+        "a cut-short walk advances nothing (宁可多查不漏)"
+    );
+
+    // The next run re-walks: the collected w-001 skips at the boundary,
+    // and the previously-unreached tail downloads.
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![("w-001".into(), 500), ("w-002".into(), 400)],
+            next: None,
+        }],
+    );
+    let run_2 = spawn(&harness, task_id).await;
+    let second = await_run_state(&harness, run_2, RunState::Succeeded).await;
+    assert_eq!(second.stats.skipped, 1, "the collected work re-checks");
+    assert_eq!(second.stats.succeeded, 1, "the tail's work downloads");
+    // The watermark write trails the judgment — poll for it.
+    await_cursor(&harness, task_id, "500").await;
+}
+
+/// FR-DL-02-A3's in-process half + TSK-15: a run frozen mid-walk (the
+/// gated item's meta fetch never returns — the executor is logically
+/// dead, exactly the killed process's on-disk shape) has a succeeded
+/// item but never reaches a terminal, so no cursor exists for anything
+/// to preserve; cancelling it lands a terminal the executor never
+/// settles through — the cursor still does not advance. The restart +
+/// sweep composition (crash → sweep marks failed, cursor untouched) is
+/// the crash_recovery suite's own A3 scenario.
+#[tokio::test]
+async fn fr_dl_02_a3_frozen_and_cancelled_runs_write_no_cursor() {
+    let harness = harness("t25-freeze").await;
+    let gate = Arc::new(Notify::new());
+    harness
+        .adapter
+        .set("w-002", WorkBehavior::Gate(Arc::clone(&gate)));
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![("w-001".into(), 500), ("w-002".into(), 400)],
+            next: None,
+        }],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_id = spawn(&harness, task_id).await;
+
+    // Wait until the first work settled and the walk parked on the
+    // gated second item — the frozen, still-`running` shape.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let items = harness.store.items_of_run(run_id).unwrap();
+        if items.iter().any(|item| item.state == ItemState::Succeeded)
+            && items
+                .iter()
+                .any(|item| item.state == ItemState::FetchingMeta)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the walk never reached the gated item"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // Frozen (the crashed process's shape): non-terminal, no cursor —
+    // a succeeded item alone advances nothing (TSK-15).
+    let run = harness.store.run(run_id).unwrap();
+    assert_eq!(run.state, RunState::Running, "the frozen run never judged");
+    assert_eq!(
+        harness.store.cursor(task_id).unwrap(),
+        None,
+        "the mid-walk crash wrote no cursor (FR-DL-02-A3)"
+    );
+
+    // Cancel: the row lands terminal, but the executor unwinds at the
+    // boundary checks — the settle tail (and its cursor write) never
+    // runs; the unexamined region stays reachable.
+    harness
+        .engine
+        .cancel_run(run_id)
+        .await
+        .expect("the run cancels");
+    await_run_state(&harness, run_id, RunState::Cancelled).await;
+    assert_eq!(
+        harness.store.cursor(task_id).unwrap(),
+        None,
+        "the cancelled run advanced nothing (TSK-15)"
     );
 }

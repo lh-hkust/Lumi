@@ -554,4 +554,37 @@ impl WorkEngine {
             .map_err(|err| PipelineError::Disk(DiskError::Task(err.to_string())))?
             .map_err(PipelineError::from)
     }
+
+    /// Samples the live `redownload_missing` setting through the
+    /// blocking pool (T 2.5, TSK-14's fork): the per-run value the batch
+    /// walk's fetch-boundary dedup branches on. Sampled **once per
+    /// spawned run** (a mid-run settings flip cannot change an
+    /// in-flight walk — the same consistency the snapshot gives the
+    /// content config); the next spawn re-samples.
+    ///
+    /// Tolerant by design: a settings read failure (a pool error or a
+    /// store error) logs and answers the documented default `false` — a
+    /// damaged settings row must not block a run (the source's own
+    /// tolerances cover the row-level cases; this covers the rest).
+    pub(crate) async fn sample_redownload_missing(&self) -> bool {
+        let source = Arc::clone(&self.options_source);
+        let sampled = tokio::task::spawn_blocking(move || source.redownload_missing()).await;
+        match sampled {
+            Ok(Ok(flag)) => flag,
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    error = %error,
+                    "the redownload_missing setting could not be read; the run uses the default (false)"
+                );
+                false
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = %error,
+                    "the redownload_missing read task failed; the run uses the default (false)"
+                );
+                false
+            }
+        }
+    }
 }

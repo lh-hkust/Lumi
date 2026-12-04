@@ -24,8 +24,14 @@
 //! ListMode calibers' paged collection (作品/点赞/收藏夹, plus the
 //! 合集/音乐页 link variants), the batch run's execution path (翻页发现
 //! → 建 Item → the same per-item pipeline → Run 终态汇总), the listing
-//! filters (数量上限/时间范围), and the J2-E2 visibility probe. The
-//! incremental cursors are T 2.5's scope.
+//! filters (数量上限/时间范围), and the J2-E2 visibility probe.
+//!
+//! T 2.5 lands the incremental machinery inside that walk ([`listing`]'s
+//! module docs, 任务模型 §5): the `author_posts` watermark (只拉更新 +
+//! 双保险), the likes/collections early stop (连续 20 条早停), the
+//! fetch-boundary dedup (判重前移, TSK-14 — the `redownload_missing`
+//! fork rides the live setting in [`options`]), and the terminal-only
+//! cursor persistence (TSK-15, wired through the ledger in [`task`]).
 //!
 //! T 2.3 lands the risk-control surfaces ([`throttle`]): the global
 //! concurrency gate (TSK-05, runs wait for it before `queued → running`),

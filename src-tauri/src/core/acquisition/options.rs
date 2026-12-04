@@ -154,9 +154,12 @@ impl<'de> Deserialize<'de> for QualityChoice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ListingFilters {
     /// 数量上限: stop discovery after this many in-scope works (`None` —
-    /// no cap; FR-DL-02 时间/数量上限). Counted on *fresh* in-scope
-    /// discoveries — a work the run already discovered (a retried page's
-    /// repeat) does not consume the cap twice.
+    /// no cap; FR-DL-02 时间/数量上限). Counted on in-scope discoveries
+    /// **new to this run** — a work the run already discovered (a
+    /// retried page's repeat) does not consume the cap twice, but a
+    /// re-run's fetch-boundary skip does (a discovery budget, not a
+    /// download budget — the walk's own accounting; see the listing
+    /// module's docs).
     #[serde(default)]
     pub max_works: Option<u32>,
     /// 时间范围 since (Unix-epoch seconds): keep works published at or
@@ -265,6 +268,14 @@ pub mod setting_keys {
     pub const QUALITY: &str = "download.quality";
     /// 命名模板: the work-layer template string.
     pub const NAMING_TEMPLATE: &str = "download.naming_template";
+    /// 判重补下 (T 2.5, TSK-14's fork): whether a work whose library
+    /// entry exists but whose file is missing is re-downloaded at the
+    /// fetch boundary. **Live-read per run, never part of the frozen
+    /// snapshot** — see [`OptionsSource::redownload_missing`] for the
+    /// placement ruling (the `download.*` family is this setting's
+    /// home; its read pattern is the run-scoped one, not the
+    /// creation-scoped one).
+    pub const REDOWNLOAD_MISSING: &str = "download.redownload_missing";
 }
 
 /// The global-defaults source the engine samples at task creation —
@@ -276,6 +287,27 @@ pub mod setting_keys {
 pub trait OptionsSource: Send + Sync {
     /// Samples the current global defaults.
     fn defaults(&self) -> Result<DownloadOptions, DbError>;
+
+    /// Whether the fetch-boundary dedup re-downloads a work whose
+    /// library entry exists but whose file is missing (T 2.5, TSK-14's
+    /// `redownload_missing` fork; FR-LB-07-A2).
+    ///
+    /// **Live-read, deliberately outside the snapshot**: unlike
+    /// [`Self::defaults`] (sampled once at task *creation* and frozen,
+    /// UL #10), this value is sampled once per *spawned run* —
+    /// FR-LB-07-H1 pins "补下行为随配置切换" (flip the setting, re-run,
+    /// the behavior follows), which a creation-time snapshot would
+    /// defeat for every existing task. It is a dedup policy of the
+    /// library, not download-content configuration, so it never enters
+    /// `DownloadOptions`.
+    ///
+    /// The default answers the documented fresh-install default
+    /// `false` (skip — missing-file reconciliation is FR-LB-08's
+    /// explicit verb, Phase 3; the task run itself stays silent).
+    /// No spec pins the default; see the T 2.5 report's ASSUMPTION.
+    fn redownload_missing(&self) -> Result<bool, DbError> {
+        Ok(false)
+    }
 }
 
 /// The settings-backed global defaults (M1): reads the `download.*`
@@ -337,6 +369,15 @@ impl OptionsSource for SettingsOptionsSource {
             naming_template,
             listing: default.listing,
         })
+    }
+
+    /// T 2.5: the live `redownload_missing` read (per spawned run, see
+    /// the trait's docs) — the same tolerant fallback as the switches
+    /// (`bool_or`): a fresh install has no row (→ the default `false`),
+    /// and a corrupted row degrades to the default rather than breaking
+    /// the run.
+    fn redownload_missing(&self) -> Result<bool, DbError> {
+        Ok(self.bool_or(setting_keys::REDOWNLOAD_MISSING, false))
     }
 }
 
@@ -512,5 +553,48 @@ mod tests {
             "corrupt row → that field's default"
         );
         assert_eq!(tolerated, DownloadOptions::default());
+    }
+
+    /// T 2.5 (TSK-14's fork): `redownload_missing` reads live from the
+    /// `download.*` family — absent row → the documented default
+    /// `false`; a row written through another connection (the settings
+    /// page's shape) flips the answer without rebuilding the source
+    /// (FR-LB-07-H1 随配置切换).
+    #[test]
+    fn redownload_missing_reads_live_with_false_default() {
+        let tmp = crate::storage::test_support::temp_db("redownload-live");
+        let source =
+            SettingsOptionsSource::new(SettingsStore::open(&tmp.path).expect("the store opens"));
+        // A fresh install: no row, the documented default false.
+        assert!(!source.redownload_missing().expect("the fresh read"));
+        // The settings page's write (its own connection — WAL makes
+        // concurrent connections the mode, exactly the app wiring's
+        // shape): the very next read through the source flips.
+        let writer = SettingsStore::open(&tmp.path).expect("the writer store opens");
+        writer
+            .set_bool(setting_keys::REDOWNLOAD_MISSING, true)
+            .expect("store the flag");
+        assert!(source.redownload_missing().expect("the live read"));
+        writer
+            .set_bool(setting_keys::REDOWNLOAD_MISSING, false)
+            .expect("flip the flag back");
+        assert!(!source.redownload_missing().expect("the second live read"));
+    }
+
+    /// A corrupted `redownload_missing` row (not `0`/`1`) degrades to
+    /// the default instead of failing the run spawn — the same ruling
+    /// as the content switches (the settings UI validates on save; a
+    /// damaged row must not take the run down).
+    #[test]
+    fn redownload_missing_tolerates_corrupted_rows() {
+        let store = SettingsStore::open_in_memory().expect("in-memory store");
+        store
+            .set_string(setting_keys::REDOWNLOAD_MISSING, "maybe")
+            .expect("store a corrupted flag");
+        let source = SettingsOptionsSource::new(store);
+        assert!(
+            !source.redownload_missing().expect("tolerated read"),
+            "corrupt row → the default false"
+        );
     }
 }

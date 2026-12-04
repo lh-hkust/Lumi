@@ -39,16 +39,31 @@
 - 非法字符清洗（跨平台兼容）
 - 长度截断优先保留作品 ID
 
-## 增量判重机制
+## 增量判重机制（T 2.5 落地）
 
-双重判重：
+增量是默认（AGENTS.md）。游标按目标种类区分依据（任务模型 §5），**不能一刀切用 publish_time**：
+
+| 目标种类 | 游标策略 |
+|---------|---------|
+| `author_posts`（含合集/音乐页变体） | **水位线**：该任务在库内确认过的作品（登记成功与判重跳过 alike——"已下载作品"）的 max publish_time（取列表口径的时间戳）。重跑只拉更新——遇到严格更旧的作品即停止翻页；处于水位线上的作品（时间并列）与无时间戳作品保守放行 |
+| `author_likes` / `my_likes` / `author_collections` / `my_collections` | **早停**：翻页直到**连续 20 条**判重后跳过即停；混排列表（新旧交替）打断连续窗口即继续翻页 |
+| `single_work` | 无游标（单次操作，沿用 M1 登记幂等） |
+
+双重判重（TSK-14，判重前移到发现期 fetch 边界）：
 
 ```
-1. 查询 SQLite: 该作者上次下载的最新作品 publish_time
-2. 只拉取 publish_time > last_download_time 的新作品
-3. 对每个新作品，查 SQLite 确认未已下载（防止时间偏差遗漏）
-4. 磁盘文件校验: 文件缺失但 SQLite 有记录 → 根据 redownload_missing 配置决定
+1. 发现作品 → 建 run_item（fetching_meta）
+2. 库查询 (platform, work_id)：SQLite library_entry 表
+3. 磁盘校验：该条目记录的全部文件存在于库根下
+4. 两者均存在 → Item 走 skipped（fetching_meta→skipped 主路径，无元数据拉取、无媒体下载）
+5. 库有记录但文件缺失 → 按 redownload_missing 配置分叉：
+   true → 重新下载并原子替换同路径（LIB-DIR-03 路径确定性保证幂等）
+   false → skipped（缺文件对账与补下是 FR-LB-08 的显式动作）
 ```
+
+游标推进（TSK-15）：水位线只在 **Run 终态**（判定的 succeeded / partial / failed——与 Run 成败无关，库内确认过的作品水位可推进；失败/被拒 Item 不计入确认集，其恢复走原 Run 内重试）由执行器自身在 settle 尾部持久化；Run 级阻断（限流预算耗尽、登录失效等中途断流）、用户取消、进程崩溃都不推进——宁可下次多查几页，不可漏作品；T 2.4 启动清扫不触碰游标。全量任务重跑自动增量（TSK-16）：游标按任务持有，同一 task 的每次执行自动带上游标，无需新建任务。
+
+`redownload_missing` 持久化为全局设置 `download.redownload_missing`（`settings` 表，默认 `false`——未在规格中钉死，按"任务的本职是拉新作、缺文件补下是对账（FR-LB-08）的显式动作"保守取默认；运行时逐次读取而非任务快照，使 FR-LB-07-H1 的"补下行为随配置切换"对既有任务生效）。IPC 命令面：`get_setting_bool` / `set_setting_bool`。
 
 单靠 SQLite 会在数据库损坏时漏判；单靠文件系统会在文件被手动删除时误判。双重判重互为兜底。
 

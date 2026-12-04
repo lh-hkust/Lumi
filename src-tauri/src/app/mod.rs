@@ -44,6 +44,8 @@ pub fn run() {
             crate::ui::settings::set_setting,
             crate::ui::settings::get_setting_i64,
             crate::ui::settings::set_setting_i64,
+            crate::ui::settings::get_setting_bool,
+            crate::ui::settings::set_setting_bool,
             crate::ui::settings::set_concurrency_limit,
             crate::ui::settings::get_concurrency_limit,
             crate::ui::logging::get_log_directory,

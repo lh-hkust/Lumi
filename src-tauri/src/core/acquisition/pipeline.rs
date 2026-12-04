@@ -126,6 +126,15 @@ pub(crate) struct SingleWorkPipeline {
     /// listings. Drives the naming engine's mode directory and the
     /// registration's mode column; derived from the task's target kind.
     pub(crate) mode: ListMode,
+    /// The per-run `redownload_missing` sample (T 2.5, TSK-14): the
+    /// fork the **batch listing walk's** fetch-boundary dedup takes for
+    /// a work whose library entry exists but whose file is missing —
+    /// `true` re-downloads at the same path (FR-LB-07-A2), `false`
+    /// skips. Sampled once per spawned run by the engine (live-read,
+    /// deliberately outside the frozen snapshot — see
+    /// `OptionsSource::redownload_missing`); the single-work journey
+    /// never reads it.
+    pub(crate) redownload_missing: bool,
 }
 
 impl SingleWorkPipeline {

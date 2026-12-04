@@ -231,6 +231,28 @@ impl RunLedger {
         blocking(move || store.run(run_id)).await
     }
 
+    /// The task's persisted incremental cursor value (T 2.5, TSK-15):
+    /// for the posts caliber, the watermark the next run's walk bounds
+    /// itself by (只拉更新). `None` when the task has never reached a
+    /// cursor-writing terminal (a fresh task, a cut-short first run).
+    pub(crate) async fn cursor_value(&self) -> Result<Option<String>, TaskModelError> {
+        let store = Arc::clone(&self.store);
+        let task_id = self.task_id;
+        blocking(move || store.cursor(task_id)).await
+    }
+
+    /// Persists the task's incremental cursor (T 2.5, TSK-15: the write
+    /// belongs to the **live executor's own settle tail**, after the
+    /// run's judgment landed a terminal — never mid-run, never the
+    /// startup sweep, never a cut-short walk; a run that never gets
+    /// here leaves the cursor exactly where it was).
+    pub(crate) async fn write_cursor(&self, value: &str) -> Result<(), TaskModelError> {
+        let store = Arc::clone(&self.store);
+        let task_id = self.task_id;
+        let value = value.to_owned();
+        blocking(move || store.upsert_cursor(task_id, &value)).await
+    }
+
     /// `queued → running`: the executor picked the run up.
     pub(crate) async fn run_started(&self) -> Result<RunRecord, TaskModelError> {
         let store = Arc::clone(&self.store);
@@ -575,7 +597,17 @@ impl WorkEngine {
         if let SpawnOutcome::Started(run_id) = outcome {
             self.hub
                 .insert(run_id, &task.source_url, task.options.clone());
-            self.spawn_run_executor(task_id, run_id, task.source_url.clone(), task.options);
+            // T 2.5 (TSK-14): the per-run `redownload_missing` sample —
+            // live-read once here (the settings flip of FR-LB-07-H1
+            // takes effect on the next spawn, never mid-walk).
+            let redownload_missing = self.sample_redownload_missing().await;
+            self.spawn_run_executor(
+                task_id,
+                run_id,
+                task.source_url.clone(),
+                task.options,
+                redownload_missing,
+            );
         }
         Ok(outcome)
     }
@@ -763,12 +795,18 @@ impl WorkEngine {
     /// refused by the state machine (`queued → cancelled` is not a
     /// legal edge — the spec's own table), so a queued run always
     /// reaches `running` first and cancels there.
+    ///
+    /// T 2.5: `redownload_missing` rides along for the batch listing
+    /// journey's fetch-boundary dedup (sampled once at spawn — see
+    /// [`WorkEngine::sample_redownload_missing`]); the single-work
+    /// journey never reads it.
     fn spawn_run_executor(
         &self,
         task_id: TaskId,
         run_id: RunId,
         url: String,
         options: DownloadOptions,
+        redownload_missing: bool,
     ) {
         let cancel = self.register_cancel_flag(run_id);
         let pipeline = SingleWorkPipeline {
@@ -780,6 +818,7 @@ impl WorkEngine {
             options,
             ledger: RunLedger::new(Arc::clone(&self.tasks), task_id, run_id),
             cancel,
+            redownload_missing,
             // The run-head pipeline's mode: the single-work journey's
             // `post` default. A listing run's per-item pipelines (the
             // T 2.2 batch executor constructs them) carry the listing's
@@ -809,6 +848,11 @@ impl WorkEngine {
     /// before the spawn), so the gate here bounds *executing bodies*,
     /// not row states: a re-execution competes for a slot like a fresh
     /// run's, and no amount of concurrent retries can exceed the gate.
+    ///
+    /// T 2.5: the retry path re-executes a *failed* item directly — it
+    /// never passes the fetch-boundary dedup (the item is known to need
+    /// the download), so the `redownload_missing` sample is not taken
+    /// for it (a fixed `false` documents "unused on this path").
     #[allow(clippy::too_many_arguments)]
     fn spawn_retry_executor(
         &self,
@@ -830,6 +874,7 @@ impl WorkEngine {
             options,
             ledger: RunLedger::with_item(Arc::clone(&self.tasks), task_id, run_id, item_id),
             cancel,
+            redownload_missing: false,
             mode: crate::core::acquisition::pipeline::list_mode_of(kind),
         };
         let flags = Arc::clone(&self.cancels);

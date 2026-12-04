@@ -1,5 +1,6 @@
 //! IPC-level tests for the settings commands (T 0.3; typed i64 variants
-//! added in T 0.8).
+//! added in T 0.8; the boolean pair added in T 2.5 — the
+//! `download.redownload_missing` toggle's face, TSK-14's fork).
 //!
 //! The `#[tauri::command]` wrappers themselves are exercised — direct call
 //! against tauri's mock runtime, no WebView involved. The mock app manages
@@ -20,8 +21,8 @@ use lumicatch_lib::storage::download::{DownloaderConfig, StreamingDownloader};
 use lumicatch_lib::storage::library::LibraryStore;
 use lumicatch_lib::storage::settings::SettingsStore;
 use lumicatch_lib::ui::settings::{
-    get_concurrency_limit, get_setting, get_setting_i64, set_concurrency_limit, set_setting,
-    set_setting_i64,
+    get_concurrency_limit, get_setting, get_setting_bool, get_setting_i64, set_concurrency_limit,
+    set_setting, set_setting_bool, set_setting_i64,
 };
 use std::sync::Arc;
 use tauri::Manager;
@@ -367,4 +368,100 @@ fn ipc_concurrency_limit_rejects_out_of_range_values() {
     ))
     .expect("the stored value reads");
     assert_eq!(stored, Some(2));
+}
+
+// ---------------------------------------------------------------------------
+// T 2.5 — the boolean settings pair (the redownload_missing toggle's face)
+// ---------------------------------------------------------------------------
+
+/// The typed boolean pair round-trips through the exact IPC call shape:
+/// missing key → `null`; written `true`/`false` → read back; overwrite
+/// takes effect (the settings page writes on save).
+#[test]
+fn ipc_typed_bool_commands_roundtrip() {
+    let app = tauri::test::mock_app();
+    app.manage(SettingsStore::open_in_memory().expect("in-memory store"));
+    let handle = app.handle().clone();
+
+    let missing = tauri::async_runtime::block_on(get_setting_bool(
+        handle.clone(),
+        "download.redownload_missing".to_owned(),
+    ))
+    .expect("get_setting_bool should succeed");
+    assert_eq!(missing, None, "a fresh install stores no row");
+
+    tauri::async_runtime::block_on(set_setting_bool(
+        handle.clone(),
+        "download.redownload_missing".to_owned(),
+        true,
+    ))
+    .expect("set_setting_bool should succeed");
+    let stored = tauri::async_runtime::block_on(get_setting_bool(
+        handle.clone(),
+        "download.redownload_missing".to_owned(),
+    ))
+    .expect("get_setting_bool should succeed");
+    assert_eq!(stored, Some(true));
+
+    tauri::async_runtime::block_on(set_setting_bool(
+        handle.clone(),
+        "download.redownload_missing".to_owned(),
+        false,
+    ))
+    .expect("set_setting_bool should succeed");
+    let overwritten = tauri::async_runtime::block_on(get_setting_bool(
+        handle.clone(),
+        "download.redownload_missing".to_owned(),
+    ))
+    .expect("get_setting_bool should succeed");
+    assert_eq!(overwritten, Some(false));
+}
+
+/// Typed boolean values agree with the string commands (`"1"`/`"0"`, the
+/// SettingsStore contract) — the raw-text face and the typed face read
+/// the same row.
+#[test]
+fn ipc_typed_bool_values_agree_with_string_commands() {
+    let app = tauri::test::mock_app();
+    app.manage(SettingsStore::open_in_memory().expect("in-memory store"));
+    let handle = app.handle().clone();
+
+    tauri::async_runtime::block_on(set_setting_bool(
+        handle.clone(),
+        "download.redownload_missing".to_owned(),
+        true,
+    ))
+    .expect("set_setting_bool should succeed");
+    let as_text = tauri::async_runtime::block_on(get_setting(
+        handle.clone(),
+        "download.redownload_missing".to_owned(),
+    ))
+    .expect("get_setting should succeed");
+    assert_eq!(as_text.as_deref(), Some("1"));
+}
+
+/// A corrupted boolean row (hand-edited text) fails loudly through the
+/// typed read (DbError::TypeMismatch as a readable command error),
+/// never coerced to `false` — the consumer decides its fallback.
+#[test]
+fn ipc_typed_bool_read_rejects_mismatched_text() {
+    let app = tauri::test::mock_app();
+    app.manage(SettingsStore::open_in_memory().expect("in-memory store"));
+    let handle = app.handle().clone();
+
+    tauri::async_runtime::block_on(set_setting(
+        handle.clone(),
+        "download.redownload_missing".to_owned(),
+        "maybe".to_owned(),
+    ))
+    .expect("set_setting should succeed");
+    let error = tauri::async_runtime::block_on(get_setting_bool(
+        handle,
+        "download.redownload_missing".to_owned(),
+    ))
+    .expect_err("a corrupted row is rejected");
+    assert!(
+        !error.is_empty(),
+        "the rejection carries a readable message"
+    );
 }
