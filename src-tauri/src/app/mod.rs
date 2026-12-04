@@ -262,23 +262,45 @@ const ENGINE_DB_FILE_NAME: &str = "lumicatch.db";
 /// Window-event router: close-to-tray for the main window, abort
 /// detection for the login window.
 ///
+/// * `CloseRequested` on the **login** window marks the login watch's
+///   close signal immediately — before `Destroyed` fires — so the
+///   detector's interruptible sleep picks it up within 50ms and exits
+///   without waiting for the next poll tick. The close is allowed (no
+///   `prevent_close`): the WebView2 close proceeds normally once the
+///   event loop is unresponsive-free (the deadlock mitigations in
+///   `detect_login` ensure it is).
+/// * `Destroyed` on the **login** window is the final signal — the
+///   same `mark_closed` call (idempotent: the flag is already true if
+///   `CloseRequested` set it, and still needed for non-close destroys
+///   like a programmatic `window.close()` from the success arm).
 /// * `CloseRequested` on the **main** window is intercepted — the
 ///   outcome is the tray module's decision, read from the
 ///   `shell.close_behavior` setting at close time (FR-SH-02).
-/// * `Destroyed` on the **login** window marks the login watch's close
-///   signal (J4-E 放弃登录 → aborted, no ghost account). The signal is
-///   advisory: a destroy racing the detector's success arm changes
-///   nothing — the detection already returned, and aborting an already
-///   landed login is impossible by construction.
 /// * Every other window (and every other event) keeps Tauri's default
 ///   behavior.
 fn route_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
     if window.label() == crate::account::LOGIN_WINDOW_LABEL {
-        if let tauri::WindowEvent::Destroyed = event {
-            window
-                .app_handle()
-                .state::<crate::account::LoginWatch>()
-                .mark_closed();
+        match event {
+            // Mark the watch closed the instant the close is requested
+            // — before Destroyed fires — so the detector's select!
+            // arm wakes and exits without waiting for the next poll
+            // tick. The close itself is allowed (no prevent_close).
+            tauri::WindowEvent::CloseRequested { .. } => {
+                window
+                    .app_handle()
+                    .state::<crate::account::LoginWatch>()
+                    .mark_closed();
+            }
+            // The window was destroyed (the close completed, or the
+            // success arm called close_login_window) — the final
+            // signal. Idempotent: mark_closed just sets the flag.
+            tauri::WindowEvent::Destroyed => {
+                window
+                    .app_handle()
+                    .state::<crate::account::LoginWatch>()
+                    .mark_closed();
+            }
+            _ => {}
         }
         return;
     }

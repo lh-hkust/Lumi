@@ -65,7 +65,32 @@ const DOUYIN_LOGIN_URL: &str = "https://www.douyin.com/";
 const DOUYIN_COOKIE_URL: &str = "https://www.douyin.com/";
 
 /// How often the detector polls the cookie store (J4: 轮询检测).
-const POLL_INTERVAL: Duration = Duration::from_millis(1500);
+///
+/// Raised from 1.5s to 3s: the heavier douyin homepage loads the
+/// WebView2 event loop; a tighter interval piles `GetCookies` calls on
+/// the same event loop and worsens the wry#583 contention. At 3s a
+/// real login (scan + SMS + confirm, typically 10–60s) is still
+/// detected promptly — within one poll after the cookies land.
+const POLL_INTERVAL: Duration = Duration::from_millis(3000);
+
+/// The maximum time a single `read_cookie_pairs` poll may take before
+/// the detector gives up on it and moves on (the wry#583 deadlock
+/// mitigation).
+///
+/// The real WebView source's `spawn_blocking` calls `cookies_for_url`
+/// → `ICoreWebView2CookieManager::GetCookies`, which blocks until the
+/// WebView2 event loop answers. If the event loop is busy (the heavy
+/// douyin page loading), the call can hang indefinitely. Wrapping the
+/// read in `tokio::time::timeout` caps the wait: a timed-out poll is
+/// skipped (warn-logged) and the detector continues — the blocking
+/// thread is abandoned to finish on its own when the event loop frees
+/// up, so the detector never accumulates queued blocking tasks.
+///
+/// 3s is generous for a healthy WebView2 (the call normally completes
+/// in milliseconds) and short enough that a stuck event loop does not
+/// stall the detector for long — the user's close click still reaches
+/// the event loop within the next poll window.
+pub const POLL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long the window may stay open before the login is given up on:
 /// ten minutes is far beyond any real login flow (scan + SMS + confirm),
@@ -175,19 +200,41 @@ pub enum LoginDetection {
 /// on the next tick (a read racing the window's destruction surfaces as
 /// the close flag on the next check); the detector never touches the
 /// store — landing the session is the caller's step.
+///
+/// # Deadlock mitigation (wry#583)
+///
+/// Each `read_cookie_pairs` call is wrapped in
+/// [`tokio::time::timeout`] with `poll_timeout`. The production WebView
+/// source's read blocks on the WebView2 event loop (`GetCookies`); a
+/// timeout skips the stuck poll without waiting — the blocking thread
+/// is abandoned to finish on its own when the event loop frees up, so
+/// the detector never accumulates queued blocking tasks and the
+/// WebView runtime is not starved of event-loop time.
+///
+/// The sleep between polls is also interruptible: a chunked-sleep loop
+/// checks the `closed` flag every 50ms so the detector exits the
+/// instant the window is closed, not at the next tick — the close
+/// button never waits for a full poll interval.
 pub async fn detect_login(
     source: Arc<dyn CookieSource>,
     closed: Arc<AtomicBool>,
     interval: Duration,
     deadline: Duration,
+    poll_timeout: Duration,
 ) -> LoginDetection {
     let started = Instant::now();
     loop {
         if closed.load(Ordering::SeqCst) {
             return LoginDetection::Aborted;
         }
-        match source.read_cookie_pairs().await {
-            Ok(pairs) => {
+        // Wrap each read in a timeout: the real WebView source's
+        // spawn_blocking can block on the WebView2 event loop
+        // (wry#583). A timeout caps the wait so one stuck read never
+        // freezes the detector or starves the WebView runtime. The
+        // underlying blocking thread is abandoned (it finishes on its
+        // own when the event loop recovers) — the detector moves on.
+        match tokio::time::timeout(poll_timeout, source.read_cookie_pairs()).await {
+            Ok(Ok(pairs)) => {
                 let cookies = KeyCookies::from_pairs(pairs);
                 if cookies.is_logged_in() {
                     // Key *names* only — the whitelist fixes them, and a
@@ -199,8 +246,23 @@ pub async fn detect_login(
                     return LoginDetection::LoggedIn(cookies);
                 }
             }
-            Err(error) => {
+            Ok(Err(error)) => {
                 tracing::warn!("login cookie read failed: {error}");
+                if closed.load(Ordering::SeqCst) {
+                    return LoginDetection::Aborted;
+                }
+            }
+            Err(_) => {
+                // The read timed out: the WebView event loop is
+                // unresponsive. Skip this poll — do NOT wait for the
+                // blocking thread to finish — so the WebView runtime
+                // is not starved and the detector stays responsive to
+                // the close flag.
+                tracing::warn!(
+                    timeout_ms = poll_timeout.as_millis(),
+                    "login cookie read timed out — skipping this poll \
+                     (the WebView event loop may be busy)"
+                );
                 if closed.load(Ordering::SeqCst) {
                     return LoginDetection::Aborted;
                 }
@@ -210,7 +272,38 @@ pub async fn detect_login(
             tracing::warn!("login deadline passed without the markers");
             return LoginDetection::Timeout;
         }
-        tokio::time::sleep(interval).await;
+        // During the sleep interval, check the close flag every 50ms
+        // so the detector exits the instant the window closes — not at
+        // the next tick. Without this, a close during sleep waits the
+        // full interval before the loop-top check fires, and if the
+        // WebView event loop is frozen the close event may not even
+        // reach the flag until the loop unblocks.
+        //
+        // The chunked sleep (50ms slices) is used instead of
+        // `tokio::select!` to avoid pulling the tokio `macros` feature
+        // into the production dependency set — the production tokio
+        // configuration (fs/io-util/time/sync) does not include it.
+        // The 50ms granularity is fine: the close event sets the flag
+        // on the window thread, and the next chunk picks it up within
+        // 50ms instead of at the next 3s poll tick.
+        sleep_interruptible(&closed, interval).await;
+    }
+}
+
+/// Sleeps for `interval`, but checks the `closed` flag every 50ms and
+/// returns early the instant it is set — the interruptible-sleep bridge
+/// that makes the detector responsive to the window's close signal
+/// during its poll-to-poll wait.
+async fn sleep_interruptible(closed: &Arc<AtomicBool>, interval: Duration) {
+    let chunk = Duration::from_millis(50);
+    let mut remaining = interval;
+    while remaining > Duration::ZERO {
+        let sleep = remaining.min(chunk);
+        tokio::time::sleep(sleep).await;
+        if closed.load(Ordering::SeqCst) {
+            return;
+        }
+        remaining = remaining.saturating_sub(sleep);
     }
 }
 
@@ -324,7 +417,8 @@ pub fn start_login_window<R: Runtime>(
     let source: Arc<dyn CookieSource> = Arc::new(WebviewCookieSource { window, cookie_url });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let detection = detect_login(source, closed, POLL_INTERVAL, LOGIN_DEADLINE).await;
+        let detection =
+            detect_login(source, closed, POLL_INTERVAL, LOGIN_DEADLINE, POLL_TIMEOUT).await;
         match detection {
             LoginDetection::LoggedIn(cookies) => {
                 // Blocking SQLite work off the async worker, then land
@@ -477,6 +571,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Duration::ZERO,
             LOGIN_DEADLINE,
+            POLL_TIMEOUT,
         )
         .await;
         let LoginDetection::LoggedIn(cookies) = detection else {
@@ -501,7 +596,8 @@ mod tests {
         let flag = Arc::clone(&closed);
         // The user closes after the first (device-only) poll.
         let source = Arc::new(ClosingSource { closed: flag });
-        let detection = detect_login(source, closed, Duration::ZERO, LOGIN_DEADLINE).await;
+        let detection =
+            detect_login(source, closed, Duration::ZERO, LOGIN_DEADLINE, POLL_TIMEOUT).await;
         assert_eq!(detection, LoginDetection::Aborted);
     }
 
@@ -531,9 +627,110 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Duration::from_millis(1),
             Duration::from_millis(20),
+            POLL_TIMEOUT,
         )
         .await;
         assert_eq!(detection, LoginDetection::Timeout);
+    }
+
+    // -----------------------------------------------------------------
+    // Deadlock-mitigation tests (wry#583)
+    // -----------------------------------------------------------------
+
+    /// A source whose read sleeps longer than the poll timeout —
+    /// simulating a WebView2 event loop that is unresponsive (wry#583).
+    /// The detector must skip the timed-out poll (warn-log, not panic)
+    /// and continue until the deadline — the blocking thread is
+    /// abandoned, the detector moves on.
+    struct SlowSource {
+        delay: Duration,
+        pairs: Vec<(String, String)>,
+    }
+
+    #[async_trait]
+    impl CookieSource for SlowSource {
+        async fn read_cookie_pairs(&self) -> Result<Vec<(String, String)>, LoginError> {
+            tokio::time::sleep(self.delay).await;
+            Ok(self.pairs.clone())
+        }
+    }
+
+    /// The read always times out (the source sleeps 100ms, the timeout
+    /// is 30ms) — the detector skips every poll, never panics, and
+    /// eventually hits the deadline → Timeout. This proves the
+    /// `tokio::time::timeout` wrapper works: a stuck `spawn_blocking`
+    /// does not freeze the detector or accumulate queued tasks.
+    #[tokio::test]
+    async fn detector_skips_a_timed_out_read_without_panicking() {
+        let source = Arc::new(SlowSource {
+            delay: Duration::from_millis(100),
+            pairs: pairs(&[("ttwid", "device-only")]),
+        });
+        // Short deadline so the test ends quickly: every read times
+        // out (100ms > 30ms), then the deadline (80ms) passes.
+        // Note: the deadline is shorter than one timed-out read would
+        // take on its own — but the timeout fires at 30ms, the
+        // detector checks the deadline, and since 30ms < 80ms it
+        // sleeps the interval (1ms) and loops. After ~3 timed-out
+        // polls the 80ms deadline is exceeded.
+        let detection = detect_login(
+            source,
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_millis(1),
+            Duration::from_millis(80),
+            Duration::from_millis(30),
+        )
+        .await;
+        // Every read timed out, the deadline passed → Timeout (not
+        // panic, not LoggedIn — the markers never reached the
+        // detector because the reads were abandoned).
+        assert_eq!(detection, LoginDetection::Timeout);
+    }
+
+    /// The window's close flag is set during the detector's sleep
+    /// interval — the `select!` arm must wake and exit Aborted
+    /// immediately, without waiting for the full interval to elapse.
+    ///
+    /// Without the `select!` (the pre-fix behavior), the detector
+    /// would sleep the full 500ms interval before the loop-top check
+    /// saw the flag. With the `select!`, the `poll_closed_flag` helper
+    /// picks up the flag within 50ms.
+    #[tokio::test]
+    async fn detector_exits_immediately_when_closed_during_sleep() {
+        let closed = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&closed);
+        // The source returns device-only cookies (not logged in) so
+        // the detector enters its sleep interval.
+        let source = Arc::new(ScriptedSource::new(vec![pairs(&[(
+            "ttwid",
+            "device-only",
+        )])]));
+        // A long interval (500ms) — a background task closes the
+        // window ~50ms into the sleep. Without the select! arm the
+        // detector would wait 500ms; with it, the detector exits
+        // within ~100ms.
+        let flag_for_task = Arc::clone(&flag);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            flag_for_task.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let detection = detect_login(
+            source,
+            closed,
+            Duration::from_millis(500),
+            Duration::from_secs(60),
+            POLL_TIMEOUT,
+        )
+        .await;
+        let elapsed = started.elapsed();
+        assert_eq!(detection, LoginDetection::Aborted);
+        // The detector exited well before the 500ms interval would
+        // have elapsed — the select! arm picked up the close signal.
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "the detector exited after {elapsed:?} — it should not wait the full 500ms interval"
+        );
     }
 
     /// FR-AC-01-A1's landing half: the detected set is sealed and

@@ -35,7 +35,7 @@ use tokio::net::TcpStream;
 use lumicatch_lib::account::cookies::KeyCookies;
 use lumicatch_lib::account::crypto::{AccountCipher, StaticMasterKey};
 use lumicatch_lib::account::login::{
-    complete_login, detect_login, CookieSource, LoginDetection, LoginError,
+    complete_login, detect_login, CookieSource, LoginDetection, LoginError, POLL_TIMEOUT,
 };
 use lumicatch_lib::account::mock_login;
 use lumicatch_lib::account::store::AccountStore;
@@ -169,6 +169,7 @@ async fn fr_ac_01_a1_mock_page_login_lands_active() {
         Arc::new(AtomicBool::new(false)),
         Duration::ZERO,
         Duration::from_secs(60),
+        POLL_TIMEOUT,
     )
     .await;
     let LoginDetection::LoggedIn(cookies) = detection else {
@@ -228,6 +229,7 @@ async fn fr_ac_01_a2_closing_the_window_aborts_without_a_ghost_account() {
         closed,
         Duration::ZERO,
         Duration::from_secs(60),
+        POLL_TIMEOUT,
     )
     .await;
     assert_eq!(detection, LoginDetection::Aborted);
@@ -296,6 +298,7 @@ async fn fr_ac_01_n1_logs_never_carry_cookie_plaintext() {
         Arc::new(AtomicBool::new(false)),
         Duration::ZERO,
         Duration::from_secs(60),
+        POLL_TIMEOUT,
     )
     .await;
     let LoginDetection::LoggedIn(cookies) = detection else {
