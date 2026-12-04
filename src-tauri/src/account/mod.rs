@@ -12,8 +12,9 @@
 //!   per-record HKDF + AES-256-GCM sealing (INV-ACC-01/02);
 //! * [`store`] — the `account` table (ciphertext + nonce only), the
 //!   aggregate's full row shape, and the row edits (rename/delete);
-//! * [`session`] — the Session status vocabulary (the state machine's
-//!   stored values; transition semantics land with T 3.2/T 3.3);
+//! * [`session`] — the Session state vocabulary **and the transition
+//!   machine** (the §2.2 edge table, data-driven; every illegal pair
+//!   refused);
 //! * [`manage`] — the management use cases: the label rename (H1) and
 //!   the deletion flow with the task-binding seam (IA-05 / A2);
 //! * [`login`] — the WebView login flow: the independent login window,
@@ -31,6 +32,8 @@ pub mod crypto;
 pub mod login;
 pub mod manage;
 pub mod mock_login;
+pub mod paste;
+pub mod probe;
 pub mod session;
 pub mod store;
 
@@ -46,8 +49,10 @@ pub use manage::{
     AccountBindingError, AccountBindings, BoundTaskRef, DeleteOutcome, DeletePreview, LabelRule,
     ManageError, NoAccountBindings, LABEL_MAX_CHARS,
 };
-pub use session::{SessionStatus, UnknownSessionStatus};
-pub use store::{AccountRecord, AccountStore, AccountStoreError, NewAccount};
+pub use paste::{ParsedPaste, PasteLoginError, PasteLoginOutcome, PasteParseError};
+pub use probe::{DouyinSessionProbe, ProbeError, ProbeOutcome, SessionProbe};
+pub use session::{IllegalSessionTransition, SessionEvent, SessionStatus, UnknownSessionStatus};
+pub use store::{AccountRecord, AccountStore, AccountStoreError, NewAccount, StatusWrite};
 
 /// The vault entry the master key lives under (service/account pair —
 /// Windows Credential Manager via `keyring`).
@@ -57,15 +62,17 @@ pub const MASTER_KEY_SERVICE: &str = "LumiCatch";
 pub const MASTER_KEY_ACCOUNT: &str = "account-master-key";
 
 /// The managed account service: the store plus the cipher over the
-/// vault master key plus the task-binding seam, assembled once at
-/// startup.
+/// vault master key plus the task-binding seam plus the session
+/// probe, assembled once at startup.
 ///
 /// The master-key provider is consulted exactly once, in
 /// [`AccountService::init`] — the cipher then holds the key in memory
 /// for the process's lifetime (decrypt-in-memory, INV-ACC-01). The
 /// binding source is [`NoAccountBindings`] until T 3.4 lands the task
 /// table's binding column (see [`manage`]'s docs for the seam's scope
-/// split).
+/// split). The probe is [`DouyinSessionProbe`] in production and a
+/// scripted mock in the automated suites (the paste flow's 验证 step
+/// and T 3.3's maintenance lane share it).
 pub struct AccountService {
     /// The account store (ciphertext + nonce rows).
     pub store: Arc<AccountStore>,
@@ -74,42 +81,43 @@ pub struct AccountService {
     /// The task-binding seam the deletion flow consults (the T 3.4
     /// swap point; `manage`'s docs).
     pub bindings: Arc<dyn AccountBindings>,
+    /// The session validation probe (the paste flow now; T 3.3's
+    /// ACC-01 detection lane next — one seam, both callers).
+    pub probe: Arc<dyn SessionProbe>,
 }
 
 impl AccountService {
     /// Opens the store on the app's database, derives the cipher from
     /// the platform vault master key (creating the key on first use),
-    /// and wires the production binding source.
+    /// and wires the production binding source and probe.
     pub fn init(db_path: &Path) -> Result<Self, LoginError> {
         let store = Arc::new(AccountStore::open(db_path)?);
         let provider = crypto::platform_key_provider()?;
         tracing::debug!(vault = %provider.describe(), "account master key ready");
         let cipher = Arc::new(AccountCipher::new(&provider)?);
-        Ok(Self::with_parts(store, cipher, Arc::new(NoAccountBindings)))
+        Ok(Self::with_parts(
+            store,
+            cipher,
+            Arc::new(NoAccountBindings),
+            Arc::new(DouyinSessionProbe::new()),
+        ))
     }
 
     /// Assembles a service from explicit parts — the test and dev
     /// lanes' construction (in-memory store, static key, scripted
-    /// bindings; no vault, no files).
+    /// bindings and probe; no vault, no files).
     pub fn with_parts(
         store: Arc<AccountStore>,
         cipher: Arc<AccountCipher>,
         bindings: Arc<dyn AccountBindings>,
+        probe: Arc<dyn SessionProbe>,
     ) -> Self {
         Self {
             store,
             cipher,
             bindings,
+            probe,
         }
-    }
-
-    /// An in-memory service over a fixed master key — the automated
-    /// suites' assembly (no vault, no files).
-    #[cfg(test)]
-    pub fn in_memory_for_tests() -> Result<Self, LoginError> {
-        let store = Arc::new(AccountStore::open_in_memory()?);
-        let cipher = Arc::new(AccountCipher::new(&crypto::StaticKeyProvider::zero())?);
-        Ok(Self::with_parts(store, cipher, Arc::new(NoAccountBindings)))
     }
 
     /// H1's use case: validate → rename → read back the row.
@@ -131,4 +139,98 @@ impl AccountService {
     pub fn delete(&self, account_id: &str) -> Result<DeleteOutcome, ManageError> {
         manage::delete_account(&self.store, self.bindings.as_ref(), account_id)
     }
+
+    /// Applies one Session state transition to a persisted account —
+    /// the primitive T 3.3's maintenance lane (ACC-01/02) drives the
+    /// `expired` edges through: read the row, run the pure machine
+    /// ([`SessionStatus::transition`]), execute the guarded write
+    /// ([`AccountStore::set_status`]), and return the updated record.
+    ///
+    /// The `expired → active` recovery stamps `last_validated_at`
+    /// (the recovery *is* a passing validation); every other edge
+    /// leaves the audit columns alone.
+    ///
+    /// Blocking SQLite work on the caller's behalf: callers wrap this
+    /// in `spawn_blocking` (the IPC layer's convention).
+    pub fn apply_session_event(
+        &self,
+        account_id: &str,
+        event: SessionEvent,
+    ) -> Result<AccountRecord, SessionFlowError> {
+        let record = self
+            .store
+            .get(account_id)?
+            .ok_or(SessionFlowError::NotFound {
+                account_id: account_id.to_owned(),
+            })?;
+        // The pure machine decides; an illegal pair refuses here with
+        // the row untouched.
+        let target = record.status.transition(event)?;
+        // The recovery edge stamps the validation time (the recovered
+        // transition arrives from a passing validation or a landed
+        // re-login — both are "validated now").
+        let validated_at = (target == SessionStatus::Active)
+            .then(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        match self
+            .store
+            .set_status(account_id, record.status, target, validated_at.as_deref())?
+        {
+            StatusWrite::Changed => {
+                // Key names only — the transition line never carries
+                // session material (INV-ACC-01).
+                tracing::info!(
+                    account_id,
+                    platform = %record.platform,
+                    from = record.status.code(),
+                    to = target.code(),
+                    "session state transitioned"
+                );
+                self.store
+                    .get(account_id)?
+                    .ok_or(SessionFlowError::NotFound {
+                        account_id: account_id.to_owned(),
+                    })
+            }
+            StatusWrite::Missing => Err(SessionFlowError::NotFound {
+                account_id: account_id.to_owned(),
+            }),
+            StatusWrite::Guarded { actual } => Err(SessionFlowError::Guarded {
+                account_id: account_id.to_owned(),
+                expected: record.status,
+                actual,
+            }),
+        }
+    }
+}
+
+/// The session-transition use case's failure surface (see
+/// [`AccountService::apply_session_event`]).
+#[derive(Debug, thiserror::Error)]
+pub enum SessionFlowError {
+    /// No account row carries the id.
+    #[error("no account with id {account_id}")]
+    NotFound {
+        /// The unknown account id.
+        account_id: String,
+    },
+    /// The row's state does not accept the event — the pure machine's
+    /// refusal (the row is untouched).
+    #[error(transparent)]
+    Illegal(#[from] IllegalSessionTransition),
+    /// The row moved between the read and the guarded write — the
+    /// CAS refused; the caller re-reads and retries.
+    #[error(
+        "the account {account_id} moved to {actual:?} before the write (expected {expected:?})"
+    )]
+    Guarded {
+        /// The account id.
+        account_id: String,
+        /// The state the use case based its transition on.
+        expected: SessionStatus,
+        /// The state the row actually held at write time.
+        actual: SessionStatus,
+    },
+    /// The store read or write failed.
+    #[error(transparent)]
+    Store(#[from] AccountStoreError),
 }

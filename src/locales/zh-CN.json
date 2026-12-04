@@ -273,6 +273,28 @@
       "not_found": "账号不存在，可能已被删除。",
       "unavailable": "账号服务暂不可用，请重启应用后再试。",
       "delete_failed": "操作未完成，请重试。"
+    },
+    "add_paste": "粘贴 Cookie",
+    "placeholder": {
+      "hint": "等待你在登录窗口完成登录……"
+    },
+    "paste": {
+      "title": "粘贴 Cookie 登录",
+      "description": "粘贴浏览器 F12 中复制的 Cookie 请求头（形如 sessionid=…; ttwid=…），验证通过后自动添加账号。",
+      "aria": "Cookie 请求头",
+      "placeholder": "Cookie: sessionid=…; ttwid=…",
+      "submit": "验证并添加",
+      "notice": {
+        "skipped": "已忽略 {{count}} 行无法解析的内容。"
+      },
+      "errors": {
+        "empty": "没有粘贴任何内容。",
+        "unparseable": "未找到可识别的 Cookie（需要 name=value 形式）。",
+        "missing_keys": "缺少关键 Cookie 字段：sessionid / sessionid_ss。",
+        "invalid": "Cookie 验证未通过：登录态无效或已过期。",
+        "unverifiable": "暂时无法验证（网络失败），请稍后重试。",
+        "task_failed": "添加未完成，请重试。"
+      }
     }
   },
   "actions": {

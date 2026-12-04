@@ -13,11 +13,13 @@ import {
   AppDialogTitle,
 } from "@/components/app/app-dialog";
 import { AppInput } from "@/components/app/app-input";
+import { AppTextarea } from "@/components/app/app-textarea";
 import {
   deleteAccount,
   listAccounts,
   onAccountStateChanged,
   openLoginWindow,
+  pasteCookie,
   previewDeleteAccount,
   renameAccountLabel,
   type AccountCommandError,
@@ -35,8 +37,10 @@ import {
 import type { SessionStatus } from "@/lib/accounts";
 import { platformKey } from "@/lib/library";
 
-// The accounts page (T 1.9 / FR-AC-01 entry; T 3.1 / FR-AC-04 cards):
-// the login entry (J4 step 1 — the full journey is T 3.2) plus the
+// The accounts page (T 1.9 / FR-AC-01 entry; T 3.1 / FR-AC-04 cards;
+// T 3.2 / FR-AC-01 J4 complete + FR-AC-02 paste): the two login
+// entries (the WebView window — J4 steps 1-2 with its signing-in
+// placeholder card — and the paste-Cookie dialog — the J4 paste variant), the
 // multi-account card list — platform badge, label (inline-editable,
 // H1), status, audit times — and the delete flow with its IA-05
 // confirmation and the affected-task list (A2). The card flows are the
@@ -68,6 +72,35 @@ function accountErrorKey(code: string): AccountErrorKey {
   }
 }
 
+/** The paste dialog's inline-error i18n keys — every refusal reason
+ * its own copy (FR-AC-02: a specific failure reason). */
+type PasteErrorKey =
+  | "accounts.paste.errors.empty"
+  | "accounts.paste.errors.unparseable"
+  | "accounts.paste.errors.missing_keys"
+  | "accounts.paste.errors.invalid"
+  | "accounts.paste.errors.unverifiable"
+  | "accounts.paste.errors.task_failed";
+
+/** Maps a paste refusal code onto the dialog's inline-error key. */
+function pasteErrorKey(code: string): PasteErrorKey {
+  switch (code) {
+    case "account_paste_empty":
+      return "accounts.paste.errors.empty";
+    case "account_paste_unparseable":
+      return "accounts.paste.errors.unparseable";
+    case "account_paste_missing_keys":
+      return "accounts.paste.errors.missing_keys";
+    case "account_paste_invalid":
+      return "accounts.paste.errors.invalid";
+    case "account_paste_unverifiable":
+      return "accounts.paste.errors.unverifiable";
+    default:
+      // Landing failures (store/crypto) — the generic retry copy.
+      return "accounts.paste.errors.task_failed";
+  }
+}
+
 /** The status chip's locale keys, by session status. */
 const STATUS_KEYS: Record<SessionStatus, "accounts.status.logging_in" | "accounts.status.active" | "accounts.status.expired" | "accounts.status.aborted"> = {
   logging_in: "accounts.status.logging_in",
@@ -82,7 +115,6 @@ export function AccountsPage() {
   // Page-level failures (list/preview/add) — the card flows keep
   // their refusals inline in the reducer's edit/delete states.
   const [pageError, setPageError] = useState<string | null>(null);
-  const [windowOpen, setWindowOpen] = useState(false);
 
   const refresh = useCallback(() => {
     listAccounts()
@@ -93,9 +125,10 @@ export function AccountsPage() {
   useEffect(() => {
     refresh();
     // Login state transitions are events (J4): the flow reports both
-    // landings (active) and abandonments (aborted, no ghost account).
-    const promise = onAccountStateChanged(() => {
-      setWindowOpen(false);
+    // landings (active) and abandonments (aborted, no ghost account);
+    // either way the placeholder card goes and the list refreshes.
+    const promise = onAccountStateChanged((event) => {
+      dispatch({ type: "login_flow_ended", status: event.status });
       refresh();
     });
     return () => {
@@ -103,14 +136,34 @@ export function AccountsPage() {
     };
   }, [refresh]);
 
+  // -- the J4 WebView entry (steps 1-2) --------------------------------
+
   const handleAdd = useCallback(() => {
     setPageError(null);
-    setWindowOpen(true);
+    dispatch({ type: "login_window_opened" });
     openLoginWindow().catch(() => {
-      setWindowOpen(false);
+      dispatch({ type: "login_window_open_failed" });
       setPageError(t("accounts.errors.window_failed"));
     });
   }, [t]);
+
+  // -- the paste dialog (FR-AC-02, the J4 variant) ---------------------
+
+  const submitPaste = useCallback(async () => {
+    const pasting = state.pasting;
+    if (!pasting || pasting.busy) return;
+    dispatch({ type: "paste_submit_started" });
+    try {
+      const result = await pasteCookie(pasting.draft);
+      dispatch({
+        type: "paste_submit_succeeded",
+        account: result.account,
+        skipped_lines: result.skipped_lines,
+      });
+    } catch (error) {
+      dispatch({ type: "paste_submit_failed", code: (error as AccountCommandError).code });
+    }
+  }, [state.pasting]);
 
   // -- the label inline edit (H1) --------------------------------------
 
@@ -166,7 +219,15 @@ export function AccountsPage() {
     <section className="flex flex-1 flex-col gap-4 p-6">
       <div className="flex items-center justify-between gap-3">
         <h1 className="text-lg font-medium">{t("pages.accounts.title")}</h1>
-        <AppButton onClick={handleAdd}>{t("accounts.add_douyin")}</AppButton>
+        <div className="flex items-center gap-2">
+          {/* J4 paste variant (FR-AC-02): the paste-Cookie entry. */}
+          <AppButton variant="secondary" onClick={() => dispatch({ type: "paste_dialog_opened" })}>
+            {t("accounts.add_paste")}
+          </AppButton>
+          {/* J4 step 1: the WebView entry (the platform pick is implicit while
+              douyin is the only adapter). */}
+          <AppButton onClick={handleAdd}>{t("accounts.add_douyin")}</AppButton>
+        </div>
       </div>
       <p className="text-muted-foreground text-sm">{t("accounts.multi_note")}</p>
 
@@ -176,11 +237,21 @@ export function AccountsPage() {
         </p>
       ) : null}
 
-      {windowOpen ? (
+      {/* J4 step 2's UI state: the window is up — the placeholder card
+          (signing-in) converts into a real card on landing. */}
+      {state.loginInFlight ? (
         <p className="text-muted-foreground text-sm">{t("accounts.window_open")}</p>
       ) : null}
 
-      {state.accounts.length === 0 ? (
+      {state.pasteNotice ? (
+        <p className="text-muted-foreground text-sm" data-paste-notice={state.pasteNotice}>
+          {t("accounts.paste.notice.skipped", { count: state.pasteNotice })}
+        </p>
+      ) : null}
+
+      {state.loginInFlight ? (
+        <LoginPlaceholderCard />
+      ) : state.accounts.length === 0 ? (
         <div className="bg-secondary/40 flex flex-col items-start gap-1.5 rounded-lg border border-dashed p-6">
           <p className="text-sm font-medium">{t("accounts.empty.title")}</p>
           <p className="text-muted-foreground text-sm">{t("accounts.empty.guidance")}</p>
@@ -203,6 +274,50 @@ export function AccountsPage() {
           ))}
         </div>
       )}
+
+      {/* FR-AC-02: the paste-Cookie dialog. */}
+      <AppDialog
+        open={state.pasting !== null}
+        onOpenChange={(open) => (!open ? dispatch({ type: "paste_dialog_closed" }) : undefined)}
+      >
+        <AppDialogContent>
+          <AppDialogHeader>
+            <AppDialogTitle>{t("accounts.paste.title")}</AppDialogTitle>
+            <AppDialogDescription>{t("accounts.paste.description")}</AppDialogDescription>
+          </AppDialogHeader>
+          <AppTextarea
+            value={state.pasting?.draft ?? ""}
+            onChange={(event) => dispatch({ type: "paste_draft_changed", value: event.target.value })}
+            rows={6}
+            placeholder={t("accounts.paste.placeholder")}
+            aria-label={t("accounts.paste.aria")}
+            disabled={state.pasting?.busy ?? false}
+            invalid={state.pasting?.error != null}
+            data-paste-input
+          />
+          {state.pasting?.error ? (
+            <p className="text-destructive text-sm" role="alert" data-paste-error={state.pasting.error}>
+              {t(pasteErrorKey(state.pasting.error))}
+            </p>
+          ) : null}
+          <AppDialogFooter>
+            <AppButton
+              variant="secondary"
+              onClick={() => dispatch({ type: "paste_dialog_closed" })}
+              disabled={state.pasting?.busy ?? false}
+            >
+              {t("actions.cancel")}
+            </AppButton>
+            <AppButton
+              onClick={submitPaste}
+              disabled={state.pasting?.busy || !(state.pasting?.draft.trim() ?? "")}
+              data-paste-submit
+            >
+              {t("accounts.paste.submit")}
+            </AppButton>
+          </AppDialogFooter>
+        </AppDialogContent>
+      </AppDialog>
 
       {/* IA-05: the delete confirmation, with A2's affected-task list. */}
       <AppDialog
@@ -256,6 +371,34 @@ export function AccountsPage() {
         </AppDialogContent>
       </AppDialog>
     </section>
+  );
+}
+
+/** The J4 step-2 placeholder card: the in-flight login. The
+ * landing replaces it with a real card (the event refresh); an
+ * abandonment removes it with no row behind (E: no ghost account). */
+function LoginPlaceholderCard() {
+  const { t } = useTranslation();
+  const platformLabelKey = platformKey("douyin");
+  return (
+    <div
+      data-account-placeholder
+      className="bg-card text-card-foreground flex flex-col gap-2 rounded-lg border border-dashed p-3"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <AppBadge tone="muted">
+            {platformLabelKey ? t(platformLabelKey) : "douyin"}
+          </AppBadge>
+          <p className="text-muted-foreground truncate text-sm font-medium">
+            {t("accounts.placeholder.hint")}
+          </p>
+        </div>
+        <AppBadge tone={statusTone("logging_in")} data-account-status="logging_in">
+          {t(STATUS_KEYS.logging_in)}
+        </AppBadge>
+      </div>
+    </div>
   );
 }
 

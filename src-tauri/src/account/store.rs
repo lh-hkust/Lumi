@@ -19,8 +19,9 @@
 //!   accounts coexist (INV-ACC-02), distinguished by the user's label
 //!   (“个人号”/“工作号”; T 3.1's rename writes it);
 //! * `status` — the login state machine's stored state (see
-//!   [`SessionStatus`]; T 3.1's flows write only `active` — the
-//!   transition semantics land with T 3.2/T 3.3);
+//!   [`SessionStatus`]; logins insert `active`, and the guarded
+//!   [`AccountStore::set_status`] is the transition machine's storage
+//!   half — the `expired` edges' writer is T 3.3's maintenance lane);
 //! * `cookie_ciphertext` + `cookie_nonce` — the sealed cookie set
 //!   (see `crypto`), sealed **per record** so same-platform accounts
 //!   never share keys or ciphertexts (INV-ACC-02);
@@ -70,6 +71,21 @@ pub enum AccountStoreError {
     CorruptStatus(#[from] UnknownSessionStatus),
 }
 
+/// The guarded status write's outcome ([`AccountStore::set_status`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatusWrite {
+    /// The row moved `from → to`.
+    Changed,
+    /// No row carries the account id.
+    Missing,
+    /// The row exists but did not hold `from` — the guard refused the
+    /// write (the state moved concurrently; the caller re-reads).
+    Guarded {
+        /// The row's actual current state.
+        actual: SessionStatus,
+    },
+}
+
 /// One account row as the IPC-facing projection: identity, status, and
 /// the audit triple — the sealed cookie set stays inside the store (it
 /// crosses no boundary; a session is unsealed in memory only when a
@@ -87,8 +103,12 @@ pub struct AccountRecord {
     pub status: SessionStatus,
     /// When the account was created (RFC3339 UTC).
     pub created_at: String,
-    /// When the session was last validated (RFC3339 UTC); `NULL`
-    /// until the maintenance lane first runs (T 3.3).
+    /// When the session was last validated (RFC3339 UTC). Stamped at
+    /// the login landing — `insert_active` writes the creation time,
+    /// the login itself being the first validation — and re-stamped
+    /// by every later successful validation (T 3.3's lane) and by the
+    /// `expired → active` recovery ([`AccountStore::set_status`]'s
+    /// `validated_at` parameter).
     pub last_validated_at: Option<String>,
     /// When a task last used the session (RFC3339 UTC); `NULL` until
     /// the task-binding lane lands (T 3.4).
@@ -267,6 +287,56 @@ impl AccountStore {
             })
             .map_err(AccountStoreError::Query)
             .map(|count| count as u64)
+    }
+
+    /// A guarded status write (the state machine's storage half,
+    /// T 3.2): the row moves `from → to` **only if it currently holds
+    /// `from`** — the compare-and-set that makes an illegal
+    /// transition impossible to write even under a race.
+    ///
+    /// The transition *decision* is the caller's (the pure machine in
+    /// `session`; the use case applies
+    /// [`SessionEvent`](crate::account::session::SessionEvent) and
+    /// hands the resolved pair here) — this store executes the guard.
+    ///
+    /// `validated_at` stamps `last_validated_at` when `Some` (the
+    /// recovered edge `expired → active` arrives from a passing
+    /// validation, so the use case passes the now-stamp; a `None`
+    /// leaves the column untouched).
+    ///
+    /// A zero-row answer is split by a follow-up read: [`StatusWrite::Missing`]
+    /// (no such account) vs [`StatusWrite::Guarded`] (the row exists
+    /// but its state moved on — the caller re-reads and re-applies).
+    pub fn set_status(
+        &self,
+        account_id: &str,
+        from: SessionStatus,
+        to: SessionStatus,
+        validated_at: Option<&str>,
+    ) -> Result<StatusWrite, AccountStoreError> {
+        let changed = self
+            .db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE account SET status = ?3, \
+                     last_validated_at = COALESCE(?4, last_validated_at) \
+                     WHERE account_id = ?1 AND status = ?2",
+                    params![account_id, from.code(), to.code(), validated_at],
+                )
+                .map_err(DbError::from)
+            })
+            .map_err(AccountStoreError::Query)?;
+        if changed > 0 {
+            return Ok(StatusWrite::Changed);
+        }
+        // Zero rows: unknown id, or the guard refused (the row's
+        // current state is not `from`). The follow-up read says which.
+        match self.get(account_id)? {
+            None => Ok(StatusWrite::Missing),
+            Some(record) => Ok(StatusWrite::Guarded {
+                actual: record.status,
+            }),
+        }
     }
 
     /// Reads one record's sealed cookie set straight off the row — for
@@ -509,5 +579,80 @@ mod tests {
         assert!(!as_text.contains("sessionid"));
         assert!(!as_text.contains("ttwid"));
         assert!(!as_text.contains("abc"));
+    }
+
+    /// The guarded status write: the row moves only when it holds the
+    /// `from` state; the recovery edge stamps `last_validated_at`
+    /// when the caller passes the stamp; a missing id reports
+    /// `Missing` instead of a silent no-op.
+    #[test]
+    fn set_status_moves_only_from_the_guarded_state() {
+        let store = AccountStore::open_in_memory().expect("store");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher");
+        let sealed = sealed_for(&cipher, "acc-1");
+        store
+            .insert_active(
+                &NewAccount {
+                    account_id: "acc-1".to_owned(),
+                    platform: "douyin".to_owned(),
+                    label: "douyin".to_owned(),
+                    created_at: "2026-12-04T01:00:00Z".to_owned(),
+                },
+                &sealed,
+            )
+            .expect("insert");
+
+        // Legal edge: active → expired, no stamp (a failed validation
+        // does not refresh the audit column).
+        let write = store
+            .set_status("acc-1", SessionStatus::Active, SessionStatus::Expired, None)
+            .expect("the guarded write runs");
+        assert_eq!(write, StatusWrite::Changed);
+        let expired = store.get("acc-1").expect("get").expect("row");
+        assert_eq!(expired.status, SessionStatus::Expired);
+        assert_eq!(
+            expired.last_validated_at.as_deref(),
+            Some("2026-12-04T01:00:00Z")
+        );
+
+        // Recovery: expired → active with the validation stamp.
+        let write = store
+            .set_status(
+                "acc-1",
+                SessionStatus::Expired,
+                SessionStatus::Active,
+                Some("2026-12-05T08:00:00Z"),
+            )
+            .expect("the guarded write runs");
+        assert_eq!(write, StatusWrite::Changed);
+        let recovered = store.get("acc-1").expect("get").expect("row");
+        assert_eq!(recovered.status, SessionStatus::Active);
+        assert_eq!(
+            recovered.last_validated_at.as_deref(),
+            Some("2026-12-05T08:00:00Z")
+        );
+
+        // The guard refuses a stale `from`: the row is `active`, the
+        // write claims it was `expired`.
+        let guarded = store
+            .set_status("acc-1", SessionStatus::Expired, SessionStatus::Active, None)
+            .expect("the guarded write runs");
+        assert_eq!(
+            guarded,
+            StatusWrite::Guarded {
+                actual: SessionStatus::Active
+            }
+        );
+        // The row is untouched by the refused write.
+        assert_eq!(
+            store.get("acc-1").expect("get").expect("row").status,
+            SessionStatus::Active
+        );
+
+        // An unknown id reports Missing (never a silent success).
+        let missing = store
+            .set_status("acc-x", SessionStatus::Active, SessionStatus::Expired, None)
+            .expect("the guarded write runs");
+        assert_eq!(missing, StatusWrite::Missing);
     }
 }

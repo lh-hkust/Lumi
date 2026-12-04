@@ -273,6 +273,28 @@
       "not_found": "The account no longer exists; it may have been deleted.",
       "unavailable": "The account service is unavailable. Restart the app and retry.",
       "delete_failed": "The action did not complete. Try again."
+    },
+    "add_paste": "Paste cookies",
+    "placeholder": {
+      "hint": "Waiting for you to finish logging in the window…"
+    },
+    "paste": {
+      "title": "Log in with pasted cookies",
+      "description": "Paste the Cookie request header copied from the browser's F12 tools (like sessionid=…; ttwid=…); the account is added after validation passes.",
+      "aria": "Cookie request header",
+      "placeholder": "Cookie: sessionid=…; ttwid=…",
+      "submit": "Validate and add",
+      "notice": {
+        "skipped": "Ignored {{count}} line(s) that could not be parsed."
+      },
+      "errors": {
+        "empty": "Nothing was pasted.",
+        "unparseable": "No recognizable cookie found (expected name=value pairs).",
+        "missing_keys": "Missing key cookie fields: sessionid / sessionid_ss.",
+        "invalid": "Cookie validation failed: the login state is invalid or expired.",
+        "unverifiable": "Could not verify yet (network failure). Try again later.",
+        "task_failed": "The add did not complete. Try again."
+      }
     }
   },
   "actions": {

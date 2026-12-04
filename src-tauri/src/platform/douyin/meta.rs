@@ -161,7 +161,11 @@ const MAX_APP_DEVICE_ATTEMPTS: usize = 2;
 /// defaults (`DouyinAPIClient.headers`). The user agent is the one the URL
 /// parser's expansion client already carries (the reference pool's Windows
 /// entry) — signing and sending must use the same bytes.
-pub(super) const WEB_HEADERS: [(&str, &str); 4] = [
+///
+/// `pub(crate)`: the account context's session probe (`account::probe`)
+/// sends the same header set so a probe request is byte-identical to a
+/// signed request's header block (the platform sees one client).
+pub(crate) const WEB_HEADERS: [(&str, &str); 4] = [
     ("Referer", "https://www.douyin.com/?recommend=1"),
     ("Accept", "*/*"),
     ("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7"),
@@ -1227,7 +1231,11 @@ fn first_url(source: &Value) -> Option<String> {
 
 /// The reference's login-required rule (`_is_login_required`): status code
 /// 2483, or the unambiguous message markers.
-pub(super) fn is_login_required(data: &Value) -> bool {
+///
+/// `pub(crate)`: the account context's session probe (`account::probe`)
+/// classifies its answers with the same rule — the login-required
+/// classification stays single-sourced.
+pub(crate) fn is_login_required(data: &Value) -> bool {
     if data["status_code"].as_i64() == Some(LOGIN_REQUIRED_STATUS_CODE) {
         return true;
     }

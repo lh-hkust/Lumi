@@ -2,14 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /**
- * Account bindings (T 1.9 / FR-AC-01 / J4; T 3.1 / FR-AC-04): the
- * login window entry, the account card list, and the management trio
- * (label rename, delete preview, delete), plus the
- * `account_state_changed` event the login flow reports through (state
- * transitions are events, never modals).
+ * Account bindings (T 1.9 / FR-AC-01 / J4; T 3.1 / FR-AC-04; T 3.2 /
+ * FR-AC-02): the login window entry, the paste-Cookie entry, the
+ * account card list, and the management trio (label rename, delete
+ * preview, delete), plus the `account_state_changed` event the login
+ * flow reports through (state transitions are events, never modals).
  *
  * No session material crosses this boundary: every DTO carries
- * identity, status, and audit facts only (INV-ACC-01).
+ * identity, status, and audit facts only (INV-ACC-01). The paste's
+ * text argument travels command-ward and never echoes back.
  */
 
 /** The Session status vocabulary (the persisted codes, §2.2). */
@@ -22,7 +23,8 @@ export interface AccountRecord {
   label: string;
   status: SessionStatus;
   created_at: string;
-  /** RFC3339 UTC; `null` until the maintenance lane first runs. */
+  /** RFC3339 UTC; stamped at the login landing (the login is the
+   * first validation) and refreshed by every later validation. */
   last_validated_at: string | null;
   /** RFC3339 UTC; `null` until a task uses the session. */
   last_used_at: string | null;
@@ -33,6 +35,13 @@ export interface LoginStateEvent {
   status: "active" | "aborted";
   account_id: string | null;
   platform: string;
+}
+
+/** The paste command's outcome (FR-AC-02): the landed card plus the
+ * ignored-lines note. */
+export interface PasteLoginResult {
+  account: AccountRecord;
+  skipped_lines: number;
 }
 
 /** One task bound to an account — the delete dialog's list entry. */
@@ -124,6 +133,20 @@ export async function deleteAccount(accountId: string): Promise<DeleteOutcome> {
     return await invoke<DeleteOutcome>("delete_account", { accountId });
   } catch (error) {
     throw commandError(error, "account_delete_failed");
+  }
+}
+
+/**
+ * The J4 paste variant (FR-AC-02): parse the pasted Cookie request
+ * header, validate it against the platform, and land the account —
+ * or refuse with the specific reason (the `account_paste_*` code
+ * family). The pasted text never echoes back.
+ */
+export async function pasteCookie(text: string): Promise<PasteLoginResult> {
+  try {
+    return await invoke<PasteLoginResult>("paste_cookie", { text });
+  } catch (error) {
+    throw commandError(error, "account_paste_unverifiable");
   }
 }
 

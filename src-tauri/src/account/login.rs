@@ -18,7 +18,7 @@
 //!   deadlock — wry#583): the detector runs on a spawned task and
 //!   wraps each read in `spawn_blocking`.
 //!
-//! # The state machine (M1: no `expired` — Phase 3)
+//! # The state machine (T 3.2 / domain §2.2)
 //!
 //! ```text
 //! [open_login_window]      [关键 Cookie 检测到]
@@ -32,12 +32,27 @@
 //! live only while the login window exists and never reach the
 //! database — an aborted login writes **no account row at all**.
 //!
+//! # The timeout (放弃/超时 → aborted)
+//!
+//! [`LOGIN_DEADLINE`] is the window's hang budget. When it passes
+//! without the login markers, [`land_login_outcome`] **closes the
+//! login window** and reports the same `aborted` outcome as a user
+//! close: the detector is dead, so leaving the window open would trap
+//! a user who finishes logging in after the deadline (nothing would
+//! ever poll for their cookies). The deadline's length: a real login
+//! (QR scan + SMS + confirm) takes 10–60s; ten minutes is an order of
+//! magnitude beyond any real flow, short enough to not leave a
+//! detector running forever.
+//!
 //! # Testability
 //!
 //! The polling loop is a pure function of a [`CookieSource`] plus a
 //! close signal: the automated suite (FR-AC-01-A1/A2) drives it with a
 //! mock source seeded from the mock login page's cookie pairs; the
-//! real WebView source is the thin production adapter.
+//! real WebView source is the thin production adapter. The outcome
+//! landing ([`land_login_outcome`]) takes an [`AppHandle`] only for
+//! the event and the window close — the mock runtime drives it with
+//! no WebView at all.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -94,7 +109,9 @@ pub const POLL_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// How long the window may stay open before the login is given up on:
 /// ten minutes is far beyond any real login flow (scan + SMS + confirm),
-/// short enough to not leave a detector running forever.
+/// short enough to not leave a detector running forever. On timeout the
+/// window is closed and the login aborts with no row (see the module
+/// docs — the dead detector must not leave a live window behind).
 const LOGIN_DEADLINE: Duration = Duration::from_secs(600);
 
 /// The login flow's event payload — the `account_state_changed` Tauri
@@ -419,64 +436,108 @@ pub fn start_login_window<R: Runtime>(
     tauri::async_runtime::spawn(async move {
         let detection =
             detect_login(source, closed, POLL_INTERVAL, LOGIN_DEADLINE, POLL_TIMEOUT).await;
-        match detection {
-            LoginDetection::LoggedIn(cookies) => {
-                // Blocking SQLite work off the async worker, then land
-                // the outcome (J4 step 2: 读取 → 加密 → 入库 → 关窗).
-                let store = Arc::clone(&store);
-                let cipher = Arc::clone(&cipher);
-                let joined = tauri::async_runtime::spawn_blocking(move || {
-                    complete_login(&store, &cipher, "douyin", "douyin", &cookies)
-                })
-                .await;
-                let landed: Result<String, LoginError> = match joined {
-                    Ok(result) => result,
-                    Err(error) => Err(LoginError::Task(error.to_string())),
-                };
-                match landed {
-                    Ok(account_id) => {
-                        // Key names of the sealed set were already logged
-                        // by complete_login; the event carries ids only.
-                        let _ = app.emit(
-                            "account_state_changed",
-                            LoginStateEvent {
-                                status: "active",
-                                account_id: Some(account_id),
-                                platform: "douyin",
-                            },
-                        );
-                        close_login_window(&app);
-                    }
-                    Err(error) => {
-                        tracing::error!("storing the login session failed: {error}");
-                        let _ = app.emit(
-                            "account_state_changed",
-                            LoginStateEvent {
-                                status: "aborted",
-                                account_id: None,
-                                platform: "douyin",
-                            },
-                        );
-                        close_login_window(&app);
-                    }
-                }
-            }
-            LoginDetection::Aborted | LoginDetection::Timeout => {
-                // J4-E: 放弃登录 → aborted, no ghost account (no row was
-                // ever written; only the event tells the page).
-                tracing::info!("login aborted by the user (window closed)");
-                let _ = app.emit(
-                    "account_state_changed",
-                    LoginStateEvent {
-                        status: "aborted",
-                        account_id: None,
-                        platform: "douyin",
-                    },
-                );
-            }
-        }
+        land_login_outcome(app, store, cipher, detection).await;
     });
     Ok(())
+}
+
+/// Lands one detector outcome — the J4 flow's second half, extracted
+/// so the outcome matrix (landed / aborted / timed out) runs under the
+/// mock runtime with no WebView:
+///
+/// * `LoggedIn` — the window-scoped `logging_in → active` edge
+///   materialized: seal → store (a blocking task) → emit `active` →
+///   close the window (读取 → 加密 → 入库 → 关窗);
+/// * `Aborted` — the user closed the window (J4-E): emit `aborted`,
+///   **no row**;
+/// * `Timeout` — the deadline passed with the window still open
+///   (放弃/超时 → aborted): close the window first (the detector is
+///   dead — a user finishing after the deadline would never be
+///   noticed), then emit the same `aborted` outcome, **no row**.
+///
+/// A store failure on the landing arm also reports `aborted`: no row
+/// exists either way, and the page's refresh shows the honest state
+/// (nothing landed).
+pub async fn land_login_outcome<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    store: Arc<AccountStore>,
+    cipher: Arc<AccountCipher>,
+    detection: LoginDetection,
+) {
+    match detection {
+        LoginDetection::LoggedIn(cookies) => {
+            // Blocking SQLite work off the async worker, then land
+            // the outcome (J4 step 2: 读取 → 加密 → 入库 → 关窗).
+            let joined = tauri::async_runtime::spawn_blocking(move || {
+                complete_login(&store, &cipher, "douyin", "douyin", &cookies)
+            })
+            .await;
+            let landed: Result<String, LoginError> = match joined {
+                Ok(result) => result,
+                Err(error) => Err(LoginError::Task(error.to_string())),
+            };
+            match landed {
+                Ok(account_id) => {
+                    // Key names of the sealed set were already logged
+                    // by complete_login; the event carries ids only.
+                    let _ = app.emit(
+                        "account_state_changed",
+                        LoginStateEvent {
+                            status: "active",
+                            account_id: Some(account_id),
+                            platform: "douyin",
+                        },
+                    );
+                    close_login_window(&app);
+                }
+                Err(error) => {
+                    tracing::error!("storing the login session failed: {error}");
+                    let _ = app.emit(
+                        "account_state_changed",
+                        LoginStateEvent {
+                            status: "aborted",
+                            account_id: None,
+                            platform: "douyin",
+                        },
+                    );
+                    close_login_window(&app);
+                }
+            }
+        }
+        LoginDetection::Aborted => {
+            // J4-E: 放弃登录 → aborted, no ghost account (no row was
+            // ever written; only the event tells the page).
+            tracing::info!("login aborted by the user (window closed)");
+            let _ = app.emit(
+                "account_state_changed",
+                LoginStateEvent {
+                    status: "aborted",
+                    account_id: None,
+                    platform: "douyin",
+                },
+            );
+        }
+        LoginDetection::Timeout => {
+            // 放弃/超时 → aborted: the deadline passed with the window
+            // still open. Close it first — the detector is gone, so a
+            // login finishing after the deadline would never be
+            // noticed; leaving the window open would trap the user.
+            // No row either way (J4-E discipline).
+            tracing::warn!(
+                deadline_secs = LOGIN_DEADLINE.as_secs(),
+                "login deadline passed — closing the login window"
+            );
+            close_login_window(&app);
+            let _ = app.emit(
+                "account_state_changed",
+                LoginStateEvent {
+                    status: "aborted",
+                    account_id: None,
+                    platform: "douyin",
+                },
+            );
+        }
+    }
 }
 
 /// Closes the login window (the success path of J4 step 2).
@@ -761,5 +822,112 @@ mod tests {
     #[test]
     fn login_marker_vocabulary() {
         assert_eq!(LOGIN_COOKIE_KEYS, ["sessionid", "sessionid_ss"]);
+    }
+
+    // -----------------------------------------------------------------
+    // The outcome landing (land_login_outcome) — the mock runtime
+    // -----------------------------------------------------------------
+
+    /// One emitted `account_state_changed` event.
+    #[derive(Clone)]
+    struct LandedEvent {
+        status: String,
+        account_id: Option<String>,
+    }
+
+    /// A mock app whose `account_state_changed` events land in a
+    /// shared list (the page's listener, minus the window).
+    fn listening_app() -> (
+        tauri::App<tauri::test::MockRuntime>,
+        Arc<std::sync::Mutex<Vec<LandedEvent>>>,
+    ) {
+        use tauri::{Listener, Manager};
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let app = tauri::test::mock_app();
+        // The login watch is managed state the flow does not use in
+        // this extracted path, but manage it for shape parity.
+        app.manage(LoginWatch::default());
+        let sink = Arc::clone(&events);
+        app.handle().listen("account_state_changed", move |event| {
+            if let Ok(payload) = serde_json::from_str::<serde_json::Value>(event.payload()) {
+                sink.lock().expect("event sink").push(LandedEvent {
+                    status: payload["status"].as_str().unwrap_or_default().to_owned(),
+                    account_id: payload["account_id"].as_str().map(str::to_owned),
+                });
+            }
+        });
+        (app, events)
+    }
+
+    /// The landed outcome (the window-scoped `logging_in → active`
+    /// edge materialized): one `active` row, one `active` event
+    /// carrying the account id.
+    #[tokio::test]
+    async fn landing_the_outcome_stores_and_announces_active() {
+        let (app, events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        let cookies = KeyCookies::from_pairs(mock_login::mock_cookie_pairs());
+        land_login_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            LoginDetection::LoggedIn(cookies),
+        )
+        .await;
+        let rows = store.list().expect("list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, SessionStatus::Active);
+        let emitted = events.lock().expect("event sink").clone();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].status, "active");
+        assert_eq!(
+            emitted[0].account_id.as_deref(),
+            Some(rows[0].account_id.as_str())
+        );
+    }
+
+    /// The timed-out outcome (超时 → aborted): the window is closed
+    /// (a no-op under the mock runtime — the real window's close is
+    /// the dev run's walk), the event says `aborted`, and **no row**
+    /// exists — 无幽灵账号.
+    #[tokio::test]
+    async fn a_timed_out_login_closes_and_leaves_no_row() {
+        let (app, events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        land_login_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            LoginDetection::Timeout,
+        )
+        .await;
+        assert_eq!(store.count().expect("count"), 0, "no ghost account");
+        let emitted = events.lock().expect("event sink").clone();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].status, "aborted");
+        assert_eq!(emitted[0].account_id, None);
+    }
+
+    /// The abandoned outcome (用户关窗 → aborted, J4-E): the event
+    /// says `aborted` and no row exists — the same no-row contract as
+    /// the timeout arm.
+    #[tokio::test]
+    async fn an_abandoned_login_leaves_no_row() {
+        let (app, events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        land_login_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            LoginDetection::Aborted,
+        )
+        .await;
+        assert_eq!(store.count().expect("count"), 0, "no ghost account");
+        let emitted = events.lock().expect("event sink").clone();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].status, "aborted");
     }
 }

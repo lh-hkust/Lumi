@@ -9,16 +9,21 @@ import {
   removeAccount,
   replaceAccount,
   statusTone,
+  upsertAccount,
   validateLabelDraft,
   type AccountsEvent,
   type LabelEditState,
 } from "@/lib/accounts-state";
 
-// The L3 scenario suite (T 3.1's test strategy): fixture accounts
-// drive the pure accounts state machine — the label inline-edit flow
-// (H1: start → draft → commit/refuse), the delete-confirmation flow
-// (IA-05/A2: preview → confirm → succeed/refuse), and the list
-// transitions. The page is thin wiring (IPC in, events out).
+// The L3 scenario suite (T 3.1's test strategy; T 3.2 adds the J4
+// flows): fixture accounts drive the pure accounts state machine —
+// the label inline-edit flow (H1: start → draft → commit/refuse), the
+// delete-confirmation flow (IA-05/A2: preview → confirm →
+// succeed/refuse), the J4 login placeholder (step 2's signing-in
+// state; E's abandonment leaves no ghost account), and the
+// paste-Cookie dialog (FR-AC-02: open → draft → submit →
+// land/refuse-with-a-specific-code). The page is thin wiring (IPC in,
+// events out).
 
 /** A fixture account card. */
 function account(
@@ -183,6 +188,140 @@ describe("the delete confirmation (IA-05 / FR-AC-04-A2)", () => {
   });
 });
 
+describe("the J4 login placeholder (FR-AC-01 step 2)", () => {
+  it("shows while the WebView window is up and survives list refreshes", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "login_window_opened" },
+      // A refresh mid-login keeps the placeholder (it is the login
+      // flow's own state, not the list's).
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+    ]);
+    expect(state.loginInFlight).toBe(true);
+  });
+
+  it("lands: the ended flow clears the placeholder and the refresh adds the card", () => {
+    const landed = account("a-2", { label: "douyin" });
+    const state = drive([
+      { type: "login_window_opened" },
+      { type: "login_flow_ended", status: "active" },
+      { type: "accounts_loaded", accounts: [landed, account("a-1")] },
+    ]);
+    expect(state.loginInFlight).toBe(false);
+    expect(state.accounts.map((row) => row.account_id)).toEqual(["a-2", "a-1"]);
+  });
+
+  it("abandoned: the placeholder goes and the list is untouched (E: no ghost account)", () => {
+    const rows = [account("a-1")];
+    const state = drive([
+      { type: "accounts_loaded", accounts: rows },
+      { type: "login_window_opened" },
+      { type: "login_flow_ended", status: "aborted" },
+    ]);
+    expect(state.loginInFlight).toBe(false);
+    // No card was added — the aborted login leaves no row anywhere.
+    expect(state.accounts.map((row) => row.account_id)).toEqual(["a-1"]);
+  });
+
+  it("a window that failed to open clears the placeholder", () => {
+    const state = drive([
+      { type: "login_window_opened" },
+      { type: "login_window_open_failed" },
+    ]);
+    expect(state.loginInFlight).toBe(false);
+  });
+});
+
+describe("the paste-Cookie dialog (FR-AC-02 / the J4 paste variant)", () => {
+  it("opens with an empty draft and clears the last landing's note", () => {
+    const state = drive([
+      {
+        type: "paste_submit_succeeded",
+        account: account("a-9"),
+        skipped_lines: 2,
+      },
+      { type: "paste_dialog_opened" },
+    ]);
+    expect(state.pasting).toEqual({ draft: "", busy: false, error: null });
+    expect(state.pasteNotice).toBeNull();
+  });
+
+  it("tracks the draft and clears the previous refusal on change", () => {
+    const state = drive([
+      { type: "paste_dialog_opened" },
+      { type: "paste_draft_changed", value: "Cookie: sessionid=x" },
+      { type: "paste_submit_failed", code: "account_paste_invalid" },
+      { type: "paste_draft_changed", value: "Cookie: sessionid=y" },
+    ]);
+    expect(state.pasting?.draft).toBe("Cookie: sessionid=y");
+    expect(state.pasting?.error).toBeNull();
+  });
+
+  it("guards: a second submit-start is a no-op while one is in flight", () => {
+    const state = drive([
+      { type: "paste_dialog_opened" },
+      { type: "paste_draft_changed", value: "sessionid=x" },
+      { type: "paste_submit_started" },
+      { type: "paste_submit_started" },
+    ]);
+    expect(state.pasting?.busy).toBe(true);
+    // Closing is refused while busy (FB-03).
+    const closed = drive([
+      { type: "paste_dialog_opened" },
+      { type: "paste_submit_started" },
+      { type: "paste_dialog_closed" },
+    ]);
+    expect(closed.pasting?.busy).toBe(true);
+  });
+
+  it("lands: the card heads the list, the dialog closes, the note shows ignored lines", () => {
+    const landed = account("a-2", { label: "douyin" });
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "paste_dialog_opened" },
+      { type: "paste_draft_changed", value: "Accept: x\nCookie: sessionid=y" },
+      { type: "paste_submit_started" },
+      { type: "paste_submit_succeeded", account: landed, skipped_lines: 1 },
+    ]);
+    expect(state.pasting).toBeNull();
+    expect(state.accounts.map((row) => row.account_id)).toEqual(["a-2", "a-1"]);
+    expect(state.pasteNotice).toBe(1);
+    // A clean landing carries no note.
+    const clean = drive([
+      { type: "paste_dialog_opened" },
+      {
+        type: "paste_submit_succeeded",
+        account: account("a-3"),
+        skipped_lines: 0,
+      },
+    ]);
+    expect(clean.pasteNotice).toBeNull();
+  });
+
+  it("each refusal keeps the dialog open with its specific code (the draft survives)", () => {
+    const codes = [
+      "account_paste_empty",
+      "account_paste_unparseable",
+      "account_paste_missing_keys",
+      "account_paste_invalid",
+      "account_paste_unverifiable",
+      "account_paste_failed",
+    ];
+    for (const code of codes) {
+      const state = drive([
+        { type: "paste_dialog_opened" },
+        { type: "paste_draft_changed", value: "sessionid=x" },
+        { type: "paste_submit_started" },
+        { type: "paste_submit_failed", code },
+      ]);
+      expect(state.pasting?.busy).toBe(false);
+      expect(state.pasting?.error).toBe(code);
+      expect(state.pasting?.draft).toBe("sessionid=x");
+      expect(state.accounts).toHaveLength(0);
+    }
+  });
+});
+
 describe("the label rules (the Rust use case's mirror)", () => {
   it("trims, rejects empty, and bounds the length in characters", () => {
     expect(validateLabelDraft("  Personal  ")).toBe("Personal");
@@ -231,5 +370,13 @@ describe("the card projection helpers", () => {
     const b = account("a-2");
     expect(replaceAccount([a, b], account("a-2", { label: "Work" }))[0]).toBe(a);
     expect(removeAccount([a, b], "a-1")).toEqual([b]);
+  });
+
+  it("upsert heads a new card and updates an existing one in place", () => {
+    const a = account("a-1");
+    const b = account("a-2");
+    expect(upsertAccount([a], b)).toEqual([b, a]);
+    const updated = account("a-1", { label: "Work" });
+    expect(upsertAccount([a, b], updated)).toEqual([updated, b]);
   });
 });

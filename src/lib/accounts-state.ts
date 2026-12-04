@@ -1,14 +1,18 @@
 /**
  * The accounts page's state machine (T 3.1 / FR-AC-04 — L3-testable
- * core): the card list, the label inline-edit flow (H1), and the
+ * core; T 3.2 / FR-AC-01/02 — the J4 flows): the card list, the J4
+ * login placeholder (the in-flight WebView login), the paste-Cookie
+ * dialog (FR-AC-02), the label inline-edit flow (H1), and the
  * delete-confirmation flow (IA-05 / A2).
  *
  * Extracted from the page on purpose (the phase's test strategy, the
- * `library-browse-state` pattern): the label rules and the
- * edit/delete transitions are pure functions of events, so the
- * scenario matrix runs headless in vitest
- * (`src/lib/accounts-state.test.ts`) while the page stays a thin
- * event-wiring shell (IPC in, events out). The reducer owns no I/O.
+ * `library-browse-state` pattern): the label rules, the J4 step-2 UI
+ * states (the signing-in placeholder converting to a live card; an
+ * abandonment leaving no ghost account), and the edit/delete/paste
+ * transitions are pure functions of events, so the scenario matrix
+ * runs headless in vitest (`src/lib/accounts-state.test.ts`) while
+ * the page stays a thin event-wiring shell (IPC in, events out). The
+ * reducer owns no I/O.
  *
  * The label rules mirror the Rust use case (`manage::validate_label`):
  * the draft trims, must be non-empty, and at most
@@ -44,6 +48,17 @@ export interface DeleteDialogState {
   error: string | null;
 }
 
+/** The paste-Cookie dialog's local state (FR-AC-02). */
+export interface PasteDialogState {
+  /** The pasted draft (uncommitted). */
+  draft: string;
+  /** Whether the parse → validate → land run is in flight (FB-03). */
+  busy: boolean;
+  /** The refusal's stable code, inline in the dialog — one of the
+   * `account_paste_*` family (each a distinct, specific reason). */
+  error: string | null;
+}
+
 /** The accounts page's state. */
 export interface AccountsState {
   /** Every account card, the list command's answer. */
@@ -52,11 +67,26 @@ export interface AccountsState {
   editing: LabelEditState | null;
   /** The open delete dialog, if any. */
   deleting: DeleteDialogState | null;
+  /** The J4 in-flight login: the placeholder card ("signing-in") shows
+   * while the WebView login window is up (step 2's UI state). */
+  loginInFlight: boolean;
+  /** The open paste dialog, if any (the J4 paste variant). */
+  pasting: PasteDialogState | null;
+  /** How many pasted lines the last landing ignored (the muted note
+   * under the list); `null` when the last paste had none. */
+  pasteNotice: number | null;
 }
 
 /** The initial state (the load's answer arrives as `accounts_loaded`). */
 export function initialAccountsState(): AccountsState {
-  return { accounts: [], editing: null, deleting: null };
+  return {
+    accounts: [],
+    editing: null,
+    deleting: null,
+    loginInFlight: false,
+    pasting: null,
+    pasteNotice: null,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -66,6 +96,15 @@ export function initialAccountsState(): AccountsState {
 /** One page event: IPC answers and user actions, in. */
 export type AccountsEvent =
   | { type: "accounts_loaded"; accounts: AccountRecord[] }
+  | { type: "login_window_opened" }
+  | { type: "login_window_open_failed" }
+  | { type: "login_flow_ended"; status: "active" | "aborted" }
+  | { type: "paste_dialog_opened" }
+  | { type: "paste_dialog_closed" }
+  | { type: "paste_draft_changed"; value: string }
+  | { type: "paste_submit_started" }
+  | { type: "paste_submit_succeeded"; account: AccountRecord; skipped_lines: number }
+  | { type: "paste_submit_failed"; code: string }
   | { type: "label_edit_started"; account_id: string; label: string }
   | { type: "label_draft_changed"; value: string }
   | { type: "label_edit_canceled" }
@@ -89,8 +128,67 @@ export function accountsReducer(state: AccountsState, event: AccountsEvent): Acc
       // A fresh list closes any open edit (its account may be gone)
       // but keeps the delete dialog open — the loaded list races the
       // in-flight delete, and the dialog's own outcome event closes
-      // it.
+      // it. The J4 placeholder is the login flow's own state, not the
+      // list's — it survives the refresh.
       return { ...state, accounts: event.accounts, editing: null };
+
+    // -- the J4 login flow (FR-AC-01, window-scoped) -------------------
+
+    case "login_window_opened":
+      // Step 1 → 2: the window is up; the placeholder card shows.
+      return { ...state, loginInFlight: true };
+
+    case "login_window_open_failed":
+      // The window could not open (the page-level error shows); no
+      // placeholder, no account.
+      return { ...state, loginInFlight: false };
+
+    case "login_flow_ended":
+      // Step 2's end (landed → the refresh's accounts_loaded adds the
+      // card) or E (abandoned/timed out → no ghost account: the
+      // placeholder goes, the list is untouched).
+      return { ...state, loginInFlight: false };
+
+    // -- the paste dialog (FR-AC-02, the J4 variant) -------------------
+
+    case "paste_dialog_opened":
+      // Opening the dialog clears the last landing's note.
+      return { ...state, pasting: { draft: "", busy: false, error: null }, pasteNotice: null };
+
+    case "paste_dialog_closed":
+      if (!state.pasting || state.pasting.busy) return state;
+      return { ...state, pasting: null };
+
+    case "paste_draft_changed":
+      if (!state.pasting) return state;
+      // A new draft clears the previous refusal's inline copy.
+      return { ...state, pasting: { ...state.pasting, draft: event.value, error: null } };
+
+    case "paste_submit_started":
+      if (!state.pasting || state.pasting.busy) return state;
+      return { ...state, pasting: { ...state.pasting, busy: true, error: null } };
+
+    case "paste_submit_succeeded": {
+      if (!state.pasting) return state;
+      // The landed account heads the card list (newest first, the
+      // refresh's own order); the dialog closes; the ignored-lines
+      // note shows when the landing reported any.
+      return {
+        ...state,
+        accounts: upsertAccount(state.accounts, event.account),
+        pasting: null,
+        pasteNotice: event.skipped_lines > 0 ? event.skipped_lines : null,
+      };
+    }
+
+    case "paste_submit_failed":
+      if (!state.pasting) return state;
+      // The refusal stays inline in the open dialog (the draft
+      // survives — recoverable, not discarded); each code renders its
+      // own specific copy.
+      return { ...state, pasting: { ...state.pasting, busy: false, error: event.code } };
+
+    // -- the label inline edit (H1) ------------------------------------
 
     case "label_edit_started": {
       if (state.deleting) return state;
@@ -189,6 +287,22 @@ export function replaceAccount(
   record: AccountRecord,
 ): AccountRecord[] {
   return accounts.map((account) => (account.account_id === record.account_id ? record : account));
+}
+
+/**
+ * Adds or replaces one account's row, newest-first: a row the list
+ * already carries updates in place (the paste landing of an existing
+ * id — defensive); a new one heads the list (a fresh login is the
+ * newest card, the refresh's own order).
+ */
+export function upsertAccount(
+  accounts: AccountRecord[],
+  record: AccountRecord,
+): AccountRecord[] {
+  if (accounts.some((account) => account.account_id === record.account_id)) {
+    return replaceAccount(accounts, record);
+  }
+  return [record, ...accounts];
 }
 
 /** Removes one account's row. */

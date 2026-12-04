@@ -70,6 +70,7 @@ pub fn run() {
             crate::ui::library::read_library_file,
             crate::ui::account::open_login_window,
             crate::ui::account::list_accounts,
+            crate::ui::account::paste_cookie,
             crate::ui::account::rename_account_label,
             crate::ui::account::preview_delete_account,
             crate::ui::account::delete_account

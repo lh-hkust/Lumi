@@ -1,11 +1,12 @@
 //! IPC commands for the account surface (T 1.9 / FR-AC-01; T 3.1 /
-//! FR-AC-04).
+//! FR-AC-04; T 3.2 / FR-AC-02).
 //!
 //! Thin forwarding only: [`open_login_window`] opens the independent
 //! WebView login window and runs the J4 flow (detect → seal → store →
 //! close, or abort); [`list_accounts`] reads the account rows for the
-//! accounts page's card list; T 3.1 adds the management trio —
-//! [`rename_account_label`] (H1's inline edit),
+//! accounts page's card list; [`paste_cookie`] runs the J4 paste
+//! variant (parse → validate → land, FR-AC-02); T 3.1 adds the
+//! management trio — [`rename_account_label`] (H1's inline edit),
 //! [`preview_delete_account`] (IA-05's confirmation data), and
 //! [`delete_account`] (A2's unbind-then-remove). State transitions
 //! reach the page as `account_state_changed` events — never modals.
@@ -16,10 +17,13 @@
 //! for each code, outside the platform `errors.*` vocabulary which
 //! stays one-to-one with the pipeline's codes). The store access
 //! follows the storage layer's convention — single-row SQLite work on
-//! a blocking task, never the async worker or the render thread.
+//! a blocking task, never the async worker or the render thread
+//! (`list_accounts` included: the T 3.1 挂账, now async + blocking
+//! like the rest of the commands).
 //!
 //! **No session material crosses this boundary** (INV-ACC-01): every
-//! DTO carries identity, status, and audit facts only.
+//! DTO carries identity, status, and audit facts only — the paste's
+//! `text` argument travels command-ward and never echoes back.
 
 use std::sync::Arc;
 
@@ -28,6 +32,7 @@ use tauri::{Manager, Runtime};
 
 use crate::account::{
     AccountRecord, AccountService, DeleteOutcome, DeletePreview, LoginError, ManageError,
+    PasteLoginError, PasteParseError,
 };
 
 /// The account command error: a stable page-facing code plus the
@@ -39,8 +44,11 @@ pub struct AccountCommandError {
     /// The stable code: `account_window_failed` (M1's login window),
     /// `account_unavailable` (the service did not start),
     /// `account_not_found`, `account_label_invalid`,
-    /// `account_task_failed` (a management task did not complete), or
-    /// `account_delete_failed`.
+    /// `account_task_failed` (a management task did not complete),
+    /// `account_delete_failed`, or the paste family —
+    /// `account_paste_empty` / `account_paste_unparseable` /
+    /// `account_paste_missing_keys` / `account_paste_invalid` /
+    /// `account_paste_unverifiable` / `account_paste_failed`.
     pub code: &'static str,
     /// Log-side technical detail; user-facing copy comes from the code.
     pub message: String,
@@ -72,6 +80,41 @@ impl From<ManageError> for AccountCommandError {
             },
             ManageError::Binding(source) => Self {
                 code: "account_delete_failed",
+                message: source.to_string(),
+            },
+        }
+    }
+}
+
+impl From<PasteLoginError> for AccountCommandError {
+    fn from(error: PasteLoginError) -> Self {
+        match error {
+            // FR-AC-02's distinct refusals — the page renders a copy
+            // per code (A2's missing-fields copy names the fields).
+            PasteLoginError::Parse(PasteParseError::Empty) => Self {
+                code: "account_paste_empty",
+                message: "nothing was pasted".to_owned(),
+            },
+            PasteLoginError::Parse(PasteParseError::NoPairs) => Self {
+                code: "account_paste_unparseable",
+                message: "no parseable cookie pair found".to_owned(),
+            },
+            PasteLoginError::Parse(PasteParseError::MissingLoginKeys { missing }) => Self {
+                code: "account_paste_missing_keys",
+                // Field names only (the whitelist fixes them) — never
+                // values (INV-ACC-01).
+                message: format!("missing key cookie fields: {missing:?}"),
+            },
+            PasteLoginError::InvalidSession => Self {
+                code: "account_paste_invalid",
+                message: "the pasted cookies failed validation".to_owned(),
+            },
+            PasteLoginError::Unverifiable(source) => Self {
+                code: "account_paste_unverifiable",
+                message: source.to_string(),
+            },
+            PasteLoginError::Landing(source) => Self {
+                code: "account_paste_failed",
                 message: source.to_string(),
             },
         }
@@ -144,18 +187,67 @@ pub fn open_login_window<R: Runtime>(app: tauri::AppHandle<R>) -> Result<(), Acc
 /// (multi-account since T 3.1: same-platform rows coexist). The DTO
 /// carries identity, status, and the audit triple only — no session
 /// material.
+///
+/// T 3.1's 挂账 fix: the command is now async and the single-row
+/// SQLite read runs on a blocking task (a Tauri v2 sync command
+/// executes on the main thread — the module's own "never the render
+/// thread" rule). The degraded semantics stay M1's: a store failure
+/// logs and answers an empty list, never a panic.
 #[tauri::command]
-pub fn list_accounts<R: Runtime>(app: tauri::AppHandle<R>) -> Vec<AccountRecord> {
-    let Some(service) = app.state::<Option<Arc<AccountService>>>().inner().clone() else {
+pub async fn list_accounts<R: Runtime>(app: tauri::AppHandle<R>) -> Vec<AccountRecord> {
+    let service = app.state::<Option<Arc<AccountService>>>().inner().clone();
+    let Some(service) = service else {
         return Vec::new();
     };
-    match service.store.list() {
-        Ok(records) => records,
-        Err(error) => {
+    let joined = tauri::async_runtime::spawn_blocking(move || service.store.list()).await;
+    match joined {
+        Ok(Ok(records)) => records,
+        Ok(Err(error)) => {
             tracing::error!("listing accounts failed: {error}");
             Vec::new()
         }
+        Err(error) => {
+            tracing::error!("the account listing task failed: {error}");
+            Vec::new()
+        }
     }
+}
+
+/// The J4 paste variant (FR-AC-02): parse the pasted Cookie request
+/// header, validate it against the platform, and land the session
+/// (encrypted, active) — or refuse with the specific reason and leave
+/// the store untouched. The outcome carries the new card and the
+/// ignored-lines note; the pasted text never echoes back.
+#[tauri::command]
+pub async fn paste_cookie<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    text: String,
+) -> Result<PasteLoginResult, AccountCommandError> {
+    let service = app.state::<Option<Arc<AccountService>>>().inner().clone();
+    let Some(service) = service else {
+        return Err(AccountCommandError::unavailable());
+    };
+    let outcome = crate::account::paste::paste_login(
+        Arc::clone(&service.store),
+        Arc::clone(&service.cipher),
+        Arc::clone(&service.probe),
+        &text,
+    )
+    .await?;
+    Ok(PasteLoginResult {
+        account: outcome.account,
+        skipped_lines: outcome.skipped_lines,
+    })
+}
+
+/// The paste command's outcome DTO: the landed account plus the
+/// ignored-lines note (the dialog's "已忽略 N 行" copy).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PasteLoginResult {
+    /// The landed account (the page's new card; no session material).
+    pub account: AccountRecord,
+    /// How many pasted lines could not be used.
+    pub skipped_lines: usize,
 }
 
 /// Renames one account's label (H1's inline edit): the use case trims

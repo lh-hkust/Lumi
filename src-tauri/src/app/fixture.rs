@@ -834,8 +834,10 @@ const SEED_ACCOUNT_LABELS: [&str; 2] = ["个人号", "工作号"];
 /// timestamps so the card list's order and audit line are stable
 /// across runs.
 ///
-/// Two rows by design: the multi-account surface (same platform,
-/// distinct labels) the accounts page's screenshots need. The skip
+/// `count` rows, labels cycling through the two seeded labels — the
+/// dev lane's value of 2 is the multi-account surface (same platform,
+/// distinct labels) the accounts page's screenshots need; a requested
+/// 0 clamps to 1 so the lane always has a card to show. The skip
 /// check short-circuits when any account already exists (a deleted
 /// reseed is fine — the dev run re-populates on the next start).
 ///
