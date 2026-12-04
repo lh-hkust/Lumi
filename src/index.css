@@ -91,6 +91,20 @@
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --spacing: 0.25rem;
   --spacing-sidebar: 13rem;
+
+  /* AppProgress (components/app/app-progress.tsx): the indeterminate
+     track slide for unknown-total progress — a slow sweep, never a fake
+     percentage (feedback-and-progress §1.2). */
+  --animate-app-progress-indeterminate: app-progress-indeterminate 1.6s ease-in-out infinite;
+
+  @keyframes app-progress-indeterminate {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(300%);
+    }
+  }
 }
 
 @theme inline {

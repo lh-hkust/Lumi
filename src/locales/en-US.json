@@ -8,10 +8,7 @@
     "settings": "Settings"
   },
   "pages": {
-    "library": {
-      "title": "Library",
-      "description": "Library placeholder — browsing, filtering, and curating arrive in a later phase."
-    },
+    "library": { "title": "Library" },
     "tasks": {
       "title": "Tasks",
       "description": "Tasks placeholder — run progress and history arrive in a later phase."
@@ -113,6 +110,78 @@
       "directory": "Log directory",
       "directory_hint": "Read-only, resolved by the app; customizing arrives in a later version.",
       "directory_unavailable": "The log directory is unavailable."
+    }
+  },
+  "library": {
+    "recent": "Recent additions",
+    "bar": {
+      "placeholder": "Paste a work link to collect…",
+      "options": "Options",
+      "previewing": "Resolving…"
+    },
+    "type": {
+      "video": "Video",
+      "image_gallery": "Gallery",
+      "image": "Image"
+    },
+    "preview": {
+      "collect": "Collect",
+      "paid_note": "Paid content — not supported"
+    },
+    "drawer": {
+      "switches": {
+        "video": "Video",
+        "cover": "Cover",
+        "music": "Music",
+        "avatar": "Avatar",
+        "metadata_json": "Metadata JSON"
+      },
+      "quality": "Quality",
+      "quality_highest": "Highest available",
+      "template": "Naming template",
+      "naming_preview": "Save location preview"
+    },
+    "run": {
+      "phase_pending": "Queued",
+      "phase_parsing": "Resolving",
+      "phase_fetching": "Fetching",
+      "phase_registering": "Registering",
+      "phase_downloading": "Downloading ({{index}}/{{count}})",
+      "failed": "Collect failed",
+      "retry": "Retry"
+    },
+    "empty": {
+      "title": "Your library is empty",
+      "guidance": "Paste a work link to start collecting. Douyin share links are supported: v.douyin.com short links and www.douyin.com/video/ work links."
+    },
+    "toast": {
+      "collected": "Collected · {{title}}",
+      "open_folder": "Open folder",
+      "view_details": "View details"
+    },
+    "details": {
+      "files": "Files",
+      "watermarked": "Watermarked",
+      "register": {
+        "created": "New",
+        "skipped": "Already in library",
+        "conflict": "Conflicting record"
+      }
+    }
+  },
+  "accounts": {
+    "add_douyin": "Add account (Douyin)",
+    "m1_note": "Full account management arrives in a later release — this version ships the Douyin login entry.",
+    "window_open": "The login window is open; finish logging in there. Closing it abandons the login.",
+    "empty": {
+      "title": "No accounts yet",
+      "guidance": "Add an account to unlock archiving your own likes and collections."
+    },
+    "status": {
+      "active": "Active"
+    },
+    "errors": {
+      "window_failed": "The login window could not be opened. Try again later."
     }
   },
   "actions": { "close": "Close", "cancel": "Cancel" },

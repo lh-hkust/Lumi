@@ -10,7 +10,9 @@
 //! * [`state`] — the in-memory run table, the progress event channel
 //!   (FB-01), and the [`WorkEngine`] entry the IPC layer forwards to;
 //! * [`pipeline`] — the orchestration itself: 解析 → 采集 → 付费/DRM
-//!   检测（适配器层已拒绝，这里只消费标准错误）→ 下载 → 登记.
+//!   检测（适配器层已拒绝，这里只消费标准错误）→ 下载 → 登记;
+//! * [`preview`] — T 1.9's preview entry: 解析 + 采集 only, no
+//!   downloads — the smart bar's preview card.
 //!
 //! Batch orchestration (runs, queueing, the concurrency gate, the
 //! incremental cursor) is Phase 2's scope — M1 keeps run state in
@@ -19,12 +21,14 @@
 pub mod error;
 pub mod options;
 pub mod pipeline;
+pub mod preview;
 pub mod state;
 
 pub use error::{DiskError, PipelineError, ALL_CODES};
 pub use options::{
     ContentSwitches, DownloadOptions, OptionsSource, QualityChoice, SettingsOptionsSource,
 };
+pub use preview::PreviewCard;
 pub use state::{
     ParsedTargetDto, RunId, WorkEngine, WorkOutcome, WorkRun, WorkRunSnapshot, WorkStatus,
 };

@@ -8,7 +8,7 @@
     "settings": "设置"
   },
   "pages": {
-    "library": { "title": "收藏", "description": "收藏库占位页——浏览、筛选、整理在后续阶段实现。" },
+    "library": { "title": "收藏" },
     "tasks": { "title": "任务", "description": "任务占位页——作业进度与历史在后续阶段实现。" },
     "accounts": { "title": "账号", "description": "账号占位页——平台账号管理在后续阶段实现。" },
     "schedules": { "title": "计划", "description": "计划占位页——定时任务管理在后续阶段实现。" },
@@ -89,6 +89,78 @@
       "directory": "日志目录",
       "directory_hint": "只读展示，由应用自动解析；自定义目录将在后续版本提供。",
       "directory_unavailable": "日志目录暂不可用。"
+    }
+  },
+  "library": {
+    "recent": "最近添加",
+    "bar": {
+      "placeholder": "粘贴作品链接收藏…",
+      "options": "选项",
+      "previewing": "识别中…"
+    },
+    "type": {
+      "video": "视频",
+      "image_gallery": "图集",
+      "image": "图片"
+    },
+    "preview": {
+      "collect": "收藏",
+      "paid_note": "付费内容，不支持收藏"
+    },
+    "drawer": {
+      "switches": {
+        "video": "视频",
+        "cover": "封面",
+        "music": "音乐",
+        "avatar": "头像",
+        "metadata_json": "元数据 JSON"
+      },
+      "quality": "画质",
+      "quality_highest": "最高画质",
+      "template": "命名模板",
+      "naming_preview": "保存位置预览"
+    },
+    "run": {
+      "phase_pending": "排队中",
+      "phase_parsing": "识别中",
+      "phase_fetching": "采集中",
+      "phase_registering": "登记中",
+      "phase_downloading": "下载中（{{index}}/{{count}}）",
+      "failed": "收藏失败",
+      "retry": "重试"
+    },
+    "empty": {
+      "title": "收藏库还是空的",
+      "guidance": "粘贴一个作品链接开始收藏。支持抖音分享链接：v.douyin.com 短链与 www.douyin.com/video/ 作品链接。"
+    },
+    "toast": {
+      "collected": "已收藏 · {{title}}",
+      "open_folder": "打开文件夹",
+      "view_details": "查看详情"
+    },
+    "details": {
+      "files": "文件",
+      "watermarked": "含水印",
+      "register": {
+        "created": "新收藏",
+        "skipped": "已在库中",
+        "conflict": "库中已有差异记录"
+      }
+    }
+  },
+  "accounts": {
+    "add_douyin": "添加账号（抖音）",
+    "m1_note": "账号管理完整版将在后续版本提供——本版本提供抖音登录入口。",
+    "window_open": "登录窗口已打开，请在其中完成登录；关闭窗口即放弃登录。",
+    "empty": {
+      "title": "还没有账号",
+      "guidance": "添加一个账号，解锁“我的点赞/收藏夹”归档。"
+    },
+    "status": {
+      "active": "有效"
+    },
+    "errors": {
+      "window_failed": "登录窗口打开失败，请稍后重试。"
     }
   },
   "actions": { "close": "关闭", "cancel": "取消" },

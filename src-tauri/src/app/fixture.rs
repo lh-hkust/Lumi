@@ -1,0 +1,329 @@
+//! The dev fixture lane (T 1.9 / L4 visual verification): a debug-only
+//! second platform adapter plus a loopback media server that drive the
+//! **real** preview and download chains with fixture data — the "mock
+//! 数据源或本地 fixture 服务" the phase's screenshot requirement names.
+//!
+//! # What it is and is not
+//!
+//! * **Not** a test mock: tests run against their own fixtures in
+//!   `tests/`; this lane exists for the *running app* — the L4
+//!   screenshots (空态/预览/进行中) need the UI in states the real douyin
+//!   endpoints cannot be relied upon to produce from a dev machine
+//!   (corporate networks, rate limits, and real downloads of strangers'
+//!   works).
+//! * **Real chain, fixture data**: the smart bar's preview, the engine's
+//!   parse + collect, the downloader's streaming + FB-01 progress, and
+//!   the library's registration all execute for real — only the
+//!   platform behind the URL is the fixture (the platform-plugin
+//!   extension point doing exactly what it exists for, FR-PL-06).
+//!
+//! # Activation
+//!
+//! Debug builds only (`#[cfg(debug_assertions)]` — release builds never
+//! compile this), and even then only with `LUMICATCH_DEV_FIXTURES=1`:
+//! a normal dev build keeps the douyin-only registry. The lane lives in
+//! the app wiring (`app/**`) — `platform/douyin` is untouched.
+//!
+//! # The fixture link table
+//!
+//! ```text
+//! https://fixture.local/video/demo     → a video work (two quality tiers)
+//! https://fixture.local/gallery/demo  → an image gallery (three images)
+//! https://fixture.local/paid/demo     → PaidContent (J1-E2's disabled card)
+//! https://fixture.local/collection/x  → DeferredTarget (合集 deferred copy)
+//! anything else                        → UnsupportedLink (J1-E1's inline hint)
+//! ```
+//!
+//! Media, cover, and avatar URLs point at the lane's loopback server:
+//! `/media/demo.mp4` trickles (so 进行中 holds for a screenshot),
+//! everything else answers instantly with a tiny generated body.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+use crate::platform::contract::{
+    AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, CapabilityFlags, ListRequest,
+    MediaKind, MediaResource, PageBatch, PageCursor, ParsedTarget, PlatformId, TargetKind,
+    TargetRef, WorkId, WorkMeta, WorkType,
+};
+use crate::platform::{AdapterRegistry, PlatformAdapter};
+
+/// The fixture platform's id.
+pub const FIXTURE_PLATFORM: PlatformId = PlatformId::new("fixture");
+
+/// The fixture link host (not a real DNS name — parse is local, only
+/// the media server is real loopback traffic).
+const FIXTURE_HOST: &str = "https://fixture.local/";
+
+/// The fixture adapter plus its loopback media server. The base URL the
+/// media/cover/avatar URLs rewrite onto.
+struct FixtureAdapter {
+    base: String,
+}
+
+/// Whether the fixture lane is on: debug builds + the env flag.
+pub fn enabled() -> bool {
+    cfg!(debug_assertions) && std::env::var("LUMICATCH_DEV_FIXTURES").ok().as_deref() == Some("1")
+}
+
+#[async_trait]
+impl PlatformAdapter for FixtureAdapter {
+    fn platform(&self) -> PlatformId {
+        FIXTURE_PLATFORM
+    }
+
+    fn capabilities(&self) -> &CapabilityFlags {
+        static CAPS: std::sync::OnceLock<CapabilityFlags> = std::sync::OnceLock::new();
+        CAPS.get_or_init(|| CapabilityFlags {
+            supports_single_work: true,
+            ..CapabilityFlags::default()
+        })
+    }
+
+    fn can_parse(&self, url: &str) -> bool {
+        url.starts_with(FIXTURE_HOST)
+    }
+
+    async fn parse_url(&self, url: &str) -> Result<ParsedTarget, AdapterError> {
+        let path = url
+            .strip_prefix(FIXTURE_HOST)
+            .unwrap_or_default()
+            .trim_matches('/');
+        let (kind, id) = match path.split_once('/') {
+            Some((kind, id)) if !id.is_empty() => (kind, id),
+            _ => {
+                return Err(AdapterError::UnsupportedLink {
+                    url: url.to_owned(),
+                })
+            }
+        };
+        match kind {
+            "video" | "gallery" => Ok(ParsedTarget {
+                platform: FIXTURE_PLATFORM,
+                kind: TargetKind::SingleWork,
+                reference: TargetRef::Work {
+                    work_id: WorkId::new(format!("fixture-{id}")),
+                },
+            }),
+            // J1-E2's card: the adapter refuses paid content in the
+            // metadata layer, exactly like douyin's adapter would.
+            "paid" => Err(AdapterError::PaidContent {
+                platform: FIXTURE_PLATFORM,
+                work_id: WorkId::new(format!("fixture-{id}")),
+            }),
+            // The precise deferred copy: a collection link is recognized
+            // but offered only by the batch version.
+            "collection" => Err(AdapterError::DeferredTarget {
+                platform: FIXTURE_PLATFORM,
+                url: url.to_owned(),
+                category: crate::platform::contract::DeferredCategory::Collection,
+                target_id: id.to_owned(),
+            }),
+            "music" => Err(AdapterError::DeferredTarget {
+                platform: FIXTURE_PLATFORM,
+                url: url.to_owned(),
+                category: crate::platform::contract::DeferredCategory::MusicPage,
+                target_id: id.to_owned(),
+            }),
+            _ => Err(AdapterError::UnsupportedLink {
+                url: url.to_owned(),
+            }),
+        }
+    }
+
+    async fn fetch_work_meta(
+        &self,
+        work_id: &WorkId,
+        _session: Option<&AdapterSession>,
+    ) -> Result<WorkMeta, AdapterError> {
+        let id = work_id.as_str().to_owned();
+        let (title, work_type): (String, WorkType) = if id.contains("gallery") {
+            ("fixture 图集样例".to_owned(), WorkType::ImageGallery)
+        } else {
+            ("fixture 视频样例".to_owned(), WorkType::Video)
+        };
+        let media = match work_type {
+            WorkType::Video => {
+                // Two tiers, unwatermarked first — the quality selector's
+                // fixture; the trickling stream keeps 进行中 alive.
+                vec![
+                    MediaResource {
+                        kind: MediaKind::Video,
+                        url: format!("{}/media/demo-1080.mp4", self.base),
+                        quality: Some("1080p".to_owned()),
+                        position: None,
+                        watermarked: false,
+                    },
+                    MediaResource {
+                        kind: MediaKind::Video,
+                        url: format!("{}/media/demo-720.mp4", self.base),
+                        quality: Some("720p".to_owned()),
+                        position: None,
+                        watermarked: true,
+                    },
+                ]
+            }
+            WorkType::ImageGallery | WorkType::Image => (1..=3)
+                .map(|position| MediaResource {
+                    kind: MediaKind::Image,
+                    url: format!("{}/media/demo-{position}.jpg", self.base),
+                    quality: None,
+                    position: Some(position),
+                    watermarked: false,
+                })
+                .collect(),
+            // This arm is unreachable (work_type is one of the two
+            // shapes above), but the compiler cannot see it.
+            #[allow(unreachable_patterns)]
+            _ => Vec::new(),
+        };
+        Ok(WorkMeta {
+            platform: FIXTURE_PLATFORM,
+            work_id: work_id.clone(),
+            work_type,
+            author: AuthorMeta {
+                author_id: AuthorId::new("fixture-author-sec-uid"),
+                nickname: "fixture 作者".to_owned(),
+                avatar_url: Some(format!("{}/avatar.jpg", self.base)),
+            },
+            title: Some(title),
+            description: Some("fixture description".to_owned()),
+            cover_url: Some(format!("{}/cover.jpg", self.base)),
+            published_at: Some(1_733_241_600),
+            media,
+            raw_json: Some(AuditPayload::new("{\"fixture\":true}")),
+        })
+    }
+
+    async fn list_page(
+        &self,
+        _target: &ListRequest,
+        _cursor: Option<PageCursor>,
+        _session: Option<&AdapterSession>,
+    ) -> Result<PageBatch, AdapterError> {
+        // Batch scope is Phase 2 — the fixture offers no listings either.
+        Err(AdapterError::UnsupportedLink {
+            url: "https://fixture.local/".to_owned(),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The loopback media server
+// ---------------------------------------------------------------------------
+
+/// A generated JPEG body: the smallest valid JFIF (a 1×1 gray pixel) —
+/// enough for the preview card's cover/avatar to render an image.
+fn tiny_jpeg() -> Vec<u8> {
+    vec![
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x28, 0x1C, 0x1E, 0x23, 0x1E,
+        0x1C, 0x28, 0x23, 0x1E, 0x23, 0x2A, 0x2A, 0x2F, 0x33, 0x33, 0x2F, 0x2A, 0x28, 0x32, 0x3C,
+        0x46, 0x3E, 0x3C, 0x32, 0x3E, 0x46, 0x50, 0x53, 0x50, 0x46, 0x3C, 0x4B, 0x62, 0x6C, 0x62,
+        0x4B, 0x5D, 0x76, 0x87, 0x76, 0x5D, 0x66, 0x91, 0xB2, 0x91, 0x66, 0x66, 0x78, 0x9A, 0xA8,
+        0x9A, 0x78, 0x66, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11,
+        0x00, 0xFF, 0xC4, 0x00, 0x1F, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
+        0x08, 0x09, 0x0A, 0x0B, 0xFF, 0xC4, 0x00, 0xB5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02,
+        0x04, 0x03, 0x05, 0x05, 0x04, 0x04, 0x00, 0x00, 0x01, 0x7D, 0x01, 0x02, 0x03, 0x00, 0x04,
+        0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32,
+        0x81, 0x91, 0xA1, 0x08, 0x23, 0x42, 0xB1, 0xC1, 0x15, 0x52, 0xD1, 0xF0, 0x24, 0x33, 0x62,
+        0x72, 0x82, 0x09, 0x0A, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A,
+        0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3A, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4A,
+        0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5A, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69,
+        0x6A, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88,
+        0x89, 0x8A, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9A, 0xA2, 0xA3, 0xA4, 0xA5,
+        0xA6, 0xA7, 0xA8, 0xA9, 0xAA, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8, 0xB9, 0xBA, 0xC2,
+        0xC3, 0xC4, 0xC5, 0xC6, 0xC7, 0xC8, 0xC9, 0xCA, 0xD2, 0xD3, 0xD4, 0xD5, 0xD6, 0xD7, 0xD8,
+        0xD9, 0xDA, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0xE8, 0xE9, 0xEA, 0xF1, 0xF2, 0xF3,
+        0xF4, 0xF5, 0xF6, 0xF7, 0xF8, 0xF9, 0xFA, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00,
+        0x3F, 0x00, 0x7B, 0x9E, 0xDF, 0xFF, 0xD9,
+    ]
+}
+
+/// The trickling media body: a 2 MiB pseudo-stream that the downloader
+/// keeps reading for ~5 s (32 × 64 KiB chunks at 150 ms) — the 进行中
+/// screenshot's subject.
+fn trickled_body() -> Vec<u8> {
+    // A fake but varied MP4-ish payload: a repeating 251-byte pattern
+    // so the body is not one long zero run (compression/entropy is
+    // irrelevant here; the bytes only need to exist on disk).
+    (0..2 * 1024 * 1024).map(|i| (i % 251) as u8).collect()
+}
+
+/// Serves one HTTP request off the fixture's route table.
+async fn serve_connection(mut stream: TcpStream) {
+    let mut buf = [0u8; 4096];
+    if stream.read(&mut buf).await.unwrap_or(0) == 0 {
+        return;
+    }
+    let request = String::from_utf8_lossy(&buf);
+    let path = request
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .unwrap_or("/")
+        .to_owned();
+
+    let (content_type, body): (&str, Vec<u8>) = if path.starts_with("/media/demo-") {
+        ("video/mp4", trickled_body())
+    } else if path.ends_with(".jpg") {
+        ("image/jpeg", tiny_jpeg())
+    } else {
+        ("application/octet-stream", Vec::new())
+    };
+    let head = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    if stream.write_all(head.as_bytes()).await.is_err() {
+        return;
+    }
+    if path.starts_with("/media/demo-") {
+        // Trickle: hold the download in-flight long enough to observe
+        // the byte progress (进行中) — 64 KiB every 150 ms ≈ 5 s.
+        for chunk in body.chunks(64 * 1024) {
+            if stream.write_all(chunk).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    } else {
+        let _ = stream.write_all(&body).await;
+    }
+    let _ = stream.shutdown().await;
+}
+
+/// Starts the fixture media server on an ephemeral loopback port and
+/// returns its base URL (`http://localhost:<port>` — AGENTS.md: "use
+/// localhost, not 127.0.0.1" for browser tests; the WebView loads the
+/// fixture links whose media URLs point here).
+pub async fn start_media_server() -> String {
+    let listener = TcpListener::bind("localhost:0")
+        .await
+        .expect("the fixture media server binds an ephemeral loopback port");
+    let port = listener
+        .local_addr()
+        .expect("the listener is bound, so its address is known")
+        .port();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let (stream, _) = match listener.accept().await {
+                Ok(accepted) => accepted,
+                Err(_) => continue,
+            };
+            tauri::async_runtime::spawn(serve_connection(stream));
+        }
+    });
+    format!("http://localhost:{port}")
+}
+
+/// Wires the fixture lane into a registry: registers the fixture adapter
+/// over `base` (the running media server's URL). Called from the engine
+/// wiring, debug builds only (see [`enabled`]).
+pub fn register(registry: &mut AdapterRegistry, base: String) {
+    registry.register(Box::new(FixtureAdapter { base }));
+}

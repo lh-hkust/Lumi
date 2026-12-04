@@ -8,8 +8,12 @@
 //! variants (`get_setting_i64` / `set_setting_i64`) and the read-only
 //! `get_log_directory` for the settings page; T 1.8 adds the
 //! single-work pipeline commands (`start_single_work` and the run-state
-//! queries — `acquisition`).
+//! queries — `acquisition`); T 1.9 adds the smart-bar trio
+//! (`preview_work` / `preview_naming` / `reveal_path` — `acquisition`)
+//! and the account login pair (`open_login_window` / `list_accounts` —
+//! `account`).
 
+pub mod account;
 pub mod acquisition;
 pub mod logging;
 pub mod settings;

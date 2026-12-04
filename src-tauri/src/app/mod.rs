@@ -10,6 +10,7 @@
 //! `shell.close_behavior`, FR-SH-02); the exit-guard every quit path
 //! consults lives in [`shutdown`].
 
+pub mod fixture;
 pub mod logging;
 pub mod shutdown;
 pub mod single_instance;
@@ -32,9 +33,11 @@ pub fn run() {
         .plugin(single_instance::plugin())
         // Fixed init order inside setup: logging → config → tray (see
         // startup.rs), then settings-driven logging tuning, then the
-        // acquisition engine (T 1.8).
+        // acquisition engine (T 1.8), then the account login surface
+        // (T 1.9).
         .setup(init_app_state)
-        // Close-to-tray (FR-SH-02): the app owns the window-close outcome.
+        // Close-to-tray (FR-SH-02) for the main window; abort detection
+        // (J4-E) for the login window — the app owns both outcomes.
         .on_window_event(route_window_event)
         .invoke_handler(tauri::generate_handler![
             crate::ui::settings::get_setting,
@@ -45,7 +48,14 @@ pub fn run() {
             crate::ui::tray::refresh_tray_menu,
             crate::ui::acquisition::start_single_work,
             crate::ui::acquisition::get_work_status,
-            crate::ui::acquisition::list_work_runs
+            crate::ui::acquisition::list_work_runs,
+            crate::ui::acquisition::preview_work,
+            crate::ui::acquisition::preview_naming,
+            crate::ui::acquisition::reveal_path,
+            #[cfg(debug_assertions)]
+            crate::ui::acquisition::dev_inject_smart_bar_url,
+            crate::ui::account::open_login_window,
+            crate::ui::account::list_accounts
         ])
         .run(tauri::generate_context!())
         .expect("error while running the LumiCatch application");
@@ -59,10 +69,12 @@ pub fn run() {
 /// settings-driven logging tuning (`log.level`, retention sweep) that
 /// runs between config and tray. T 1.8 appends the acquisition engine
 /// as the last step (see [`init_engine_state`]) — it needs the settings
-/// store the config step just injected.
+/// store the config step just injected — and T 1.9 appends the account
+/// login surface (see [`init_account_state`]).
 fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     startup::run_startup_sequence(app.handle())?;
-    init_engine_state(app)
+    init_engine_state(app)?;
+    init_account_state(app)
 }
 
 /// The T 1.8 engine wiring: assembles the acquisition engine (the
@@ -109,6 +121,15 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
 
     let mut registry = crate::platform::AdapterRegistry::new();
     registry.register(Box::new(crate::platform::douyin::DouyinAdapter::new()));
+    // T 1.9's dev fixture lane (LUMICATCH_DEV_FIXTURES=1, debug builds
+    // only): a second platform adapter plus a loopback media server
+    // driving the real preview/download chains for the L4 screenshots —
+    // the platform-plugin extension point used exactly as designed.
+    if fixture::enabled() {
+        let base = tauri::async_runtime::block_on(fixture::start_media_server());
+        fixture::register(&mut registry, base.clone());
+        tracing::info!(%base, "dev fixture lane registered (LUMICATCH_DEV_FIXTURES=1)");
+    }
     let downloader = crate::storage::download::StreamingDownloader::new(Default::default())?;
 
     let engine = Arc::new(crate::core::acquisition::WorkEngine::new(
@@ -119,6 +140,88 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
     ));
     spawn_progress_forwarder(handle.clone(), Arc::clone(&engine));
     app.manage(engine);
+    Ok(())
+}
+
+/// The T 1.9 account-login wiring: opens the account service (the
+/// ciphertext store + the vault-derived cipher) and the login window's
+/// close-watch signal as managed state for the login commands.
+///
+/// Degrades instead of failing startup (the AGENTS.md startup rule): a
+/// vault failure leaves the account surface unavailable —
+/// `open_login_window` answers its readable error — while the rest of
+/// the app (whose M1 path never needs a login; see the phase risk
+/// note) starts normally. The account database is the same
+/// `lumicatch.db` file the engine wiring opened (WAL — concurrent
+/// connections are the mode).
+fn init_account_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle();
+    app.manage(crate::account::LoginWatch::default());
+    let data_dir = handle
+        .path()
+        .app_data_dir()
+        .map_err(|error| format!("failed to resolve the application data directory: {error}"))?;
+    // Option, always managed: a vault failure degrades the account
+    // surface (the login command's readable error) instead of taking
+    // the app down.
+    let service = match crate::account::AccountService::init(&data_dir.join(ENGINE_DB_FILE_NAME)) {
+        Ok(service) => Some(Arc::new(service)),
+        Err(error) => {
+            tracing::error!("the account login surface is unavailable: {error}");
+            None
+        }
+    };
+    app.manage(service);
+    // The mock login page (debug builds, LUMICATCH_MOCK_LOGIN=1): serve
+    // the FR-AC-01 fixture page on loopback and point the login window
+    // at it — the dev run's login verification without platform
+    // traffic (see `account::mock_login`).
+    #[cfg(debug_assertions)]
+    if std::env::var("LUMICATCH_MOCK_LOGIN").ok().as_deref() == Some("1") {
+        let url = tauri::async_runtime::block_on(crate::account::login::start_mock_login_page());
+        if let Some(url) = url {
+            std::env::set_var("LUMICATCH_LOGIN_URL", url.as_str());
+            tracing::info!(%url, "mock login page served (LUMICATCH_MOCK_LOGIN=1)");
+        }
+    }
+
+    // Dev-only L4 screenshot automation (LUMICATCH_DEV_SCREENSHOT=preview
+    // |progress): after a short delay, navigate the main window to the
+    // fixture URL that triggers the preview flow (and for `progress`,
+    // the full collect — preview → start — so the in-progress row
+    // appears for the screenshot).
+    #[cfg(debug_assertions)]
+    if let Ok(mode) = std::env::var("LUMICATCH_DEV_SCREENSHOT") {
+        if mode == "preview" || mode == "progress" {
+            let handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                if let Some(window) = handle.get_webview_window(single_instance::MAIN_WINDOW_LABEL)
+                {
+                    let current = window.url().unwrap_or_else(|_| {
+                        url::Url::parse("http://localhost:1420/").expect("the fallback URL parses")
+                    });
+                    let mut target = current;
+                    target.query_pairs_mut().clear();
+                    // `preview` mode triggers preview only; `progress`
+                    // triggers the full collect (preview → start).
+                    let param = if mode == "progress" {
+                        "collect"
+                    } else {
+                        "preview"
+                    };
+                    target
+                        .query_pairs_mut()
+                        .append_pair(param, "https://fixture.local/video/demo");
+                    let _ = window.eval(format!(
+                        "window.location.href = '{}';",
+                        target.as_str().replace('\'', "\\'")
+                    ));
+                    tracing::info!(%mode, "dev screenshot: navigated to URL");
+                }
+            });
+        }
+    }
     Ok(())
 }
 
@@ -156,14 +259,29 @@ fn spawn_progress_forwarder<R: Runtime>(
 /// file name is part of the on-disk contract.
 const ENGINE_DB_FILE_NAME: &str = "lumicatch.db";
 
-/// Window-event router: close-to-tray for the main window.
+/// Window-event router: close-to-tray for the main window, abort
+/// detection for the login window.
 ///
-/// Only `CloseRequested` on the main window is intercepted. The default
-/// close (destroy the window, then exit with no windows left) is always
-/// prevented — the outcome is the tray module's decision, read from the
-/// `shell.close_behavior` setting at close time. Every other window (and
-/// every other event) keeps Tauri's default behavior.
+/// * `CloseRequested` on the **main** window is intercepted — the
+///   outcome is the tray module's decision, read from the
+///   `shell.close_behavior` setting at close time (FR-SH-02).
+/// * `Destroyed` on the **login** window marks the login watch's close
+///   signal (J4-E 放弃登录 → aborted, no ghost account). The signal is
+///   advisory: a destroy racing the detector's success arm changes
+///   nothing — the detection already returned, and aborting an already
+///   landed login is impossible by construction.
+/// * Every other window (and every other event) keeps Tauri's default
+///   behavior.
 fn route_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    if window.label() == crate::account::LOGIN_WINDOW_LABEL {
+        if let tauri::WindowEvent::Destroyed = event {
+            window
+                .app_handle()
+                .state::<crate::account::LoginWatch>()
+                .mark_closed();
+        }
+        return;
+    }
     if window.label() != single_instance::MAIN_WINDOW_LABEL {
         return;
     }

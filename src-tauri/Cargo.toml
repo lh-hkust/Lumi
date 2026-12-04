@@ -175,6 +175,28 @@ serde_json = "~1"
 # tauri — this line only adds the lumicatch→serde edge, no new crates.
 serde = { version = "~1", features = ["derive"] }
 
+# --- T 1.9 account login (FR-AC-01): Cookie encryption at rest ---
+# INV-ACC-02: every account record is independently encrypted with a key
+# derived (HKDF-SHA256) from a per-install master key stored in the OS
+# credential vault — Windows Credential Manager via the keyring crate.
+#   - keyring ~3.6: 4.x raises its MSRV to 1.88, above this repo's
+#     declared `rust-version = "1.77.2"` (the actual toolchain is
+#     rustc 1.87), hence the ~3.6 pin; "windows-native" turns on the
+#     Windows Credential Manager store (M1's target platform — other
+#     platforms add their own native feature later).
+#   - aes-gcm / hkdf / sha2 (RustCrypto, MSRV ≤1.65): AES-256-GCM
+#     sealing per account record + HKDF-SHA256 per-record key derivation.
+keyring = { version = "~3.6", features = ["windows-native"] }
+aes-gcm = "~0.10"
+hkdf = "~0.12"
+sha2 = "~0.10"
+
+# Account identifiers (domain model: account_id is a UUID). Already
+# resolved in the lock through tauri, so this line only adds the
+# lumicatch→uuid edge; the v4 feature needs getrandom, also already in
+# the lock.
+uuid = { version = "~1.20", features = ["v4"] }
+
 tauri-plugin-autostart = "~2.5"
 tauri-plugin-updater = "~2.12"
 tauri-plugin-notification = "~2.4"

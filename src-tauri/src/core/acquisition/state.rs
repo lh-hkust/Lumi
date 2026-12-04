@@ -332,7 +332,9 @@ fn evict_finished(table: &mut RunTable) {
 /// cross-run gate; registration itself is serialized by the library's
 /// own locking.
 pub struct WorkEngine {
-    registry: Arc<AdapterRegistry>,
+    /// The adapter registry — shared with the preview entry (same
+    /// parse + collect route, no download half).
+    pub(crate) registry: Arc<AdapterRegistry>,
     downloader: Arc<StreamingDownloader>,
     library: Arc<LibraryStore>,
     options_source: Arc<dyn OptionsSource>,
@@ -362,6 +364,13 @@ impl WorkEngine {
     /// IPC layer forwards as `run_progress` events).
     pub fn subscribe(&self) -> broadcast::Receiver<WorkRunSnapshot> {
         self.hub.subscribe()
+    }
+
+    /// The configured library root — the base the IPC layer resolves
+    /// user-facing reveal requests against (T 1.9's 打开文件夹). Read
+    /// only; placement decisions stay inside the pipeline.
+    pub fn library_root(&self) -> &std::path::Path {
+        self.library.library_root()
     }
 
     /// One run's snapshot; `None` for an unknown (or evicted) id.
