@@ -8,7 +8,7 @@ import {
   type Dispatch,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { LoaderCircleIcon } from "lucide-react";
 
 import { AppBadge } from "@/components/app/app-badge";
@@ -34,6 +34,7 @@ import {
   SWITCH_ROWS,
 } from "@/lib/journey-copy";
 import {
+  enterAction,
   formatBytes,
   initialJourneyState,
   isTerminalStatus,
@@ -177,7 +178,11 @@ export function LibraryPage() {
 
   const startCollect = useCallback(
     (url: string, card: PreviewCard | null) => {
-      startSingleWork(url, state.options)
+      // T 2.7 (review item 1): the card's title seeds the task row — the run
+      // rows (the library page's strip and the task center) render it
+      // instead of the raw url.
+      const displayName = card?.title?.trim() || null;
+      startSingleWork(url, state.options, displayName)
         .then((runId) => {
           dispatch({ type: "collect-started", runId, card });
         })
@@ -200,7 +205,9 @@ export function LibraryPage() {
     const mode = isVariantProbe(probe) ? "author_posts" : selectedMode;
     const title = probeTitle(probe, url);
     dispatch({ type: "create-submitted" });
-    createListTask(url, mode, state.options)
+    // T 2.7 (review item 1): the probe title seeds the task row — the task
+    // center's run rows render it instead of the reference id.
+    createListTask(url, mode, state.options, title)
       .then((start) => {
         dispatch({
           type: "create-resolved",
@@ -289,6 +296,22 @@ export function LibraryPage() {
         });
     }
   }, [startPreview, startCollect]);
+
+  // — the smart-bar focus request (the tasks empty state's button,
+  // feedback §3): the task center navigates here with `?focus=bar`
+  // when its empty state's focus-the-smart-bar button fires; the mount
+  // effect focuses the bar once and clears the param. The query lives
+  // inside the hash (hash routing), so the router's own search
+  // params — not window.location.search — are the parsed source.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const focusFired = useRef(false);
+  useEffect(() => {
+    if (focusFired.current || searchParams.get("focus") !== "bar") return;
+    focusFired.current = true;
+    const input = document.querySelector<HTMLInputElement>("[data-journey-input]");
+    input?.focus();
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   // — the progress feed: the run_progress domain event, plus the
   // retained runs on mount (a page reopened mid-download shows its rows).
@@ -390,15 +413,32 @@ export function LibraryPage() {
 
   // — the smart bar's Enter (J1 step 2a: the ≤2-interaction success
   // judgment — paste + Enter): Enter on a previewed link collects with
-  // the drawer's options; Enter on anything else previews it first.
+  // the drawer's options; Enter on the J2 author card triggers the
+  // create (the form's primary action — T 2.7's review item 6: never a
+  // preview→deferred→probe re-walk for the same link); anything else
+  // previews the input. The decision is the pure `enterAction`.
   const handleEnter = useCallback(() => {
-    const url = state.input.trim();
-    if (state.bar.kind === "previewed" && state.bar.url === url) {
-      startCollect(url, state.bar.card);
-      return;
+    switch (enterAction(state, state.input)) {
+      case "collect":
+        if (state.bar.kind === "previewed") {
+          startCollect(state.bar.url, state.bar.card);
+        }
+        return;
+      case "create":
+        startBatchCreate();
+        return;
+      case "reprobe":
+        if (state.bar.kind === "listing-rejected") {
+          startListingProbe(state.bar.url);
+        }
+        return;
+      case "preview":
+        startPreview(state.input.trim());
+        return;
+      case "none":
+        return;
     }
-    if (url) startPreview(url);
-  }, [state.input, state.bar, startCollect, startPreview]);
+  }, [state, startCollect, startPreview, startBatchCreate, startListingProbe]);
 
   const activeRows = state.runs.filter((run) => !isTerminalStatus(run.status));
   const failedRows = state.runs.filter((run) => run.status.phase === "failed");

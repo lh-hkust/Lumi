@@ -48,10 +48,9 @@ use lumicatch_lib::core::acquisition::{
     DownloadOptions, ListingFilters, OptionsSource, WorkEngine,
 };
 use lumicatch_lib::platform::{
-    AdapterError, AdapterRegistry, AdapterSession, AuthorId, AuthorMeta, AuthorProfile,
-    CapabilityFlags, ListId, ListRequest, ListingVariant, MediaKind, MediaResource, PageBatch,
-    PageCursor, ParsedTarget, PlatformAdapter, PlatformId, TargetKind, TargetRef, WorkId, WorkMeta,
-    WorkType,
+    AdapterError, AdapterRegistry, AdapterSession, AuthorId, AuthorMeta, CapabilityFlags, ListId,
+    ListRequest, ListingVariant, MediaKind, MediaResource, PageBatch, PageCursor, ParsedTarget,
+    PlatformAdapter, PlatformId, TargetKind, TargetRef, WorkId, WorkMeta, WorkType,
 };
 use lumicatch_lib::storage::database::Database;
 use lumicatch_lib::storage::download::{DownloaderConfig, StreamingDownloader};
@@ -102,6 +101,7 @@ impl J2Adapter {
                 author_id: AuthorId::new("a-1"),
                 nickname: "Mock Author".to_owned(),
                 avatar_url: Some(format!("{}/avatar.jpg", self.base)),
+                bio: None,
             },
             title: Some(format!("work {work_id}")),
             description: None,
@@ -246,10 +246,13 @@ impl PlatformAdapter for J2Adapter {
     }
 }
 
-/// The `bio://` mock: the fixture lane's stance — a
-/// `fetch_author_profile` override serving the complete card
-/// (nickname/avatar/bio) — pinning the bio-carrying DTO beside the
-/// derived one.
+/// The `bio://` mock: the bio-carrying stance since T 2.7 — the
+/// listing entries' author block carries the bio (the aweme author
+/// object's `signature` → `AuthorMeta::bio`, the douyin lane's real
+/// path), and the probe's page-derived profile surfaces it. The old
+/// `fetch_author_profile` override stance is gone with the probe's
+/// page reuse (挂账 5): the profile derives from the one posts page
+/// the probe already fetched.
 struct BioAdapter;
 
 #[async_trait]
@@ -298,26 +301,36 @@ impl PlatformAdapter for BioAdapter {
 
     async fn list_page(
         &self,
-        _target: &ListRequest,
+        target: &ListRequest,
         _cursor: Option<PageCursor>,
         _session: Option<&AdapterSession>,
     ) -> Result<PageBatch, AdapterError> {
+        // One item whose author block carries the bio — the probe's
+        // page-derived profile reads exactly this (nickname + avatar +
+        // bio).
+        let author_id = target
+            .author_id
+            .clone()
+            .unwrap_or_else(|| AuthorId::new("a-9"));
         Ok(PageBatch {
-            items: Vec::new(),
+            items: vec![WorkMeta {
+                platform: PLATFORM_BIO,
+                work_id: WorkId::new("bio-work-1"),
+                work_type: WorkType::Video,
+                author: AuthorMeta {
+                    author_id,
+                    nickname: "Bio Author".to_owned(),
+                    avatar_url: None,
+                    bio: Some("the bio the card renders".to_owned()),
+                },
+                title: Some("bio work".to_owned()),
+                description: None,
+                cover_url: None,
+                published_at: None,
+                media: Vec::new(),
+                raw_json: None,
+            }],
             next_cursor: None,
-        })
-    }
-
-    async fn fetch_author_profile(
-        &self,
-        author_id: &AuthorId,
-        _session: Option<&AdapterSession>,
-    ) -> Result<AuthorProfile, AdapterError> {
-        Ok(AuthorProfile {
-            author_id: author_id.clone(),
-            nickname: "Bio Author".to_owned(),
-            avatar_url: None,
-            bio: Some("the bio the card renders".to_owned()),
         })
     }
 }
@@ -576,6 +589,7 @@ fn ipc_create_list_task_persists_the_mode_and_starts_the_run() {
             "j2://author/a-1".to_owned(),
             "author_likes".to_owned(),
             Some(options.clone()),
+            None,
         )
         .await
         .expect("the create resolves");
@@ -614,6 +628,7 @@ fn ipc_create_list_task_variant_uses_posts_semantics() {
             "j2://collection/g-9".to_owned(),
             "author_posts".to_owned(),
             None,
+            None,
         )
         .await
         .expect("the variant create resolves");
@@ -641,6 +656,7 @@ fn ipc_create_list_task_rejects_unknown_mode_codes() {
             harness.app.handle().clone(),
             "j2://author/a-1".to_owned(),
             "not-a-mode".to_owned(),
+            None,
             None,
         )
         .await
@@ -678,6 +694,7 @@ fn ipc_create_list_task_surfaces_the_empty_switch_snapshot() {
             "j2://author/a-1".to_owned(),
             "author_posts".to_owned(),
             Some(options),
+            None,
         )
         .await
         .expect_err("the empty snapshot refuses");

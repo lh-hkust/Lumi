@@ -1,0 +1,173 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+
+import {
+  createHeightModel,
+  offsetY,
+  resizeHeightModel,
+  setMeasuredHeight,
+  totalHeight,
+  visibleWindow,
+  type HeightModel,
+} from "@/lib/virtual-list";
+
+/**
+ * The windowed list container (T 2.8's core, T 2.7's reuse — IA-03):
+ * a scroll element, a spacer of the modeled total height, and
+ * absolutely-positioned rows for the visible window only
+ * (`visibleWindow` IS the mount set). Rows are measured through a
+ * ResizeObserver — a measured height shifts only the offsets after
+ * it. Scroll updates run rAF-throttled and re-render the window
+ * wrappers; the row contents themselves are memoized components, so
+ * scrolling moves rows without re-rendering them (partial updates:
+ * positions move, contents stay memoized).
+ *
+ * Extracted from `library-browser.tsx` when the task center needed the
+ * same scroller (T 2.7): one implementation, two consumers. The
+ * `scrollAttribute` prop names the data attribute the consumer's
+ * probes target (`data-browse-scroll` for the library, a tasks-side
+ * attribute for the task center).
+ */
+export function VirtualScroller({
+  resetKey,
+  rowCount,
+  estimatedRowHeight,
+  overscan,
+  renderRow,
+  onViewportWidth,
+  footer,
+  scrollAttribute,
+}: {
+  /** Changing this (the view switch) rebuilds the height model — different row semantics. */
+  resetKey: string;
+  rowCount: number;
+  estimatedRowHeight: number;
+  overscan: number;
+  renderRow: (index: number) => ReactNode;
+  onViewportWidth: (width: number) => void;
+  footer: ReactNode;
+  /** The scroller container's data attribute name (probe targeting). */
+  scrollAttribute?: string;
+}) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const modelRef = useRef<ScrollerModel>({
+    ...createHeightModel(0, estimatedRowHeight),
+    resetKey,
+  });
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewport, setViewport] = useState(0);
+  const [revision, setRevision] = useState(0);
+  const rafPending = useRef<number | null>(null);
+
+  // Rebuild/resize the model as the rows change. Idempotent per render
+  // (the same inputs rebuild the same model), so Strict Mode's double
+  // render is safe.
+  if (modelRef.current.resetKey !== resetKey || modelRef.current.count !== rowCount) {
+    const previous = modelRef.current;
+    modelRef.current =
+      previous.resetKey !== resetKey || previous.count === 0
+        ? { ...createHeightModel(rowCount, estimatedRowHeight), resetKey }
+        : { ...resizeHeightModel(previous, rowCount, estimatedRowHeight), resetKey };
+  }
+  const model = modelRef.current;
+
+  // The container's size: the viewport height for the window, the width
+  // for the grid's column count.
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const observer = new ResizeObserver(() => {
+      setViewport(container.clientHeight);
+      onViewportWidth(container.clientWidth);
+    });
+    observer.observe(container);
+    setViewport(container.clientHeight);
+    onViewportWidth(container.clientWidth);
+    return () => observer.disconnect();
+  }, [onViewportWidth]);
+
+  // The scroll: rAF-throttled — one window update per frame at most.
+  const handleScroll = useCallback(() => {
+    if (rafPending.current !== null) return;
+    rafPending.current = window.requestAnimationFrame(() => {
+      rafPending.current = null;
+      const container = containerRef.current;
+      if (container) setScrollTop(container.scrollTop);
+    });
+  }, []);
+  useEffect(
+    () => () => {
+      if (rafPending.current !== null) window.cancelAnimationFrame(rafPending.current);
+    },
+    [],
+  );
+
+  // The row measurement: heights flow back into the model; a change
+  // shifts only the offsets after the row (the suffix recompute).
+  const win = visibleWindow(model, scrollTop, viewport, overscan);
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-vrow]"));
+    if (rows.length === 0) return;
+    const observer = new ResizeObserver((records) => {
+      let changed = false;
+      for (const record of records) {
+        const element = record.target as HTMLElement;
+        const index = Number(element.dataset.vrow);
+        if (Number.isInteger(index)) {
+          changed = setMeasuredHeight(modelRef.current, index, element.offsetHeight) || changed;
+        }
+      }
+      if (changed) setRevision((value) => value + 1);
+    });
+    for (const row of rows) observer.observe(row);
+    return () => observer.disconnect();
+    // Re-observe whenever the window's membership changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [win.start, win.end, rowCount, resetKey, revision]);
+
+  const rows: ReactNode[] = [];
+  for (let index = win.start; index < win.end; index += 1) {
+    rows.push(
+      <div
+        key={index}
+        data-vrow={index}
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          transform: `translateY(${offsetY(model, index)}px)`,
+        }}
+      >
+        {renderRow(index)}
+      </div>,
+    );
+  }
+
+  return (
+    <div
+      ref={containerRef}
+      onScroll={handleScroll}
+      className="relative min-h-0 flex-1 overflow-y-auto"
+      {...(scrollAttribute ? { [scrollAttribute]: "true" } : {})}
+    >
+      <div style={{ height: totalHeight(model) }} aria-hidden="true" />
+      {rows}
+      {footer}
+    </div>
+  );
+}
+
+/** The scroller's height model plus the row-semantics reset key. */
+interface ScrollerModel extends HeightModel {
+  /** The `resetKey` the model was built under (the view switch). */
+  resetKey: string;
+}

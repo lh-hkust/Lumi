@@ -177,6 +177,7 @@ mod tests {
                     author_id: AuthorId::new("sec-uid-1"),
                     nickname: "作者示例".to_owned(),
                     avatar_url: Some("https://cdn.mock.example/avatar.jpg".to_owned()),
+                    bio: None,
                 },
                 title: Some("图集标题示例".to_owned()),
                 description: None,

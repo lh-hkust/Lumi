@@ -112,16 +112,21 @@ pub trait PlatformAdapter: Send + Sync {
     /// Collects one author's profile (T 2.6, J2 step 1's 作者信息卡:
     /// 头像/昵称/简介) — the J2 probe path's best-effort side answer.
     /// The default derives it from the author's posts listing first
-    /// page: an author with any public work answers nickname/avatar
-    /// there (a page whose every entry refused normalization still
-    /// carries the author in its identity stub). A bio is not derivable
-    /// from a listing item — adapters with a profile-shaped response
-    /// (douyin's aweme author object carries `signature`) override this
-    /// to surface one. An author whose listing answers empty (no public
+    /// page: an author with any public work answers
+    /// nickname/avatar/bio there (the entry's [`AuthorMeta`] — douyin's
+    /// aweme author object carries the bio as `signature`, surfaced
+    /// since T 2.7). An author whose listing answers empty (no public
     /// works, or the page's author info missing) is
     /// [`AdapterError::TargetNotFound`]: the probe maps that to
     /// "no profile" and the card falls back to the reference id, never
     /// failing the mode probes it rides beside.
+    ///
+    /// **The J2 probe does not call this on the happy path** (T 2.7's
+    /// reuse fix, 挂账 5): `probe_modes` already fetched the posts first
+    /// page for the posts tab's visibility answer, so it derives the
+    /// profile from that one page directly — this method is the
+    /// fallback (the posts page refused or the platform declares no
+    /// posts) and the standalone entry for any future non-probe caller.
     ///
     /// Sessions follow the per-call rule: the J2 probe is the
     /// creation-time gate on the public path, so this is called without
@@ -148,7 +153,7 @@ pub trait PlatformAdapter: Send + Sync {
             author_id: first.author.author_id.clone(),
             nickname: first.author.nickname.clone(),
             avatar_url: first.author.avatar_url.clone(),
-            bio: None,
+            bio: first.author.bio.clone(),
         })
     }
 }

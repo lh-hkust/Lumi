@@ -61,6 +61,9 @@ impl From<PipelineError> for CommandError {
 /// the options snapshot (the explicit one, or the global defaults
 /// sampled at this creation moment), and spawns the pipeline. Returns
 /// the run id the progress events and status queries address.
+/// `display_name` (T 2.7, 挂账 1) seeds the task row's title — the J1
+/// flow passes the preview card's work title; `null` leaves the row
+/// unnamed (the fallback chain resolves it at read time).
 ///
 /// Generic over the runtime so tests can direct-call the command with
 /// the mock runtime while the app registers it with Wry.
@@ -69,10 +72,11 @@ pub async fn start_single_work<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     url: String,
     options: Option<DownloadOptions>,
+    display_name: Option<String>,
 ) -> Result<RunId, CommandError> {
     let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
     engine
-        .start_single_work(&url, options)
+        .start_single_work(&url, options, display_name)
         .await
         .map_err(CommandError::from)
 }
@@ -141,7 +145,9 @@ pub async fn probe_listing<R: tauri::Runtime>(
 /// parse's own posts semantics), and the options snapshot to freeze
 /// (the listing filters 数量上限/时间范围 ride inside it; `None`
 /// samples the global defaults at this creation moment, exactly like
-/// `start_single_work`).
+/// `start_single_work`). `display_name` (T 2.7, 挂账 1) seeds the task
+/// row's title — the J2 flow passes the probe's author nickname or the
+/// variant page's title.
 ///
 /// Answers the ids the completion toast and the task center address;
 /// the run is already executing when this resolves (IA-01: the
@@ -152,6 +158,7 @@ pub async fn create_list_task<R: tauri::Runtime>(
     url: String,
     mode: String,
     options: Option<DownloadOptions>,
+    display_name: Option<String>,
 ) -> Result<ListTaskStart, CommandError> {
     let kind =
         crate::platform::contract::TargetKind::from_code(&mode).ok_or_else(|| CommandError {
@@ -160,7 +167,7 @@ pub async fn create_list_task<R: tauri::Runtime>(
         })?;
     let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
     engine
-        .start_list_task(&url, kind, options)
+        .start_list_task(&url, kind, options, display_name)
         .await
         .map_err(CommandError::from)
 }

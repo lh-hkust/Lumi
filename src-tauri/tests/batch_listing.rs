@@ -253,6 +253,7 @@ impl ListingMockAdapter {
                 author_id: AuthorId::new("author-1"),
                 nickname: "作者示例".to_owned(),
                 avatar_url: None,
+                bio: None,
             },
             title: Some(format!("作品 {work_id}")),
             description: None,
@@ -687,7 +688,7 @@ async fn list_task_with(harness: &Harness, url: &str, options: &DownloadOptions)
         .expect("the listing link parses");
     harness
         .engine
-        .create_list_task(url, &target, options)
+        .create_list_task(url, &target, options, None)
         .await
         .expect("the list task persists")
 }
@@ -951,7 +952,7 @@ async fn fr_dl_03_a2_mixed_listing_pages_fully_with_registration_dedup() {
     harness.adapter.set("w-old", WorkBehavior::Serve);
     let seed = harness
         .engine
-        .start_single_work("tpipe://work/w-old", None)
+        .start_single_work("tpipe://work/w-old", None, None)
         .await
         .expect("the seed work registers");
     await_run_state(&harness, seed, RunState::Succeeded).await;
@@ -1772,6 +1773,7 @@ async fn create_list_task_with_selected_mode_pages_that_mode() {
             "tpipe://author/author-1",
             &selected,
             &DownloadOptions::default(),
+            None,
         )
         .await
         .expect("the list task persists");
@@ -1935,7 +1937,7 @@ async fn j1_refused_listing_task_never_flips_into_the_batch_journey() {
         // it run-level — and never resolves the task's target.
         let run_id = harness
             .engine
-            .start_single_work(url, None)
+            .start_single_work(url, None, None)
             .await
             .unwrap_or_else(|error| panic!("the J1 entry starts the run ({url}): {error}"));
         let first = await_run_state(&harness, run_id, RunState::Failed).await;
@@ -1982,7 +1984,7 @@ async fn j1_single_work_entry_still_refuses_listing_links() {
     let harness = harness("j1-boundary").await;
     let run_id = harness
         .engine
-        .start_single_work("tpipe://author/author-1", None)
+        .start_single_work("tpipe://author/author-1", None, None)
         .await
         .expect("the J1 entry starts the run (the refusal is the run's)");
     let terminal = await_run_state(&harness, run_id, RunState::Failed).await;
@@ -2033,7 +2035,7 @@ async fn gated_single_work(harness: &Harness, work_id: &str, gate: &Arc<Notify>)
         .set(work_id, WorkBehavior::Gate(Arc::clone(gate)));
     harness
         .engine
-        .start_single_work(&format!("tpipe://work/{work_id}"), None)
+        .start_single_work(&format!("tpipe://work/{work_id}"), None, None)
         .await
         .expect("the gated run starts")
 }
@@ -2378,6 +2380,189 @@ async fn page_guard_blocks_with_the_dedicated_code() {
 }
 
 // ---------------------------------------------------------------------------
+// T 2.7 — the probe's posts-page reuse (挂账 5)
+// ---------------------------------------------------------------------------
+
+/// The J2 probe fetches the posts first page exactly ONCE (T 2.7's
+/// reuse fix): the posts tab's visibility answer and the author card's
+/// profile derivation share the one fetch — the old path fetched it
+/// twice (once through the posts probe, once through the profile
+/// derivation). The behavior tabs still fetch their own first pages:
+/// three fetches total for a three-mode probe.
+#[tokio::test]
+async fn probe_modes_fetches_the_posts_page_once() {
+    let harness = harness("probe-reuse").await;
+    let author = ListingKey::Author("author-1".to_owned(), TargetKind::AuthorPosts);
+    let likes = ListingKey::Author("author-1".to_owned(), TargetKind::AuthorLikes);
+    let collections = ListingKey::Author("author-1".to_owned(), TargetKind::AuthorCollections);
+    // One page of works per listing so the walk (if it ran) has data —
+    // the probe itself only reads the first page.
+    for key in [&author, &likes, &collections] {
+        harness.adapter.program(
+            key.clone(),
+            vec![ListingStep::Page {
+                works: vec![
+                    ("w-1".to_owned(), 1_733_241_600),
+                    ("w-2".to_owned(), 1_733_231_600),
+                ],
+                next: None,
+            }],
+        );
+    }
+
+    let probe = harness
+        .engine
+        .probe_modes("tpipe://author/author-1")
+        .await
+        .expect("the author link probes");
+    assert_eq!(probe.modes.len(), 3);
+    assert!(probe.modes.iter().all(|mode| mode.refusal.is_none()));
+
+    // The reuse invariant: the posts listing was fetched exactly once
+    // (visibility + profile shared it), the behavior tabs once each.
+    assert_eq!(
+        harness.adapter.fetch_count(&author),
+        1,
+        "the posts first page serves both the posts tab and the profile"
+    );
+    // This mock's behavior-tab probes answer through its overridden
+    // table-driven `probe_visibility` (no page fetch) — the posts tab
+    // is the one real page the probe needed, and it was fetched once.
+    assert_eq!(harness.adapter.fetch_count(&likes), 0);
+    assert_eq!(harness.adapter.fetch_count(&collections), 0);
+
+    // The profile derived from the shared page: the first item's author
+    // (nickname, no bio — the mock's listing items carry none).
+    let profile = probe.author.expect("the derived profile");
+    assert_eq!(profile.nickname, "作者示例");
+    assert_eq!(profile.bio, None);
+}
+
+/// The probe's profile derivation surfaces the listing entries' author
+/// bio (挂账 4 — the douyin lane's real path: the aweme author object's
+/// `signature` → `AuthorMeta::bio`): a mock whose works carry a bio
+/// answers it through the same shared page, no profile-shaped override
+/// involved.
+#[tokio::test]
+async fn probe_profile_surfaces_the_listing_entry_bio() {
+    // A dedicated platform whose listing entries carry an author bio
+    // (the douyin lane's real path since T 2.7: the aweme author
+    // object's `signature` → `AuthorMeta::bio` — no profile-shaped
+    // override exists to call). The probe's shared-page derivation
+    // surfaces it.
+    struct BioAdapter {
+        base: String,
+    }
+    let server = common::MockHttpServer::start(Vec::new()).await;
+    let bio_adapter = BioAdapter {
+        base: server.url(""),
+    };
+    #[async_trait]
+    impl PlatformAdapter for BioAdapter {
+        fn platform(&self) -> PlatformId {
+            PlatformId::new("biolist")
+        }
+        fn capabilities(&self) -> &CapabilityFlags {
+            static CAPS: std::sync::OnceLock<CapabilityFlags> = std::sync::OnceLock::new();
+            CAPS.get_or_init(|| CapabilityFlags {
+                supports_author_posts: true,
+                ..CapabilityFlags::default()
+            })
+        }
+        fn can_parse(&self, url: &str) -> bool {
+            url.starts_with("biolist://")
+        }
+        async fn parse_url(&self, url: &str) -> Result<ParsedTarget, AdapterError> {
+            let id = url.strip_prefix("biolist://author/").unwrap_or_default();
+            if id.is_empty() {
+                return Err(AdapterError::UnsupportedLink {
+                    url: url.to_owned(),
+                });
+            }
+            Ok(ParsedTarget {
+                platform: self.platform(),
+                kind: TargetKind::AuthorPosts,
+                reference: TargetRef::Author {
+                    author_id: AuthorId::new(id),
+                },
+            })
+        }
+        async fn fetch_work_meta(
+            &self,
+            _work_id: &WorkId,
+            _session: Option<&AdapterSession>,
+        ) -> Result<WorkMeta, AdapterError> {
+            Err(AdapterError::UnsupportedLink {
+                url: "biolist://".to_owned(),
+            })
+        }
+        async fn list_page(
+            &self,
+            _target: &ListRequest,
+            _cursor: Option<PageCursor>,
+            _session: Option<&AdapterSession>,
+        ) -> Result<PageBatch, AdapterError> {
+            Ok(PageBatch {
+                items: vec![WorkMeta {
+                    platform: self.platform(),
+                    work_id: WorkId::new("bio-w-1"),
+                    work_type: WorkType::Video,
+                    author: AuthorMeta {
+                        author_id: AuthorId::new("bio-author"),
+                        nickname: "作者示例".to_owned(),
+                        avatar_url: None,
+                        bio: Some("the bio the card renders".to_owned()),
+                    },
+                    title: Some("bio work".to_owned()),
+                    description: None,
+                    cover_url: None,
+                    published_at: None,
+                    media: Vec::new(),
+                    raw_json: None,
+                }],
+                next_cursor: None,
+            })
+        }
+    }
+    let _ = bio_adapter.base;
+    let tmp = TempDir::new("probe-bio");
+    let store = Arc::new(TaskModelStore::new(
+        Database::open_in_memory().expect("in-memory db"),
+    ));
+    let library = Arc::new(
+        LibraryStore::new(
+            Database::open_in_memory().expect("in-memory db"),
+            tmp.path.clone(),
+        )
+        .expect("the fixture library store opens"),
+    );
+    let mut registry = AdapterRegistry::new();
+    registry.register(Box::new(BioAdapter {
+        base: server.url(""),
+    }));
+    let engine = Arc::new(WorkEngine::new(
+        Arc::new(registry),
+        Arc::new(StreamingDownloader::with_client(
+            common::loopback_client(),
+            DownloaderConfig::default(),
+        )),
+        library,
+        Arc::new(FixedSource {
+            redownload_missing: Arc::new(AtomicBool::new(false)),
+        }),
+        store,
+    ));
+
+    let probe = engine
+        .probe_modes("biolist://author/bio-author")
+        .await
+        .expect("the bio link probes");
+    let profile = probe.author.expect("the derived profile");
+    assert_eq!(profile.nickname, "作者示例");
+    assert_eq!(profile.bio.as_deref(), Some("the bio the card renders"));
+    // The bio rides the one shared posts page (one mode tab).
+    assert_eq!(probe.modes.len(), 1);
+}
 // T 2.5 — the incremental machinery (FR-LB-07, TSK-14/15/16)
 // ---------------------------------------------------------------------------
 
@@ -2395,7 +2580,7 @@ async fn fr_lb_07_a1_existing_work_skips_at_the_fetch_boundary_without_network()
     // entry with its file on disk.
     let seed = harness
         .engine
-        .start_single_work("tpipe://work/w-old", None)
+        .start_single_work("tpipe://work/w-old", None, None)
         .await
         .expect("the seed work registers");
     await_run_state(&harness, seed, RunState::Succeeded).await;

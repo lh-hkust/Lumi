@@ -30,4 +30,4 @@ pub use model::{
     TaskState, TriggerKind, MAX_ITEM_RETRIES,
 };
 pub use recovery::{SweepReport, INTERRUPTED_CODE};
-pub use store::{ItemRecord, RunRecord, RunStats, TaskModelStore, TaskRecord};
+pub use store::{ItemRecord, RunRecord, RunStats, RunTaskFacts, TaskModelStore, TaskRecord};

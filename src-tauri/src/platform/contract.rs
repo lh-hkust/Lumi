@@ -605,6 +605,13 @@ pub struct AuthorMeta {
     pub nickname: String,
     /// Avatar URL (下载配置: 头像 switch).
     pub avatar_url: Option<String>,
+    /// The author's bio (作者信息卡: 简介), when the platform's work
+    /// entries carry one (douyin: the aweme author object's
+    /// `signature`). T 2.7 (挂账 4): the J2 probe's profile derivation
+    /// surfaces this — a bio is not a work's own metadata (the library
+    /// never stores it), it rides the author block for the profile
+    /// projections.
+    pub bio: Option<String>,
 }
 
 /// An author's profile (T 2.6, J2 step 1): the author info card's data

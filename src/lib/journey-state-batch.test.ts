@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import { freshInstallOptions, type ListingProbe } from "@/lib/acquisition";
 import {
+  enterAction,
   firstSelectableMode,
   initialJourneyState,
   isVariantProbe,
   isTerminalStatus,
   journeyReducer,
   modeOfKind,
+  runDisplayName,
   type JourneyEvent,
   type JourneyState,
 } from "@/lib/journey-state";
@@ -408,5 +410,178 @@ describe("J1 coexistence: the two forms never read each other's state", () => {
         }),
       ),
     ).toBe("author_likes");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T 2.7 — the batch run's completion convergence (review item 3) + the
+// Enter guard (review item 6) + the seeded display name (review item 1)
+// ---------------------------------------------------------------------------
+
+/** A batch run's terminal snapshot (the listing walk's settle face). */
+function batchDoneSnapshot(runId: number, parsedKind = "author_posts") {
+  return {
+    run_id: runId,
+    url: AUTHOR_URL,
+    display_name: "Sample author" as string | null,
+    options: freshInstallOptions(),
+    parsed: {
+      platform: "douyin",
+      kind: parsedKind,
+      work_id: null,
+      author_id: "MS4wLjABAAAAexample",
+      list_id: null,
+      variant: null,
+    },
+    status: { phase: "done" as const, files: [] },
+    outcome: null,
+  };
+}
+
+describe("review item 3: a batch run's terminal lands no J1 completion toast", () => {
+  it("the create-seeded batch run reaching done produces no collected toast", () => {
+    const final = drive([
+      { type: "listing-probe-started", url: AUTHOR_URL },
+      { type: "listing-probe-resolved", url: AUTHOR_URL, probe: authorProbe() },
+      { type: "mode-selected", kind: "author_posts" },
+      { type: "create-submitted" },
+      {
+        type: "create-resolved",
+        taskId: 1,
+        runId: 7,
+        title: "Sample author",
+      },
+      { type: "progress", snapshot: batchDoneSnapshot(7) },
+    ]);
+    // The task-created toast (J2 step 4) is the batch journey's toast.
+    expect(final.toasts).toHaveLength(1);
+    expect(final.toasts[0].kind).toBe("task-created");
+    expect(final.runs.find((run) => run.run_id === 7)?.batch).toBe(true);
+  });
+
+  it("a run arriving purely through events (a page remount mid-run) converges the same way", () => {
+    // list_work_runs seeds the row from a snapshot (no create event),
+    // then the terminal lands — the parsed list kind names the batch.
+    const final = drive([
+      { type: "run-snapshot", snapshot: batchDoneSnapshot(9, "author_likes") },
+      {
+        type: "progress",
+        snapshot: { ...batchDoneSnapshot(9, "author_likes"), status: { phase: "done" as const, files: [{ path: "douyin/a/like/1_b/1_b.mp4", size: 10 }] } },
+      },
+    ]);
+    expect(final.toasts).toHaveLength(0); // no collected toast for a batch run
+    expect(final.runs.find((run) => run.run_id === 9)?.batch).toBe(true);
+  });
+
+  it("the J1 single-work terminal still toasts (the contrast guard)", () => {
+    const card = {
+      platform: "douyin",
+      work_id: "7123456789012345678",
+      work_type: "video" as const,
+      title: "Sample work",
+      author_nickname: "Author",
+      author_id: "sec-uid-1",
+      author_avatar_url: null,
+      cover_url: null,
+      published_at: null,
+    };
+    const final = drive([
+      { type: "collect-started", runId: 3, card },
+      {
+        type: "progress",
+        snapshot: {
+          run_id: 3,
+          url: "https://v.douyin.com/video/7123456789012345678",
+          options: freshInstallOptions(),
+          parsed: null,
+          status: { phase: "done" as const, files: [{ path: "douyin/a/post/1_b/1_b.mp4", size: 10 }] },
+          outcome: null,
+        },
+      },
+    ]);
+    expect(final.toasts).toHaveLength(1);
+    expect(final.toasts[0].kind).toBe("collected");
+  });
+});
+
+describe("review item 1: the seeded display name rides the run rows", () => {
+  it("the create seeds it on the run row; snapshots fill it for event-arrived rows", () => {
+    const final = drive([
+      { type: "listing-probe-started", url: AUTHOR_URL },
+      { type: "listing-probe-resolved", url: AUTHOR_URL, probe: authorProbe() },
+      { type: "create-submitted" },
+      { type: "create-resolved", taskId: 1, runId: 7, title: "Sample author" },
+      { type: "run-snapshot", snapshot: batchDoneSnapshot(9) },
+    ]);
+    expect(final.runs.find((run) => run.run_id === 7)?.display_name).toBe("Sample author");
+    expect(final.runs.find((run) => run.run_id === 9)?.display_name).toBe("Sample author");
+  });
+
+  it("runDisplayName prefers the card, then the seed, then the url", () => {
+    const seeded = drive([
+      { type: "listing-probe-started", url: AUTHOR_URL },
+      { type: "listing-probe-resolved", url: AUTHOR_URL, probe: authorProbe() },
+      { type: "create-submitted" },
+      { type: "create-resolved", taskId: 1, runId: 7, title: "Sample author" },
+    ]);
+    const row = seeded.runs.find((run) => run.run_id === 7)!;
+    expect(runDisplayName(row)).toBe("Sample author");
+    const unnamed = { ...row, display_name: null, card: null };
+    expect(runDisplayName(unnamed)).toBe(AUTHOR_URL);
+  });
+});
+
+describe("review item 6: the Enter guard (the J2 card never re-walks the probe)", () => {
+  /** A state with the author card up for AUTHOR_URL. */
+  function authorCardState(): JourneyState {
+    return drive([
+      { type: "listing-probe-started", url: AUTHOR_URL },
+      { type: "listing-probe-resolved", url: AUTHOR_URL, probe: authorProbe() },
+    ]);
+  }
+
+  it("Enter on the author card (same url) triggers the create, not a re-probe", () => {
+    const state = authorCardState();
+    expect(enterAction(state, AUTHOR_URL)).toBe("create");
+  });
+
+  it("Enter on the author card with a NEW input previews the new link", () => {
+    const state = authorCardState();
+    expect(enterAction(state, COLLECTION_URL)).toBe("preview");
+  });
+
+  it("Enter while the probe is in flight (same url) does nothing — no flicker", () => {
+    const state = drive([{ type: "listing-probe-started", url: AUTHOR_URL }]);
+    expect(enterAction(state, AUTHOR_URL)).toBe("none");
+  });
+
+  it("Enter on a refused probe (same url) retries the probe directly — no J1 walk", () => {
+    const state = drive([
+      { type: "listing-probe-started", url: AUTHOR_URL },
+      { type: "listing-probe-failed", url: AUTHOR_URL, code: "network" },
+    ]);
+    expect(enterAction(state, AUTHOR_URL)).toBe("reprobe");
+  });
+
+  it("the J1 rule stands: Enter on a previewed link collects; anything else previews", () => {
+    const card = {
+      platform: "douyin",
+      work_id: "7123456789012345678",
+      work_type: "video" as const,
+      title: "Sample work",
+      author_nickname: "Author",
+      author_id: "sec-uid-1",
+      author_avatar_url: null,
+      cover_url: null,
+      published_at: null,
+    };
+    const previewed = drive([
+      { type: "preview-started", url: "https://v.douyin.com/video/7123456789012345678" },
+      { type: "preview-resolved", url: "https://v.douyin.com/video/7123456789012345678", card },
+    ]);
+    expect(enterAction(previewed, "https://v.douyin.com/video/7123456789012345678")).toBe("collect");
+    expect(enterAction(previewed, "https://v.douyin.com/video/999")).toBe("preview");
+    expect(enterAction(initialJourneyState(freshInstallOptions()), "https://v.douyin.com/x")).toBe("preview");
+    expect(enterAction(initialJourneyState(freshInstallOptions()), "  ")).toBe("none");
   });
 });

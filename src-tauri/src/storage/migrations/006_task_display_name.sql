@@ -1,0 +1,14 @@
+-- 006_task_display_name — the task row's display name (T 2.7, 挂账 1).
+--
+-- The J2 creation flow and the J1 paste flow know a human title at the
+-- creation moment (the probe's author nickname / the variant page's
+-- title / the preview card's work title). Threading it into the task
+-- row lets every later surface render a run row title without another
+-- fetch: the task center's query joins the task's name into each run
+-- row, and the engine's spawn re-seeds the hub snapshot from it (the
+-- progress surfaces' run rows).
+--
+-- NULL for tasks created before the column (the fallback chain in the
+-- task center's projection: display_name → the target reference → the
+-- source url) — a fresh database starts empty either way.
+ALTER TABLE task ADD COLUMN display_name TEXT;

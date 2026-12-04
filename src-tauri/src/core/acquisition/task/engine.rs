@@ -406,18 +406,25 @@ impl RunLedger {
 
 impl WorkEngine {
     /// Persists a new manual task (UL #6): the user's persistent intent
-    /// with its frozen options snapshot and the raw source input.
+    /// with its frozen options snapshot and the raw source input, plus
+    /// the display name the progress surfaces and the task center
+    /// render as the run rows' title (T 2.7, 挂账 1 — the J1 flow seeds
+    /// the preview card's title; the J2 flow seeds the author/variant
+    /// title). `None` leaves the row unnamed (the task center falls
+    /// back to the target reference, then the source url).
     /// Exposed for the task-model suite's fixtures; the J1 flow calls it
     /// through [`WorkEngine::start_single_work`].
     pub async fn create_manual_task(
         &self,
         url: &str,
         options: &DownloadOptions,
+        display_name: Option<&str>,
     ) -> Result<TaskId, PipelineError> {
         let store = Arc::clone(&self.tasks);
         let url = url.to_owned();
         let options = options.clone();
-        blocking(move || store.insert_manual_task(&url, &options))
+        let display_name = display_name.map(str::to_owned);
+        blocking(move || store.insert_manual_task(&url, &options, display_name.as_deref()))
             .await
             .map_err(PipelineError::from)
     }
@@ -433,18 +440,22 @@ impl WorkEngine {
     ///
     /// The options snapshot freezes exactly like [`Self::create_manual_task`]'s
     /// (UL #10); the listing filters (数量上限/时间范围) ride inside it.
+    /// `display_name` seeds the task row's title the same way (挂账 1:
+    /// the J2 flow passes the probe's author/variant title).
     pub async fn create_list_task(
         &self,
         url: &str,
         target: &ParsedTarget,
         options: &DownloadOptions,
+        display_name: Option<&str>,
     ) -> Result<TaskId, PipelineError> {
         let store = Arc::clone(&self.tasks);
         let url = url.to_owned();
         let target = target.clone();
         let options = options.clone();
+        let display_name = display_name.map(str::to_owned);
         blocking(move || {
-            let task_id = store.insert_manual_task(&url, &options)?;
+            let task_id = store.insert_manual_task(&url, &options, display_name.as_deref())?;
             // The creation-time resolution: the task row carries the
             // selected mode from the start (first resolution wins —
             // later runs' parses never overwrite it).
@@ -470,12 +481,16 @@ impl WorkEngine {
     /// once here. The parse happens here, at the engine — the renderer
     /// owns no `ParsedTarget` (the registry stays engine-side; the
     /// probe's answer told it the shape, this call re-parses to resolve
-    /// the target the task row stores).
+    /// the target the task row stores). `display_name` seeds the task
+    /// row's title (挂账 1: the J2 flow passes the probe's author
+    /// nickname or the variant page's title — the name the task
+    /// center's run rows and the progress surfaces render).
     pub async fn start_list_task(
         &self,
         url: &str,
         kind: TargetKind,
         options: Option<DownloadOptions>,
+        display_name: Option<String>,
     ) -> Result<ListTaskStart, PipelineError> {
         let options = match options {
             Some(explicit) => explicit,
@@ -486,7 +501,9 @@ impl WorkEngine {
         }
         let target = self.registry.parse_url(url).await?;
         let target = target.with_kind(kind);
-        let task_id = self.create_list_task(url, &target, &options).await?;
+        let task_id = self
+            .create_list_task(url, &target, &options, display_name.as_deref())
+            .await?;
         match self.spawn_run(task_id).await? {
             SpawnOutcome::Started(run_id) => Ok(ListTaskStart { task_id, run_id }),
             // Unreachable for a just-created task (nothing has run it
@@ -518,11 +535,15 @@ impl WorkEngine {
     /// dedupe onto an existing task by source URL) — exactly M1's
     /// behavior (each paste = one run); the task-center's
     /// create-then-rerun flow (T 2.6/2.7) is the path that reuses
-    /// tasks.
+    /// tasks. `display_name` (T 2.7, 挂账 1) seeds the task row's title
+    /// — the J1 flow passes the preview card's work title; `None`
+    /// leaves the row unnamed (the fallback chain: target reference →
+    /// source url).
     pub async fn start_single_work(
         &self,
         url: &str,
         options: Option<DownloadOptions>,
+        display_name: Option<String>,
     ) -> Result<RunId, PipelineError> {
         // The one global-defaults consultation of a run's lifetime. The
         // blocking settings read stays off the async worker.
@@ -533,7 +554,9 @@ impl WorkEngine {
         if options.switches.none_enabled() {
             return Err(PipelineError::NoContentSelected);
         }
-        let task_id = self.create_manual_task(url, &options).await?;
+        let task_id = self
+            .create_manual_task(url, &options, display_name.as_deref())
+            .await?;
         match self.spawn_run(task_id).await? {
             SpawnOutcome::Started(run_id) => Ok(run_id),
             // Unreachable for a just-created task (nothing has run it
@@ -595,8 +618,12 @@ impl WorkEngine {
             .await?
         };
         if let SpawnOutcome::Started(run_id) = outcome {
-            self.hub
-                .insert(run_id, &task.source_url, task.options.clone());
+            self.hub.insert(
+                run_id,
+                &task.source_url,
+                task.display_name.as_deref(),
+                task.options.clone(),
+            );
             // T 2.5 (TSK-14): the per-run `redownload_missing` sample —
             // live-read once here (the settings flip of FR-LB-07-H1
             // takes effect on the next spawn, never mid-walk).
@@ -667,8 +694,14 @@ impl WorkEngine {
         // The hub row: a retained terminal row is replaced so the
         // progress surface tracks the re-execution; an evicted one is
         // inserted fresh (the store rows drive the durable history).
-        self.hub
-            .insert(run.id, &task.source_url, task.options.clone());
+        // The display name re-seeds from the task row (挂账 1 — the
+        // retried run's rows keep the creation-time title).
+        self.hub.insert(
+            run.id,
+            &task.source_url,
+            task.display_name.as_deref(),
+            task.options.clone(),
+        );
         let work_id = WorkId::new(item.work_id.clone());
         // The re-execution keeps the task's mode layer (T 2.2): the
         // resolved kind drives it; an unresolved target (the run that
@@ -886,5 +919,45 @@ impl WorkEngine {
                 flags.remove(&run_id);
             }
         });
+    }
+}
+
+impl WorkEngine {
+    /// The task center's one-shot listing (T 2.7, J2 step 5): every
+    /// run, newest first, joined with its task's display facts — the
+    /// `/tasks` page's rows. SQLite work goes through the blocking
+    /// pool (the store's module docs).
+    pub async fn task_run_rows(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<(RunRecord, super::store::RunTaskFacts)>, TaskModelError> {
+        let store = Arc::clone(&self.tasks);
+        blocking(move || store.runs_with_task_facts(limit)).await
+    }
+
+    /// One run's row joined with its task facts (the task center's
+    /// single-row refresh — the event bridge re-reads exactly the run
+    /// a `run_progress` snapshot touched). `Ok(None)` for an unknown
+    /// id (aged out or evicted — the bridge drops the refresh).
+    pub async fn task_run_row(
+        &self,
+        run_id: RunId,
+    ) -> Result<Option<(RunRecord, super::store::RunTaskFacts)>, TaskModelError> {
+        let store = Arc::clone(&self.tasks);
+        blocking(move || match store.run_with_task_facts(run_id) {
+            Ok(pair) => Ok(Some(pair)),
+            // An unknown id (aged out or evicted): the caller's refresh
+            // drops it — not an error.
+            Err(TaskModelError::RunNotFound { .. }) => Ok(None),
+            Err(other) => Err(other),
+        })
+        .await
+    }
+
+    /// One run's items (the task center's expanded row detail): the
+    /// retry surface's data.
+    pub async fn run_items(&self, run_id: RunId) -> Result<Vec<ItemRecord>, TaskModelError> {
+        let store = Arc::clone(&self.tasks);
+        blocking(move || store.items_of_run(run_id)).await
     }
 }

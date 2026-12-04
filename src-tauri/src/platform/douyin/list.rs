@@ -313,6 +313,11 @@ fn listing_work(aweme: &Value) -> WorkMeta {
                     ),
                     nickname: author["nickname"].as_str().unwrap_or("unknown").to_owned(),
                     avatar_url: None,
+                    bio: author["signature"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|bio| !bio.is_empty())
+                        .map(str::to_owned),
                 },
                 title: None,
                 description: None,

@@ -74,6 +74,10 @@ pub struct TaskRecord {
     pub source_url: String,
     /// The resolved target, once a run's parse produced it.
     pub target: Option<ResolvedTarget>,
+    /// The display name seeded at creation (T 2.7, 挂账 1): the title
+    /// the task center's run rows and the hub snapshots render. `None`
+    /// for rows created before the column.
+    pub display_name: Option<String>,
     /// The frozen options snapshot (UL #10).
     pub options: DownloadOptions,
     /// The trigger (UL #7): `manual` in T 2.1.
@@ -124,6 +128,31 @@ pub struct ItemRecord {
     pub failure_code: Option<String>,
 }
 
+/// The task-side facts one task-center run row renders from (T 2.7):
+/// the display name seeded at creation (挂账 1), the resolved target's
+/// kind/platform (the mode + platform badges), and the target reference
+/// (the title fallback). Joined per run so the listing is one query,
+/// not one-per-run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunTaskFacts {
+    /// The owning task's id.
+    pub task_id: TaskId,
+    /// The raw input the task was created from (the last-resort title
+    /// fallback).
+    pub source_url: String,
+    /// The display name seeded at creation, when one was.
+    pub display_name: Option<String>,
+    /// The resolved target's kind code (`author_posts`, …), when the
+    /// task resolved its target.
+    pub target_kind: Option<String>,
+    /// The resolved target's platform, when the task resolved it.
+    pub platform: Option<String>,
+    /// The target's reference id (the work id, the author id, or the
+    /// variant page's list id — the resolve slot's occupant): the
+    /// title fallback between the display name and the source url.
+    pub reference: Option<String>,
+}
+
 /// The task-model tables over one SQLite connection.
 #[derive(Debug)]
 pub struct TaskModelStore {
@@ -139,13 +168,17 @@ impl TaskModelStore {
     // -- task ----------------------------------------------------------------
 
     /// Inserts a manual task (UL #6: the persistent intent) with its
-    /// frozen options snapshot and the raw source input. The target
-    /// fields stay empty until a run resolves them
+    /// frozen options snapshot, the raw source input, and the display
+    /// name seeded at creation (T 2.7, 挂账 1 — the J1 flow passes the
+    /// preview card's title, the J2 flow the probe's author/variant
+    /// title; `None` leaves the row unnamed). The target fields stay
+    /// empty until a run resolves them
     /// ([`Self::resolve_task_target`]).
     pub fn insert_manual_task(
         &self,
         source_url: &str,
         options: &DownloadOptions,
+        display_name: Option<&str>,
     ) -> Result<TaskId, TaskModelError> {
         let options_json =
             serde_json::to_string(options).map_err(|error| TaskModelError::CorruptRow {
@@ -153,9 +186,9 @@ impl TaskModelStore {
             })?;
         self.db.with_conn(|conn| {
             conn.execute(
-                "INSERT INTO task (source_url, options_json, trigger_kind, state)
-                 VALUES (?1, ?2, 'manual', 'active')",
-                params![source_url, options_json],
+                "INSERT INTO task (source_url, options_json, trigger_kind, state, display_name)
+                 VALUES (?1, ?2, 'manual', 'active', ?3)",
+                params![source_url, options_json, display_name],
             )
             .map_err(db)?;
             Ok(conn.last_insert_rowid())
@@ -168,7 +201,8 @@ impl TaskModelStore {
             let row = conn
                 .query_row(
                     "SELECT id, source_url, target_kind, platform, target_work_id,
-                            target_author_id, options_json, trigger_kind, state, created_at
+                            target_author_id, display_name, options_json, trigger_kind, state,
+                            created_at
                      FROM task WHERE id = ?1",
                     params![task_id],
                     |row| {
@@ -179,6 +213,7 @@ impl TaskModelStore {
                             row.get::<_, Option<String>>("platform")?,
                             row.get::<_, Option<String>>("target_work_id")?,
                             row.get::<_, Option<String>>("target_author_id")?,
+                            row.get::<_, Option<String>>("display_name")?,
                             row.get::<_, String>("options_json")?,
                             row.get::<_, String>("trigger_kind")?,
                             row.get::<_, String>("state")?,
@@ -195,6 +230,7 @@ impl TaskModelStore {
                 platform,
                 work_id,
                 author_id,
+                display_name,
                 options_json,
                 trigger_code,
                 state_code,
@@ -204,6 +240,7 @@ impl TaskModelStore {
                 id,
                 source_url,
                 target: resolved_target(kind, platform, work_id, author_id),
+                display_name,
                 options: parse_options(&options_json)?,
                 trigger: parse_trigger(&trigger_code)?,
                 state: parse_task_state(&state_code)?,
@@ -383,6 +420,71 @@ impl TaskModelStore {
             write_run_state(conn, run_id, task_id, checked)?;
             refresh_run_stats(conn, run_id).map_err(db)?;
             load_run(conn, run_id)
+        })
+    }
+
+    // -- task center listing (T 2.7) -------------------------------------
+
+    /// The joined select behind the task-center queries: every run
+    /// column (table-prefixed, names unique in the result) plus the
+    /// task's display facts under `task_*` aliases.
+    const TASK_CENTER_SELECT: &'static str = "r.id, r.task_id, r.state, r.queued_at,
+                 r.started_at, r.finished_at, r.failure_code, r.total_items,
+                 r.succeeded_count, r.skipped_count, r.failed_count, r.rejected_count,
+                 r.retry_count,
+                 t.source_url AS task_source_url, t.display_name AS task_display_name,
+                 t.target_kind AS task_target_kind, t.platform AS task_platform,
+                 t.target_work_id AS task_target_work_id,
+                 t.target_author_id AS task_target_author_id";
+
+    /// Every run (newest first) joined with its task's facts — the
+    /// task center's one-shot listing (T 2.7). `limit` bounds the row
+    /// count (the UI virtualizes; the durable history still grows
+    /// unbounded — the cap is a payload bound, not a retention rule).
+    pub fn runs_with_task_facts(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<(RunRecord, RunTaskFacts)>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(&format!(
+                    "SELECT {} FROM run r JOIN task t ON t.id = r.task_id
+                     ORDER BY r.id DESC LIMIT ?1",
+                    Self::TASK_CENTER_SELECT
+                ))
+                .map_err(db)?;
+            let rows = statement
+                .query_map([limit], run_columns_with_task_facts_of_row)
+                .map_err(db)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db)?;
+            rows.into_iter().map(decode_task_center_row).collect()
+        })
+    }
+
+    /// One run's row joined with its task facts (the task center's
+    /// single-row refresh — the event-driven bridge re-reads exactly
+    /// the run a `run_progress` snapshot touched). `RunNotFound` for an
+    /// unknown id.
+    pub fn run_with_task_facts(
+        &self,
+        run_id: RunId,
+    ) -> Result<(RunRecord, RunTaskFacts), TaskModelError> {
+        self.db.with_conn(|conn| {
+            let row = conn
+                .query_row(
+                    &format!(
+                        "SELECT {} FROM run r JOIN task t ON t.id = r.task_id
+                         WHERE r.id = ?1",
+                        Self::TASK_CENTER_SELECT
+                    ),
+                    params![run_id as i64],
+                    run_columns_with_task_facts_of_row,
+                )
+                .optional()
+                .map_err(db)?;
+            let row = row.ok_or(TaskModelError::RunNotFound { run_id })?;
+            decode_task_center_row(row)
         })
     }
 
@@ -821,6 +923,65 @@ fn decode_run_row(row: RunRow) -> Result<RunRecord, TaskModelError> {
 
 /// The raw item columns; state parsing happens in [`decode_item_row`].
 type ItemRow = (ItemId, i64, String, String, String, i64, Option<String>);
+
+/// The task-facts half of the task-center select: the `task_*` aliases
+/// as strings.
+type TaskFactsRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// Reads the task-center select's run columns plus the aliased task
+/// columns (the run half reuses [`run_columns_of_row`]'s name mapping —
+/// the joined result keeps those names unique).
+fn run_columns_with_task_facts_of_row(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(RunRow, TaskFactsRow)> {
+    Ok((
+        run_columns_of_row(row)?,
+        (
+            row.get("task_source_url")?,
+            row.get("task_display_name")?,
+            row.get("task_target_kind")?,
+            row.get("task_platform")?,
+            row.get("task_target_work_id")?,
+            row.get("task_target_author_id")?,
+        ),
+    ))
+}
+
+/// Strict-decodes the task-facts half; the reference is the resolve
+/// slot's occupant (the work id, else the author/list id). `task_id`
+/// comes from the run row (the join's own task id column is not
+/// selected — the run row already carries it).
+fn decode_task_facts(task_id: TaskId, row: TaskFactsRow) -> Result<RunTaskFacts, TaskModelError> {
+    let (source_url, display_name, target_kind, platform, work_id, author_id) = row;
+    let reference = work_id.or(author_id);
+    Ok(RunTaskFacts {
+        task_id,
+        source_url,
+        display_name,
+        target_kind,
+        platform,
+        reference,
+    })
+}
+
+/// Splits one joined row into its strict-decoded halves (the run's
+/// state codes parse strictly — a corrupt row is a typed error, never a
+/// silent default).
+fn decode_task_center_row(
+    row: (RunRow, TaskFactsRow),
+) -> Result<(RunRecord, RunTaskFacts), TaskModelError> {
+    let (run_row, facts_row) = row;
+    let run = decode_run_row(run_row)?;
+    let facts = decode_task_facts(run.task_id, facts_row)?;
+    Ok((run, facts))
+}
 
 /// Strict-decodes one item row.
 fn decode_item_row(row: ItemRow) -> Result<ItemRecord, TaskModelError> {

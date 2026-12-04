@@ -60,6 +60,11 @@ pub fn run() {
             crate::ui::acquisition::reveal_path,
             #[cfg(debug_assertions)]
             crate::ui::acquisition::dev_inject_smart_bar_url,
+            crate::ui::tasks::list_task_runs,
+            crate::ui::tasks::get_task_run,
+            crate::ui::tasks::task_run_items,
+            crate::ui::tasks::retry_task_item,
+            crate::ui::tasks::cancel_task_run,
             crate::ui::library::query_library,
             crate::ui::library::library_facets,
             crate::ui::library::read_library_file,
@@ -180,6 +185,10 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
         }
     }
 
+    // T 2.7: the seed lane's handle on the task store — cloned before
+    // the engine assembly moves the original (the seed call below sits
+    // after the crash sweep).
+    let tasks_for_seed = Arc::clone(&tasks);
     let engine = Arc::new(crate::core::acquisition::WorkEngine::new(
         Arc::new(registry),
         Arc::new(downloader),
@@ -219,6 +228,27 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
         part_failures = sweep.part_failures,
         "startup crash-recovery sweep complete (TSK-17)"
     );
+
+    // T 2.7's dev task-run seed (LUMICATCH_DEV_TASK_SEED=<n>, fixture
+    // lane on): deterministic terminal task/run/item rows for the task
+    // center's L4 screenshots and the 1000-row scroll probe. Runs
+    // AFTER the sweep (the seed writes terminal rows only, but the
+    // ordering keeps the sweep reading a clean pre-seed table) and
+    // BEFORE the engine is managed (the first query already sees the
+    // seed — no screenshot race). Dev-only; a no-op when the newest
+    // run already carries the seed marker.
+    if fixture::enabled() {
+        if let Ok(requested) = std::env::var("LUMICATCH_DEV_TASK_SEED") {
+            if let Ok(count) = requested.trim().parse::<usize>() {
+                let tasks = tasks_for_seed;
+                tauri::async_runtime::block_on(async move {
+                    tokio::task::spawn_blocking(move || fixture::seed_task_runs(&tasks, count))
+                        .await
+                        .expect("the dev task seed task joins")
+                });
+            }
+        }
+    }
 
     spawn_progress_forwarder(handle.clone(), Arc::clone(&engine));
     spawn_entry_forwarder(handle.clone(), Arc::clone(&engine));

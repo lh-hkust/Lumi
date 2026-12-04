@@ -1,5 +1,7 @@
 {
-  "app": { "title": "LumiCatch" },
+  "app": {
+    "title": "LumiCatch"
+  },
   "nav": {
     "library": "Library",
     "tasks": "Tasks",
@@ -8,10 +10,12 @@
     "settings": "Settings"
   },
   "pages": {
-    "library": { "title": "Library" },
+    "library": {
+      "title": "Library"
+    },
     "tasks": {
       "title": "Tasks",
-      "description": "Tasks placeholder — run progress and history arrive in a later phase."
+      "description": "Run progress and history: live counters and actions, failure reasons, item retry, and cancel."
     },
     "accounts": {
       "title": "Accounts",
@@ -36,7 +40,10 @@
         "table": "AppTable",
         "switch": "AppSwitch"
       },
-      "button": { "sample": "Collect", "state_disabled": "Disabled" },
+      "button": {
+        "sample": "Collect",
+        "state_disabled": "Disabled"
+      },
       "input": {
         "placeholder": "Paste a work link",
         "state_default": "Default",
@@ -50,7 +57,11 @@
         "option_a": "Sample option A",
         "option_b": "Sample option B"
       },
-      "switch": { "state_on": "On", "state_off": "Off", "state_disabled": "Disabled" },
+      "switch": {
+        "state_on": "On",
+        "state_off": "Off",
+        "state_disabled": "Disabled"
+      },
       "dialog": {
         "trigger": "Open dialog",
         "title": "Confirm archiving",
@@ -81,9 +92,16 @@
   },
   "settings": {
     "language": "Language",
-    "language_options": { "zh-CN": "简体中文", "en-US": "English" },
+    "language_options": {
+      "zh-CN": "简体中文",
+      "en-US": "English"
+    },
     "theme": "Theme",
-    "theme_options": { "light": "Light", "dark": "Dark", "system": "System" },
+    "theme_options": {
+      "light": "Light",
+      "dark": "Dark",
+      "system": "System"
+    },
     "sections": {
       "general": "General",
       "download": "Downloads",
@@ -233,7 +251,10 @@
       "window_failed": "The login window could not be opened. Try again later."
     }
   },
-  "actions": { "close": "Close", "cancel": "Cancel" },
+  "actions": {
+    "close": "Close",
+    "cancel": "Cancel"
+  },
   "tray": {
     "open_main": "Open Main Window",
     "paste_and_collect": "Paste & Collect",
@@ -259,6 +280,65 @@
     "no_content_available": "This work carries none of the selected content. Adjust the content switches and retry.",
     "cancelled": "This collection was cancelled.",
     "page_limit_exceeded": "The listing exceeded the safe page limit; this run was stopped.",
-    "interrupted": "The last run was interrupted before it finished (the app exited or crashed). You can run the task again."
+    "interrupted": "The last run was interrupted before it finished (the app exited or crashed). You can run the task again.",
+    "task_state_changed": "The run's state changed; the action was not applied"
+  },
+  "tasks": {
+    "section_active": "In progress",
+    "section_history": "History",
+    "stats": "Discovered {{discovered}} · Completed {{completed}} · Skipped {{skipped}}",
+    "stats_failed": "Failed {{failed}}",
+    "stats_rejected": "Rejected {{rejected}}",
+    "stats_retries": "Retried {{retries}}×",
+    "duration": "{{minutes}}m {{seconds}}s",
+    "action": {
+      "pending": "Queued",
+      "parsing": "Resolving the link…",
+      "fetching": "Collecting…",
+      "downloading": "Collecting… ({{index}}/{{count}})",
+      "backing_off": "Rate limited by the platform, backing off… ~{{time}}",
+      "registering": "Registering…"
+    },
+    "state": {
+      "queued": "Queued",
+      "running": "Running",
+      "finishing": "Judging",
+      "succeeded": "Completed",
+      "partial": "Partially completed",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    },
+    "mode_single_work": "Single work",
+    "mode_listing": "Batch",
+    "cancel": "Cancel",
+    "cancel_queued_hint": "A queued run cancels once it starts running",
+    "expand": "View items",
+    "collapse": "Collapse items",
+    "retry": "Retry",
+    "retry_exhausted_hint": "Retry budget exhausted (limit 3)",
+    "items": {
+      "title": "Items ({{count}})",
+      "loading": "Loading items…",
+      "empty": "This run has no items."
+    },
+    "item": {
+      "work": "Work {{id}}",
+      "attempts": "Retried {{count}}×"
+    },
+    "item_state": {
+      "pending": "Waiting",
+      "fetching_meta": "Collecting",
+      "downloading": "Downloading",
+      "succeeded": "Collected",
+      "skipped": "Skipped",
+      "rejected": "Not retryable",
+      "failed": "Failed"
+    },
+    "empty": {
+      "title": "No tasks yet — paste a link to try",
+      "action": "Paste a link"
+    },
+    "load_failed": "Failed to load the task list, please retry",
+    "retry_load": "Retry"
   }
 }

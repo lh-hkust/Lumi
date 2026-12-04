@@ -95,11 +95,26 @@ export type SmartBarState =
 export interface RunView {
   run_id: number;
   url: string;
+  /**
+   * The run's display name (T 2.7, review item 1): the seeded title the
+   * progress surfaces render before the url fallback — set by the J2
+   * create (the probe's title) and by snapshots that carry one.
+   */
+  display_name: string | null;
   status: WorkStatus;
   /** The run's outcome facts, once terminal. */
   outcome: WorkOutcome | null;
   /** The card the run started from (the display name's source). */
   card: PreviewCard | null;
+  /**
+   * Whether the run is a batch (J2 listing) run — set when the J2
+   * create seeds the row, and derived from a snapshot's parsed kind
+   * when a row arrives through events (a page remount mid-run). The
+   * J1 completion toast converges on it (T 2.7, review item 3): a batch run's
+   * terminal lands no collected toast — the task center is the batch
+   * journey's completion surface (system notifications are Phase 4).
+   */
+  batch: boolean;
 }
 
 /** Which journey a toast reports (the page picks its copy and actions). */
@@ -326,9 +341,13 @@ export function journeyReducer(state: JourneyState, event: JourneyEvent): Journe
             {
               run_id: event.runId,
               url: state.bar.url,
+              // review item 1: the probe title seeds the run row's display name.
+              display_name: event.title,
               status: { phase: "pending" } as WorkStatus,
               outcome: null,
               card: null,
+              // review item 3: a batch run — no J1 completion toast on terminal.
+              batch: true,
             },
           ];
       return {
@@ -373,9 +392,11 @@ export function journeyReducer(state: JourneyState, event: JourneyEvent): Journe
             {
               run_id: event.runId,
               url,
+              display_name: event.card?.title?.trim() || null,
               status: { phase: "pending" },
               outcome: null,
               card: event.card,
+              batch: false,
             },
           ],
         };
@@ -488,6 +509,51 @@ export function isTerminalStatus(status: WorkStatus): boolean {
 }
 
 /**
+ * The smart bar's Enter decision (T 2.7, review item 6): what the key does for
+ * the bar's current form and the (trimmed) input — the J1 rule (Enter
+ * on a previewed link collects), the J2 rule (Enter on the author card
+ * triggers the create — the form's primary action; a probe in flight
+ * does nothing), and the fallback (Enter previews the input). The J2
+ * forms never re-walk the J1 preview→deferred→probe chain for the SAME
+ * link (the flicker the fix closes); a DIFFERENT input previews fresh.
+ */
+export function enterAction(state: JourneyState, url: string): EnterAction {
+  const trimmed = url.trim();
+  switch (state.bar.kind) {
+    case "previewed":
+      if (trimmed && state.bar.url === trimmed) return "collect";
+      return trimmed ? "preview" : "none";
+    case "author-card":
+      if (trimmed && state.bar.url === trimmed) return "create";
+      return trimmed ? "preview" : "none";
+    case "listing-probing":
+      // In flight: Enter never re-walks (the flicker guard).
+      if (trimmed && state.bar.url !== trimmed) return "preview";
+      return "none";
+    case "listing-rejected":
+      // A refused probe for the same link retries the probe directly —
+      // no J1 walk; a different link previews fresh.
+      if (trimmed && state.bar.url === trimmed) return "reprobe";
+      return trimmed ? "preview" : "none";
+    default:
+      return trimmed ? "preview" : "none";
+  }
+}
+
+/** What the smart bar's Enter does (see {@link enterAction}). */
+export type EnterAction =
+  /** Collect the previewed link (J1 step 2a). */
+  | "collect"
+  /** Trigger the author card's create (J2 step 4 — the form's primary action). */
+  | "create"
+  /** Retry the refused probe directly (the J2 surface's own retry). */
+  | "reprobe"
+  /** Preview the input (a fresh journey). */
+  | "preview"
+  /** Nothing (empty input, or an in-flight probe). */
+  | "none";
+
+/**
  * The download progress as a 0..1 fraction — `null` when the total is
  * unknown (an indeterminate bar, never a fake percentage — the progress
  * spec's rule).
@@ -498,10 +564,12 @@ export function progressFraction(status: WorkStatus): number | null {
   return Math.min(status.downloaded / status.total, 1);
 }
 
-/** One run's display name: the card's title, else the pasted url. */
+/** One run's display name: the card's title, the seeded display name, else the url. */
 export function runDisplayName(run: RunView): string {
   const title = run.card?.title?.trim();
   if (title) return title;
+  const seeded = run.display_name?.trim();
+  if (seeded) return seeded;
   return run.url;
 }
 
@@ -531,10 +599,25 @@ function toRunView(snapshot: WorkRunSnapshot): RunView {
   return {
     run_id: snapshot.run_id,
     url: snapshot.url,
+    display_name: snapshot.display_name ?? null,
     status: snapshot.status,
     outcome: snapshot.outcome,
     card: null,
+    // A parsed list kind names a batch run (review item 3's toast guard for
+    // rows that arrive through events — a page remount mid-run); a
+    // single-work parse (or nothing parsed yet) is J1.
+    batch: isListKindParsed(snapshot.parsed),
   };
+}
+
+/** Whether a parsed target names a batch (J2 listing) target. */
+function isListKindParsed(parsed: WorkRunSnapshot["parsed"]): boolean {
+  if (!parsed) return false;
+  return (
+    parsed.kind === "author_posts" ||
+    parsed.kind === "author_likes" ||
+    parsed.kind === "author_collections"
+  );
 }
 
 /** Applies one snapshot to an existing run row, creating the toast once. */
@@ -546,12 +629,23 @@ function applySnapshot(
   const wasTerminal = isTerminalStatus(existing.status);
   const runs = state.runs.map((run) =>
     run.run_id === snapshot.run_id
-      ? { ...run, url: snapshot.url, status: snapshot.status, outcome: snapshot.outcome }
+      ? {
+          ...run,
+          url: snapshot.url,
+          display_name: run.display_name ?? snapshot.display_name ?? null,
+          status: snapshot.status,
+          outcome: snapshot.outcome,
+          // The parsed kind names batch runs once the parse lands
+          // (rows seeded before the parse stay batchless until then).
+          batch: run.batch || isListKindParsed(snapshot.parsed),
+        }
       : run,
   );
   // The completion toast fires exactly once — on the first terminal
-  // `done` snapshot a run lands (J1 step 3).
-  if (!wasTerminal && snapshot.status.phase === "done") {
+  // `done` snapshot a J1 run lands (J1 step 3). Batch runs converge
+  // away from it (review item 3): the task center is the batch journey's
+  // completion surface, not the J1 toast.
+  if (!wasTerminal && snapshot.status.phase === "done" && !existing.batch) {
     const updated = runs.find((run) => run.run_id === snapshot.run_id) ?? existing;
     const toast: ToastView = {
       toast_id: `run-${snapshot.run_id}`,

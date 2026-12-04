@@ -122,6 +122,13 @@ export type WorkStatus =
       downloaded: number;
       total: number | null;
     }
+  | {
+      /** T 2.3's J2-E payload (T 2.7 renders it): one backoff's wait. */
+      phase: "backing_off";
+      platform: string;
+      /** The wait's full length at its start; the UI counts down locally (FB-01: no per-tick re-emission). */
+      remaining_secs: number;
+    }
   | { phase: "registering" }
   | { phase: "done"; files: StoredFile[] }
   | { phase: "failed"; code: string };
@@ -149,6 +156,13 @@ export interface WorkOutcome {
 export interface WorkRunSnapshot {
   run_id: number;
   url: string;
+  /**
+   * The run's display name (T 2.7, review item 1): the author/variant/work
+   * title seeded at creation — the run rows' rendered title before the
+   * url fallback. Optional because rows created before the field
+   * (and the J1 fixtures) never carried one.
+   */
+  display_name?: string | null;
   options: DownloadOptions;
   parsed: ParsedTargetDto | null;
   status: WorkStatus;
@@ -249,11 +263,17 @@ export async function previewWork(url: string): Promise<PreviewCard> {
 
 /**
  * Starts one single-work download (J1 step 2a): paste + frozen options
- * snapshot. Resolves with the run id the progress events address.
+ * snapshot. `displayName` (T 2.7, review item 1) seeds the task row's title —
+ * the J1 flow passes the preview card's work title. Resolves with the
+ * run id the progress events address.
  */
-export async function startSingleWork(url: string, options: DownloadOptions): Promise<number> {
+export async function startSingleWork(
+  url: string,
+  options: DownloadOptions,
+  displayName: string | null,
+): Promise<number> {
   try {
-    return await invoke<number>("start_single_work", { url, options });
+    return await invoke<number>("start_single_work", { url, options, displayName });
   } catch (error) {
     throw toCommandError(error);
   }
@@ -279,16 +299,24 @@ export async function probeListing(url: string): Promise<ListingProbe> {
  * and enqueue its first run): the URL, the selected mode tab's stable code
  * (`author_posts` / `author_likes` / `author_collections`; a variant
  * link passes `author_posts`), and the options snapshot to freeze (the
- * listing filters ride inside it). Resolves with the task and run ids —
- * the run is already executing (IA-01: toast and leave).
+ * listing filters ride inside it). `displayName` (T 2.7, review item 1) seeds
+ * the task row's title — the probe's author nickname or the variant
+ * page's title. Resolves with the task and run ids — the run is
+ * already executing (IA-01: toast and leave).
  */
 export async function createListTask(
   url: string,
   mode: string,
   options: DownloadOptions | null,
+  displayName: string | null,
 ): Promise<ListTaskStart> {
   try {
-    return await invoke<ListTaskStart>("create_list_task", { url, mode, options });
+    return await invoke<ListTaskStart>("create_list_task", {
+      url,
+      mode,
+      options,
+      displayName,
+    });
   } catch (error) {
     throw toCommandError(error);
   }

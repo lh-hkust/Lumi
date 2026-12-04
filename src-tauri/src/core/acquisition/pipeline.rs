@@ -1191,6 +1191,7 @@ mod tests {
                 author_id: crate::platform::contract::AuthorId::new("a"),
                 nickname: "作者".to_owned(),
                 avatar_url: None,
+                bio: None,
             },
             title: None,
             description: None,

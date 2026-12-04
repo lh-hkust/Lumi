@@ -1045,6 +1045,33 @@ impl WorkEngine {
                 // The J2 tab order (作品/点赞/收藏夹), trimmed by the
                 // platform's declared capabilities.
                 let capabilities = adapter.capabilities();
+                // T 2.7 (挂账 5, 探测首页复用): the posts first page is
+                // fetched ONCE and serves double duty — the posts tab's
+                // visibility answer (the default probe's own semantics:
+                // a listing that answers a page is visible) and the
+                // author card's profile derivation (the default
+                // `fetch_author_profile`'s own source). The old path
+                // fetched the same page twice, once through
+                // `probe_one` and once through the profile fetch.
+                let posts_page = if capabilities.supports(TargetKind::AuthorPosts) {
+                    let request = ListRequest::author(TargetKind::AuthorPosts, author_id.clone());
+                    Some(adapter.list_page(&request, None, None).await)
+                } else {
+                    None
+                };
+                let author = match &posts_page {
+                    Some(Ok(batch)) => batch.items.first().map(|first| AuthorProfile {
+                        author_id: first.author.author_id.clone(),
+                        nickname: first.author.nickname.clone(),
+                        avatar_url: first.author.avatar_url.clone(),
+                        bio: first.author.bio.clone(),
+                    }),
+                    // The posts page refused (or the platform declares
+                    // no posts): the profile falls back to the trait's
+                    // own best-effort fetch, exactly the pre-reuse
+                    // stance — a profile failure never fails the probe.
+                    _ => adapter.fetch_author_profile(author_id, None).await.ok(),
+                };
                 let mut modes = Vec::new();
                 for kind in [
                     TargetKind::AuthorPosts,
@@ -1054,17 +1081,22 @@ impl WorkEngine {
                     if !capabilities.supports(kind) {
                         continue;
                     }
-                    let request = ListRequest::author(kind, author_id.clone());
-                    let refusal = probe_one(adapter, &request).await;
+                    // The posts tab answers from the already-fetched
+                    // page; the behavior tabs probe their own first
+                    // pages.
+                    let refusal = if kind == TargetKind::AuthorPosts {
+                        posts_page.as_ref().and_then(|result| {
+                            result.as_ref().err().map(|error| error.code().to_owned())
+                        })
+                    } else {
+                        let request = ListRequest::author(kind, author_id.clone());
+                        probe_one(adapter, &request).await
+                    };
                     modes.push(ModeProbe {
                         kind: kind.code().to_owned(),
                         refusal,
                     });
                 }
-                // The author info card's data (T 2.6): best-effort — a
-                // profile failure never fails the probe (the modes are
-                // the answer; the card falls back to the reference id).
-                let author = adapter.fetch_author_profile(author_id, None).await.ok();
                 Ok(ListingProbe {
                     platform: target.platform.to_string(),
                     reference_id: author_id.as_str().to_owned(),

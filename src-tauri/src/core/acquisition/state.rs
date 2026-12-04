@@ -24,6 +24,21 @@
 //! a slow consumer that falls behind receives `Lagged` and carries on
 //! from the next event (progress snapshots are cumulative), and the
 //! terminal `done`/`failed` events of interest always follow.
+//!
+//! # Terminal stickiness (T 2.7, the T 2.1 cancel-late race)
+//!
+//! A hub row's terminal status is **sticky**: [`RunHub::update`] (and
+//! therefore `finish`/`fail`, its two callers) refuses to change a run
+//! whose current status is already terminal. The race it closes: the
+//! user cancels while the executor is between its last cancellation
+//! checkpoint and its settle tail — `cancel_run` writes the run row
+//! `cancelled` and the hub terminal `failed{cancelled}`, then the
+//! executor's late-success settle calls `hub.finish`, which without the
+//! guard would overwrite the hub row with `done{files}` (a ghost: the
+//! store says cancelled, the hub says collected). First terminal wins;
+//! the retry path is unaffected — `hub.insert` *rebuilds* the row (the
+//! reopen's fresh `pending` start), it does not update through the
+//! guard.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::AtomicBool;
@@ -193,6 +208,18 @@ pub struct WorkOutcome {
     pub watermarked: bool,
 }
 
+impl WorkOutcome {
+    /// A plain created outcome for the test fixtures.
+    #[cfg(test)]
+    pub(crate) fn created() -> Self {
+        Self {
+            register: "created",
+            actual_quality: None,
+            watermarked: false,
+        }
+    }
+}
+
 /// One run's full in-memory record: the paste, the frozen options
 /// snapshot (visible for debugging and the snapshot assertions), the
 /// parse result once known, the live status, and the outcome once done.
@@ -200,6 +227,12 @@ pub struct WorkOutcome {
 pub struct WorkRun {
     /// The pasted input text, as received.
     pub url: String,
+    /// The run's display name (T 2.7, 挂账 1): what progress surfaces
+    /// render as the run row's title — the author/variant title seeded
+    /// at creation (the engine threads it from the task row). `None`
+    /// for rows created before the field existed; surfaces fall back to
+    /// the url.
+    pub display_name: Option<String>,
     /// The frozen options snapshot (配置快照, UL #10) — sampled at
     /// creation, never re-read during execution.
     pub options: DownloadOptions,
@@ -219,6 +252,8 @@ pub struct WorkRunSnapshot {
     pub run_id: RunId,
     /// The pasted input text.
     pub url: String,
+    /// The run's display name, when one was seeded at creation.
+    pub display_name: Option<String>,
     /// The frozen options snapshot.
     pub options: DownloadOptions,
     /// The parse result, once known.
@@ -235,6 +270,7 @@ impl WorkRun {
         WorkRunSnapshot {
             run_id,
             url: self.url.clone(),
+            display_name: self.display_name.clone(),
             options: self.options.clone(),
             parsed: self.parsed.clone(),
             status: self.status.clone(),
@@ -338,14 +374,23 @@ impl RunHub {
     /// returns it. The id comes from the `run` row (T 2.1: run ids are
     /// SQLite rowids, stable across restarts); re-inserting a run the
     /// table still holds (a retry reopening a retained run) replaces
-    /// its terminal row so the progress surface tracks the re-execution.
-    pub(crate) fn insert(&self, run_id: RunId, url: &str, options: DownloadOptions) {
+    /// its terminal row so the progress surface tracks the re-execution
+    /// — the one legitimate way a terminal row leaves its state (the
+    /// sticky-terminal guard in [`RunHub::update`] never applies here).
+    pub(crate) fn insert(
+        &self,
+        run_id: RunId,
+        url: &str,
+        display_name: Option<&str>,
+        options: DownloadOptions,
+    ) {
         let mut table = self.inner.lock().expect("run table lock");
         if table.runs.remove(&run_id).is_some() {
             table.order.retain(|id| *id != run_id);
         }
         let run = WorkRun {
             url: url.to_owned(),
+            display_name: display_name.map(str::to_owned),
             options,
             parsed: None,
             status: WorkStatus::Pending,
@@ -360,12 +405,21 @@ impl RunHub {
     }
 
     /// Applies `change` to one run and publishes the updated snapshot.
-    /// Unknown ids are a no-op (an evicted run).
+    /// Unknown ids are a no-op (an evicted run). A run whose current
+    /// status is already terminal is a no-op too — the terminal is
+    /// sticky (module docs: the cancel-late race; the retry path
+    /// rebuilds through [`RunHub::insert`], never through here).
     pub(crate) fn update(&self, run_id: RunId, change: impl FnOnce(&mut WorkRun)) {
         let mut table = self.inner.lock().expect("run table lock");
         let Some(run) = table.runs.get_mut(&run_id) else {
             return;
         };
+        if run.status.is_terminal() {
+            // The late settle's ghost guard: a cancelled (or otherwise
+            // terminal) run keeps its terminal face — no phase update,
+            // no second terminal, no event.
+            return;
+        }
         change(run);
         let snapshot = run.snapshot(run_id);
         drop(table);
@@ -586,5 +640,126 @@ impl WorkEngine {
                 false
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One options snapshot for the hub fixtures (the value is opaque
+    /// to every assertion here).
+    fn options() -> DownloadOptions {
+        DownloadOptions::default()
+    }
+
+    /// The cancel-late race's regression (T 2.7, the T 2.1 review's
+    /// numbered 1): a terminal hub row never gives way to a later
+    /// success. `cancel_run` wrote `failed{cancelled}`; the executor's
+    /// settle tail — past its last cancellation checkpoint — then calls
+    /// `finish` with the registration's files. The hub keeps the
+    /// cancelled face (the store row says cancelled; the surfaces stay
+    /// consistent).
+    #[test]
+    fn hub_terminal_is_sticky_against_a_late_success() {
+        let hub = RunHub::new();
+        hub.insert(1, "tpipe://work/w-1", None, options());
+        hub.fail(1, PipelineError::Cancelled.code().to_owned());
+        hub.finish(1, Vec::new(), WorkOutcome::created());
+        let snapshot = hub.snapshot(1).expect("the run is retained");
+        match &snapshot.status {
+            WorkStatus::Failed { code } => assert_eq!(code, PipelineError::Cancelled.code()),
+            other => panic!("the cancelled terminal must survive, got {other:?}"),
+        }
+        assert!(
+            snapshot.outcome.is_none(),
+            "the late success's outcome never lands either"
+        );
+    }
+
+    /// The sticky guard covers the phase updates too: a cancel that
+    /// lands between the executor's last checkpoint and its terminal
+    /// would otherwise let a later `set_phase(Registering)` flip the
+    /// hub row back to a live phase — a terminal that visibly un-ends.
+    #[test]
+    fn hub_terminal_is_sticky_against_phase_updates() {
+        let hub = RunHub::new();
+        hub.insert(2, "tpipe://work/w-2", None, options());
+        hub.fail(2, PipelineError::Cancelled.code().to_owned());
+        hub.update(2, |run| run.status = WorkStatus::Registering);
+        hub.update(2, |run| run.status = WorkStatus::Fetching);
+        let snapshot = hub.snapshot(2).expect("the run is retained");
+        match &snapshot.status {
+            WorkStatus::Failed { code } => assert_eq!(code, PipelineError::Cancelled.code()),
+            other => panic!("the cancelled terminal must survive, got {other:?}"),
+        }
+    }
+
+    /// First terminal wins regardless of order: a run that already
+    /// reached `done` keeps it against a late failure write (the
+    /// symmetric ghost — the store judged green, the hub must not flip
+    /// red).
+    #[test]
+    fn hub_first_terminal_wins_in_both_orders() {
+        let hub = RunHub::new();
+        hub.insert(3, "tpipe://work/w-3", None, options());
+        hub.finish(3, Vec::new(), WorkOutcome::created());
+        hub.fail(3, "network".to_owned());
+        let snapshot = hub.snapshot(3).expect("the run is retained");
+        assert!(matches!(snapshot.status, WorkStatus::Done { .. }));
+    }
+
+    /// The retry path is unaffected: `insert` *rebuilds* a terminal row
+    /// (the reopen's fresh `pending` start), bypassing the sticky guard
+    /// by design — a retried run's progress face must track the
+    /// re-execution.
+    #[test]
+    fn hub_insert_rebuilds_a_terminal_row_for_the_retry_path() {
+        let hub = RunHub::new();
+        hub.insert(4, "tpipe://work/w-4", Some("示例作者"), options());
+        hub.fail(4, "network".to_owned());
+        // The retry reopen: a fresh pending row under the same id, with
+        // the display name the engine re-seeds from the task row.
+        hub.insert(4, "tpipe://work/w-4", Some("示例作者"), options());
+        let snapshot = hub.snapshot(4).expect("the run is retained");
+        assert_eq!(snapshot.status, WorkStatus::Pending);
+        assert_eq!(snapshot.display_name.as_deref(), Some("示例作者"));
+        // And the rebuilt row is live again: updates apply.
+        hub.update(4, |run| run.status = WorkStatus::Parsing);
+        assert_eq!(
+            hub.snapshot(4).expect("retained").status,
+            WorkStatus::Parsing
+        );
+    }
+
+    /// The display name rides the snapshot (挂账 1): the seeded name is
+    /// what the progress surfaces render as the run row's title, with
+    /// `None` for rows created before the field existed.
+    #[test]
+    fn hub_snapshot_carries_the_seeded_display_name() {
+        let hub = RunHub::new();
+        hub.insert(5, "j2://author/a-1", Some("示例作者"), options());
+        hub.insert(6, "j2://author/a-2", None, options());
+        assert_eq!(
+            hub.snapshot(5).expect("retained").display_name.as_deref(),
+            Some("示例作者")
+        );
+        assert_eq!(hub.snapshot(6).expect("retained").display_name, None);
+    }
+
+    /// The retention cap still evicts finished rows (the sticky guard
+    /// does not pin terminal rows in the table — only their status).
+    #[test]
+    fn hub_still_evicts_finished_runs() {
+        let hub = RunHub::new();
+        for id in 1..=(MAX_RETAINED_RUNS as RunId + 4) {
+            hub.insert(id, "tpipe://work/w", None, options());
+            hub.fail(id, "network".to_owned());
+        }
+        assert_eq!(hub.snapshots().len(), MAX_RETAINED_RUNS);
+        // The oldest finished rows dropped off the front; the newest
+        // (including the last inserted) stay queryable.
+        assert!(hub.snapshot(1).is_none());
+        assert!(hub.snapshot(MAX_RETAINED_RUNS as RunId + 4).is_some());
     }
 }

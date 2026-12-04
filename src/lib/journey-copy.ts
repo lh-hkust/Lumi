@@ -30,6 +30,8 @@ export const ERROR_KEYS = {
   no_content_available: "errors.no_content_available",
   cancelled: "errors.cancelled",
   interrupted: "errors.interrupted",
+  page_limit_exceeded: "errors.page_limit_exceeded",
+  task_state_changed: "errors.task_state_changed",
   unknown: "errors.network",
 } as const;
 

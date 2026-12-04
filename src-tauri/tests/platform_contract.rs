@@ -127,6 +127,7 @@ mod mock {
                         .expect("author.nickname")
                         .to_owned(),
                     avatar_url: author["avatar"].as_str().map(str::to_owned),
+                    bio: None,
                 },
                 title: item["title"].as_str().map(str::to_owned),
                 description: item["desc"].as_str().map(str::to_owned),

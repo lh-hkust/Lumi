@@ -51,6 +51,7 @@ use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
+use crate::core::acquisition::task::TaskModelStore;
 use crate::platform::contract::{
     AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, CapabilityFlags, ListRequest,
     MediaKind, MediaResource, PageBatch, PageCursor, ParsedTarget, PlatformId, TargetKind,
@@ -76,12 +77,26 @@ impl FixtureAdapter {
     /// and every listing item share it): a video unless the id names a
     /// gallery, two quality tiers for the quality selector's fixture,
     /// the loopback cover/avatar, the trickling stream that keeps
-    /// 进行中 alive.
+    /// 进行中 alive. Works discovered under the `private` author carry
+    /// that author's own nickname/bio (the J2-E2 card keeps its
+    /// distinct identity — the profile derives from the listing
+    /// entries since T 2.7).
     fn meta(&self, work_id: &str, published_at: i64) -> WorkMeta {
         let (title, work_type): (String, WorkType) = if work_id.contains("gallery") {
             ("fixture 图集样例".to_owned(), WorkType::ImageGallery)
         } else {
             ("fixture 视频样例".to_owned(), WorkType::Video)
+        };
+        let (nickname, bio) = if work_id.contains("private") {
+            (
+                "fixture 私密作者",
+                "只公开作品的作者样例——点赞与收藏夹不公开。",
+            )
+        } else {
+            (
+                "fixture 作者",
+                "fixture 作者简介——驱动 J2 作者信息卡的 L4 截图样例。",
+            )
         };
         let media = match work_type {
             WorkType::Video => {
@@ -124,8 +139,12 @@ impl FixtureAdapter {
             work_type,
             author: AuthorMeta {
                 author_id: AuthorId::new("fixture-author-sec-uid"),
-                nickname: "fixture 作者".to_owned(),
+                nickname: nickname.to_owned(),
                 avatar_url: Some(format!("{}/avatar.jpg", self.base)),
+                // T 2.7 (挂账 4): the J2 author card's 简介 line renders
+                // through the real derivation path (the listing entry's
+                // author bio), so the fixture's works carry one.
+                bio: Some(bio.to_owned()),
             },
             title: Some(title),
             description: Some("fixture description".to_owned()),
@@ -140,6 +159,42 @@ impl FixtureAdapter {
 /// Whether the fixture lane is on: debug builds + the env flag.
 pub fn enabled() -> bool {
     cfg!(debug_assertions) && std::env::var("LUMICATCH_DEV_FIXTURES").ok().as_deref() == Some("1")
+}
+
+/// Whether the J2-E rate-limit injection lane is on (T 2.7): debug
+/// builds + `LUMICATCH_DEV_FIXTURE_RATE_LIMIT=1` — the fixture's
+/// listings answer 429 (with a 45s `retry_after` hint) from each
+/// (author, kind) key's second fetch on, so a created batch run walks
+/// into a visible backoff.
+fn rate_limit_lane_enabled() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("LUMICATCH_DEV_FIXTURE_RATE_LIMIT")
+            .ok()
+            .as_deref()
+            == Some("1")
+}
+
+/// The per-(author, kind) call counter behind the 429 injection: the
+/// probe's first page passes, the run's walk answers limited.
+static RATE_LIMIT_CALLS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, u32>>,
+> = std::sync::OnceLock::new();
+
+/// One listing request's rate-limit key: the author id (or the variant
+/// page id) plus the kind code.
+fn rate_limit_key(target: &ListRequest) -> String {
+    let identity = target
+        .author_id
+        .as_ref()
+        .map(|author_id| author_id.as_str().to_owned())
+        .or_else(|| {
+            target
+                .variant
+                .as_ref()
+                .map(|listing| listing.list_id.as_str().to_owned())
+        })
+        .unwrap_or_default();
+    format!("{}/{}", target.kind.code(), identity)
 }
 
 #[async_trait]
@@ -238,6 +293,31 @@ impl PlatformAdapter for FixtureAdapter {
         _cursor: Option<PageCursor>,
         _session: Option<&AdapterSession>,
     ) -> Result<PageBatch, AdapterError> {
+        // T 2.7's J2-E lane (`LUMICATCH_DEV_FIXTURE_RATE_LIMIT=1`):
+        // listing fetches per (author, kind) key answer 429 with a long
+        // `retry_after` hint from the SECOND call on — the probe's
+        // first page passes (the author card opens, the create
+        // succeeds), then the created run's first page fetch hits the
+        // injected limit and the walk backs off (the task center's
+        // backing-off row + countdown, the L4 screenshot's subject).
+        // Three consecutive backoffs then open the engine's circuit —
+        // the rate_limited presentation, also a valid subject.
+        if rate_limit_lane_enabled() {
+            let key = rate_limit_key(target);
+            let calls = *RATE_LIMIT_CALLS
+                .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+                .lock()
+                .expect("rate-limit call table lock")
+                .entry(key)
+                .and_modify(|count| *count += 1)
+                .or_insert(1);
+            if calls > 1 {
+                return Err(AdapterError::RateLimited {
+                    platform: FIXTURE_PLATFORM,
+                    retry_after: Some(std::time::Duration::from_secs(45)),
+                });
+            }
+        }
         // The J2 lane (T 2.6): one page of works per listing — the
         // probe's default visibility check and a created task's run
         // both walk here. The `private` author hides its likes and
@@ -284,35 +364,6 @@ impl PlatformAdapter for FixtureAdapter {
         }
         Err(AdapterError::UnsupportedLink {
             url: "https://fixture.local/".to_owned(),
-        })
-    }
-
-    /// The fixture author profile (J2 step 1's 作者信息卡): the demo
-    /// author answers a complete card — nickname, avatar (the loopback
-    /// JPEG), bio — so the L4 screenshot exercises every field; the
-    /// `private` author answers its own spelling (its likes are
-    /// hidden, not its profile).
-    async fn fetch_author_profile(
-        &self,
-        author_id: &AuthorId,
-        _session: Option<&AdapterSession>,
-    ) -> Result<crate::platform::contract::AuthorProfile, AdapterError> {
-        let (nickname, bio) = if author_id.as_str() == "private" {
-            (
-                "fixture 私密作者",
-                "只公开作品的作者样例——点赞与收藏夹不公开。",
-            )
-        } else {
-            (
-                "fixture 作者",
-                "fixture 作者简介——驱动 J2 作者信息卡的 L4 截图样例。",
-            )
-        };
-        Ok(crate::platform::contract::AuthorProfile {
-            author_id: author_id.clone(),
-            nickname: nickname.to_owned(),
-            avatar_url: Some(format!("{}/avatar.jpg", self.base)),
-            bio: Some(bio.to_owned()),
         })
     }
 }
@@ -573,4 +624,198 @@ pub fn seed_library(library: &crate::storage::library::LibraryStore, count: usiz
         count,
         "dev library seed registered (LUMICATCH_DEV_LIBRARY_SEED)"
     );
+}
+
+// ---------------------------------------------------------------------------
+// The task-run seed (T 2.7's L4 evidence)
+// ---------------------------------------------------------------------------
+
+/// The seeded display-name marker (the skip check reads it back).
+const SEED_NAME_PREFIX: &str = "示例作者";
+
+/// Seeds `count` deterministic terminal task/run/item triples through
+/// the task-model store's own public gated transitions (the
+/// crash-recovery suite's "narrow window" construction — the same
+/// writes a real executor would have made). Terminal only: a seeded
+/// active run would be swept as interrupted on the next start, and the
+/// live 进行中 row is driven through the real J2 flow anyway.
+///
+/// The rows' spread covers the task center's rendering surface:
+///
+/// * display names seeded per task (挂账 1's realistic case — every
+///   created task carries its name);
+/// * kinds cycling posts/likes/collections (the mode badges), every
+///   7th task a 合集 variant (the list id in the resolve slot);
+/// * item states cycling succeeded/skipped/failed/rejected with
+///   attempt counts and `errors.*` failure codes (失败原因 rendering,
+///   the retry budget's spread);
+/// * the run judgment derived from the actual item states
+///   (`judge_terminal`) so stats and state stay consistent, plus two
+///   special faces: every 13th run the swept-crash face (items frozen
+///   mid-walk, `failed{interrupted}` — T 2.4's presentation), every
+///   11th a user-cancelled run (frozen stats).
+///
+/// Called from the engine wiring when `LUMICATCH_DEV_TASK_SEED=<n>` is
+/// set alongside `LUMICATCH_DEV_FIXTURES=1`, AFTER the crash-recovery
+/// sweep — dev lanes only, never a shipped path.
+pub fn seed_task_runs(store: &TaskModelStore, count: usize) {
+    use crate::platform::contract::{ListId, ListingVariant};
+
+    // The skip: an already-seeded database re-walks idempotently (the
+    // unique indexes hold), but the walk costs seconds at 1000 — one
+    // marker check short-circuits the repeat runs.
+    if let Ok(rows) = store.runs_with_task_facts(1) {
+        if !rows.is_empty()
+            && rows[0]
+                .1
+                .display_name
+                .as_deref()
+                .is_some_and(|name| name.starts_with(SEED_NAME_PREFIX))
+        {
+            tracing::debug!("dev task seed skipped: already populated");
+            return;
+        }
+    }
+
+    let options = crate::core::acquisition::DownloadOptions::default();
+    let kinds = [
+        TargetKind::AuthorPosts,
+        TargetKind::AuthorLikes,
+        TargetKind::AuthorCollections,
+    ];
+    let failures = ["network", "rate_limited", "target_not_found"];
+    let seeded = std::time::Instant::now();
+    for index in 0..count {
+        let kind = kinds[index % kinds.len()];
+        let author = format!("seed-author-{index}");
+        let target = ParsedTarget {
+            platform: FIXTURE_PLATFORM,
+            kind,
+            reference: if index % 7 == 3 {
+                // A variant (合集) task: the list id occupies the
+                // resolve slot, its kind posts.
+                TargetRef::Listing {
+                    variant: ListingVariant::Collection,
+                    list_id: ListId::new(format!("seed-mix-{index}")),
+                }
+            } else {
+                TargetRef::Author {
+                    author_id: AuthorId::new(author.clone()),
+                }
+            },
+        };
+        let display_name = format!("{SEED_NAME_PREFIX}·{index:04}");
+        let source_url = format!("https://fixture.local/author/{author}");
+        let task_id = match store.insert_manual_task(&source_url, &options, Some(&display_name)) {
+            Ok(task_id) => task_id,
+            Err(error) => {
+                tracing::warn!(%error, "dev task seed: the task insert failed");
+                return;
+            }
+        };
+        if let Err(error) = store.resolve_task_target(task_id, &target) {
+            tracing::warn!(%error, "dev task seed: the target resolve failed");
+            return;
+        }
+        let run_id = match store.insert_run(task_id) {
+            Ok(run_id) => run_id,
+            Err(error) => {
+                tracing::warn!(%error, "dev task seed: the run insert failed");
+                return;
+            }
+        };
+        if let Err(error) = walk_seeded_run(store, run_id, index, &failures) {
+            tracing::warn!(%error, "dev task seed: the run walk failed");
+            return;
+        }
+    }
+    tracing::info!(
+        count,
+        elapsed_ms = seeded.elapsed().as_millis(),
+        "dev task seed registered (LUMICATCH_DEV_TASK_SEED)"
+    );
+}
+
+/// One seeded run's lifecycle walk: `queued → running`, its items
+/// through their legal states, and the judged terminal with its
+/// failure code.
+fn walk_seeded_run(
+    store: &TaskModelStore,
+    run_id: u64,
+    index: usize,
+    failures: &[&str],
+) -> Result<(), crate::core::acquisition::task::TaskModelError> {
+    use crate::core::acquisition::task::{judge_terminal, ItemState, RunState};
+
+    store.transition_run(run_id, RunState::Running)?;
+    // The item pattern cycles: the second item's terminal rotates by
+    // run index so every judgment combination appears across the seed.
+    let second = match index % 3 {
+        0 => ItemState::Skipped,
+        1 => ItemState::Failed,
+        _ => ItemState::Rejected,
+    };
+    let item_terminals = [ItemState::Succeeded, second, ItemState::Succeeded];
+    let swept = index % 13 == 5;
+    let cancelled = !swept && index % 11 == 3;
+    for (item_index, terminal) in item_terminals.iter().enumerate() {
+        let work_id = format!("seed-run-{run_id}-{item_index}");
+        let item_id = store.insert_item(run_id, "fixture", &work_id)?;
+        store.transition_item(item_id, ItemState::FetchingMeta, None)?;
+        if swept {
+            // The swept-crash face: the first item completed, the rest
+            // froze mid-walk (the startup sweep would land them
+            // failed{interrupted}; the seed keeps the run-level
+            // presentation — its stats read the frozen counts).
+            if item_index == 0 {
+                store.transition_item(item_id, ItemState::Downloading, None)?;
+                store.transition_item(item_id, ItemState::Succeeded, None)?;
+            }
+            continue;
+        }
+        if matches!(terminal, ItemState::Succeeded | ItemState::Skipped) {
+            store.transition_item(item_id, ItemState::Downloading, None)?;
+        }
+        let (code, attempts) = match terminal {
+            ItemState::Failed => (
+                Some(failures[(index + item_index) % failures.len()]),
+                ((index + item_index) % 3) as i64,
+            ),
+            ItemState::Rejected => (Some("target_not_found"), 0),
+            _ => (None, 0),
+        };
+        store.transition_item(item_id, *terminal, code)?;
+        // Backjump bookkeeping: attempts worth of failed →
+        // fetching_meta cycles, ending failed (the retry budget's
+        // rendered count).
+        for _ in 0..attempts {
+            store.transition_item(item_id, ItemState::FetchingMeta, None)?;
+            store.transition_item(item_id, ItemState::Failed, code)?;
+        }
+    }
+    if swept {
+        // TSK-17's presentation: the run closes failed{interrupted}
+        // with its items frozen where they stopped.
+        store.finish_run(run_id, RunState::Failed, Some("interrupted"))?;
+        return Ok(());
+    }
+    if cancelled {
+        // The user-cancel face: items terminal, the run frozen at
+        // `cancelled` (the only legal cancel edge is running → …).
+        store.transition_run(run_id, RunState::Cancelled)?;
+        return Ok(());
+    }
+    // The judged terminal over the actual item states (§3.2's 汇总
+    // 判定 — stats and state stay consistent), with the first negative
+    // item's reason riding the row (the single-work pipeline's own
+    // rule).
+    let items = store.items_of_run(run_id)?;
+    let states: Vec<ItemState> = items.iter().map(|item| item.state).collect();
+    let terminal = judge_terminal(&states);
+    let failure_code = items
+        .iter()
+        .find(|item| matches!(item.state, ItemState::Failed | ItemState::Rejected))
+        .and_then(|item| item.failure_code.clone());
+    store.finish_run(run_id, terminal, failure_code.as_deref())?;
+    Ok(())
 }

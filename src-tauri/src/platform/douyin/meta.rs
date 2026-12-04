@@ -899,6 +899,17 @@ pub(super) fn normalize_detail(detail: &Value, work_id: &WorkId) -> Result<WorkM
             // The reference's fallback display name for a missing nickname.
             nickname: author["nickname"].as_str().unwrap_or("unknown").to_owned(),
             avatar_url: first_url(&author["avatar_larger"]),
+            // T 2.7 (挂账 4): the aweme author object carries the bio as
+            // `signature` — surfaced here so the J2 probe's profile
+            // derivation (the listing entries it reads) renders the
+            // author card's 简介 line through the real path. A work's
+            // own storage never persists it (bio is profile data, not
+            // work metadata).
+            bio: author["signature"]
+                .as_str()
+                .map(str::trim)
+                .filter(|bio| !bio.is_empty())
+                .map(str::to_owned),
         },
         title: text.clone(),
         description: text,

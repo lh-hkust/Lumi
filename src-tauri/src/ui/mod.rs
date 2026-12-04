@@ -16,11 +16,14 @@
 //! toggle's face); T 2.8 adds the library browse trio (`query_library` /
 //! `library_facets` / `read_library_file` — `library`); T 2.6 adds the
 //! J2 batch creation pair (`probe_listing` / `create_list_task` —
-//! `acquisition`).
+//! `acquisition`); T 2.7 adds the task center's query/action surface
+//! (`list_task_runs` / `get_task_run` / `task_run_items` /
+//! `retry_task_item` / `cancel_task_run` — `tasks`).
 
 pub mod account;
 pub mod acquisition;
 pub mod library;
 pub mod logging;
 pub mod settings;
+pub mod tasks;
 pub mod tray;

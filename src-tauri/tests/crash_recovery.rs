@@ -172,6 +172,7 @@ impl CrashAdapter {
                 author_id: AuthorId::new("author-1"),
                 nickname: "崩溃作者".to_owned(),
                 avatar_url: None,
+                bio: None,
             },
             title: Some("崩溃恢复作品".to_owned()),
             description: None,
@@ -438,6 +439,7 @@ impl CrashWorld {
             .create_manual_task(
                 &format!("crash://work/{work_id}"),
                 &DownloadOptions::default(),
+                None,
             )
             .await
             .expect("the manual task persists")
@@ -945,6 +947,7 @@ async fn fr_dl_02_a3_batch_crash_leaves_the_cursor_unadvanced() {
             "crash://author/author-1",
             &target,
             &DownloadOptions::default(),
+            None,
         )
         .await
         .expect("the batch task persists");

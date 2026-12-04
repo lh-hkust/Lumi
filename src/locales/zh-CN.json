@@ -1,5 +1,7 @@
 {
-  "app": { "title": "拾光 LumiCatch" },
+  "app": {
+    "title": "拾光 LumiCatch"
+  },
   "nav": {
     "library": "收藏",
     "tasks": "任务",
@@ -8,10 +10,21 @@
     "settings": "设置"
   },
   "pages": {
-    "library": { "title": "收藏" },
-    "tasks": { "title": "任务", "description": "任务占位页——作业进度与历史在后续阶段实现。" },
-    "accounts": { "title": "账号", "description": "账号占位页——平台账号管理在后续阶段实现。" },
-    "schedules": { "title": "计划", "description": "计划占位页——定时任务管理在后续阶段实现。" },
+    "library": {
+      "title": "收藏"
+    },
+    "tasks": {
+      "title": "任务",
+      "description": "作业进度与历史：进行中作业的计数与当前动作、失败原因、条目重试与取消。"
+    },
+    "accounts": {
+      "title": "账号",
+      "description": "账号占位页——平台账号管理在后续阶段实现。"
+    },
+    "schedules": {
+      "title": "计划",
+      "description": "计划占位页——定时任务管理在后续阶段实现。"
+    },
     "settings": {
       "title": "设置",
       "description": "偏好集中管理——修改即时生效，并跨重启保持。"
@@ -27,7 +40,10 @@
         "table": "AppTable 表格",
         "switch": "AppSwitch 开关"
       },
-      "button": { "sample": "收藏", "state_disabled": "禁用状态" },
+      "button": {
+        "sample": "收藏",
+        "state_disabled": "禁用状态"
+      },
       "input": {
         "placeholder": "粘贴作品链接",
         "state_default": "默认状态",
@@ -41,7 +57,11 @@
         "option_a": "示例选项甲",
         "option_b": "示例选项乙"
       },
-      "switch": { "state_on": "开启状态", "state_off": "关闭状态", "state_disabled": "禁用状态" },
+      "switch": {
+        "state_on": "开启状态",
+        "state_off": "关闭状态",
+        "state_disabled": "禁用状态"
+      },
       "dialog": {
         "trigger": "打开对话框",
         "title": "确认归档",
@@ -52,17 +72,36 @@
         "column_platform": "平台",
         "column_status": "状态",
         "column_note": "说明",
-        "row_douyin": { "platform": "抖音", "status": "已收藏", "note": "增量归档完成" },
-        "row_tiktok": { "platform": "TikTok", "status": "排队中", "note": "等待账号 Cookie" },
-        "row_wechat": { "platform": "视频号", "status": "已归档", "note": "封面与元数据齐全" }
+        "row_douyin": {
+          "platform": "抖音",
+          "status": "已收藏",
+          "note": "增量归档完成"
+        },
+        "row_tiktok": {
+          "platform": "TikTok",
+          "status": "排队中",
+          "note": "等待账号 Cookie"
+        },
+        "row_wechat": {
+          "platform": "视频号",
+          "status": "已归档",
+          "note": "封面与元数据齐全"
+        }
       }
     }
   },
   "settings": {
     "language": "语言",
-    "language_options": { "zh-CN": "简体中文", "en-US": "English" },
+    "language_options": {
+      "zh-CN": "简体中文",
+      "en-US": "English"
+    },
     "theme": "主题",
-    "theme_options": { "light": "浅色", "dark": "深色", "system": "跟随系统" },
+    "theme_options": {
+      "light": "浅色",
+      "dark": "深色",
+      "system": "跟随系统"
+    },
     "sections": {
       "general": "通用",
       "download": "下载",
@@ -212,7 +251,10 @@
       "window_failed": "登录窗口打开失败，请稍后重试。"
     }
   },
-  "actions": { "close": "关闭", "cancel": "取消" },
+  "actions": {
+    "close": "关闭",
+    "cancel": "取消"
+  },
   "tray": {
     "open_main": "打开主窗口",
     "paste_and_collect": "粘贴并收藏",
@@ -238,6 +280,65 @@
     "no_content_available": "该作品不包含所选的下载内容，请调整内容开关后重试",
     "cancelled": "本次收藏已取消",
     "page_limit_exceeded": "列表翻页超出安全上限，本次任务已停止",
-    "interrupted": "上次运行因应用中断未完成，可重新执行该任务"
+    "interrupted": "上次运行因应用中断未完成，可重新执行该任务",
+    "task_state_changed": "作业状态已变化，操作未执行"
+  },
+  "tasks": {
+    "section_active": "进行中",
+    "section_history": "历史",
+    "stats": "已发现 {{discovered}} · 完成 {{completed}} · 跳过 {{skipped}}",
+    "stats_failed": "失败 {{failed}}",
+    "stats_rejected": "拒绝 {{rejected}}",
+    "stats_retries": "重试 {{retries}} 次",
+    "duration": "用时 {{minutes}}分{{seconds}}秒",
+    "action": {
+      "pending": "排队中",
+      "parsing": "识别链接中…",
+      "fetching": "正在采集…",
+      "downloading": "正在收藏…（{{index}}/{{count}}）",
+      "backing_off": "平台限流，自动退避中…预计 {{time}}",
+      "registering": "正在登记…"
+    },
+    "state": {
+      "queued": "排队中",
+      "running": "执行中",
+      "finishing": "汇总中",
+      "succeeded": "已完成",
+      "partial": "部分完成",
+      "failed": "失败",
+      "cancelled": "已取消"
+    },
+    "mode_single_work": "单作品",
+    "mode_listing": "批量",
+    "cancel": "取消",
+    "cancel_queued_hint": "排队中的作业获得执行后才能取消",
+    "expand": "查看条目",
+    "collapse": "收起条目",
+    "retry": "重试",
+    "retry_exhausted_hint": "重试次数已用尽（上限 3 次）",
+    "items": {
+      "title": "条目（{{count}}）",
+      "loading": "正在读取条目…",
+      "empty": "该作业没有条目。"
+    },
+    "item": {
+      "work": "作品 {{id}}",
+      "attempts": "已重试 {{count}} 次"
+    },
+    "item_state": {
+      "pending": "待执行",
+      "fetching_meta": "采集中",
+      "downloading": "下载中",
+      "succeeded": "已收藏",
+      "skipped": "已跳过",
+      "rejected": "不可重试",
+      "failed": "失败"
+    },
+    "empty": {
+      "title": "还没有任务——粘贴一个链接试试",
+      "action": "去粘贴链接"
+    },
+    "load_failed": "任务列表读取失败，请重试",
+    "retry_load": "重试"
   }
 }

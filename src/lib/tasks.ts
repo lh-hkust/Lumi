@@ -1,0 +1,141 @@
+import { invoke } from "@tauri-apps/api/core";
+
+import { toCommandError, type WorkStatus } from "@/lib/acquisition";
+
+/**
+ * Task-center bindings (T 2.7, J2 step 5): typed wrappers over the
+ * `/tasks` IPC — the run-row query trio and the retry/cancel action
+ * pair. Mirrors the module-per-concern pattern of
+ * `src/lib/acquisition.ts` / `src/lib/library.ts`: pages import typed
+ * functions and domain shapes, never raw `invoke` calls. The DTOs
+ * mirror the Rust serde shapes field for field (`ui::tasks`).
+ */
+
+/** One run row's statistics — the J2 step-5 counters. */
+export interface TaskRunStats {
+  /** Items discovered for the run. */
+  discovered: number;
+  /** Items that ended `succeeded` (completed). */
+  completed: number;
+  /** Items that ended `skipped` (the dedup bucket). */
+  skipped: number;
+  /** Items that ended `failed` (the retryable bucket). */
+  failed: number;
+  /** Items that ended `rejected` (the final bucket). */
+  rejected: number;
+  /** Total retry backjumps inside the run. */
+  retries: number;
+}
+
+/** One run row of the task center (J2 step 5's run row). */
+export interface TaskRunRow {
+  run_id: number;
+  task_id: number;
+  /** The row's display name (the seeded chain: name → reference → url). */
+  title: string;
+  /** The task's target kind code — the mode badge; `null` for an unresolved task. */
+  mode: string | null;
+  /** The task's platform id, when resolved. */
+  platform: string | null;
+  /** The run's state code (`queued` / `running` / `finishing` / the four terminals). */
+  state: string;
+  stats: TaskRunStats;
+  /** The live phase from the hub (the current action), when retained; `null` for aged-out history. */
+  live: WorkStatus | null;
+  /** The terminal failure reason (`errors.<code>`), for judged runs. */
+  failure_code: string | null;
+  /** Queue time (RFC 3339, UTC). */
+  queued_at: string;
+  /** Execution start time, once the run left the queue. */
+  started_at: string | null;
+  /** Terminal time, once judged. */
+  finished_at: string | null;
+}
+
+/** One item row of a run's expanded detail (the retry surface). */
+export interface TaskItem {
+  item_id: number;
+  run_id: number;
+  platform: string;
+  work_id: string;
+  /** The item's state code (task-model §3.3's spelling). */
+  state: string;
+  /** Retry backjumps so far (the budget: 3). */
+  attempt_count: number;
+  /** The failure reason (`errors.<code>`) while failed/rejected. */
+  failure_code: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Commands
+// ---------------------------------------------------------------------------
+
+/** True when running inside the Tauri shell (IPC bridge present). */
+function hasTauriBridge(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/**
+ * Lists the task center's run rows: every run, newest first, joined
+ * with its task's display facts and the hub's live phase. The page
+ * partitions them into the active and history sections.
+ */
+export async function listTaskRuns(): Promise<TaskRunRow[]> {
+  if (!hasTauriBridge()) return [];
+  try {
+    return await invoke<TaskRunRow[]>("list_task_runs");
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/**
+ * One run's fresh row (the event bridge's single-row refresh — the
+ * `run_progress` snapshot's run re-read through the store so the
+ * counters and state land with the phase). `null` for an unknown id.
+ */
+export async function getTaskRun(runId: number): Promise<TaskRunRow | null> {
+  if (!hasTauriBridge()) return null;
+  try {
+    return await invoke<TaskRunRow | null>("get_task_run", { runId });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/** One run's items (the expanded row's detail): discovery order. */
+export async function taskRunItems(runId: number): Promise<TaskItem[]> {
+  if (!hasTauriBridge()) return [];
+  try {
+    return await invoke<TaskItem[]>("task_run_items", { runId });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/**
+ * Retries one failed item inside its original run (FR-SC-01-A2: the
+ * retry never creates a new run). Resolves with the reopened run's
+ * id. Rejects with `task_state_changed` when the action no longer
+ * applies.
+ */
+export async function retryTaskItem(itemId: number): Promise<number> {
+  try {
+    return await invoke<number>("retry_task_item", { itemId });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/**
+ * Cancels one run (§3.2: `running → cancelled` — the only cancel
+ * edge). Rejects with `task_state_changed` for a queued run (it
+ * cancels at running, not before) or a terminal one.
+ */
+export async function cancelTaskRun(runId: number): Promise<void> {
+  try {
+    await invoke("cancel_task_run", { runId });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}

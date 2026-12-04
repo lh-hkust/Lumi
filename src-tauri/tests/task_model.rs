@@ -111,6 +111,7 @@ impl TaskPipeAdapter {
                 author_id: AuthorId::new("author-1"),
                 nickname: "作者示例".to_owned(),
                 avatar_url: None,
+                bio: None,
             },
             title: Some("任务模型作品".to_owned()),
             description: None,
@@ -324,6 +325,7 @@ async fn manual_task(harness: &Harness, work_id: &str) -> i64 {
         .create_manual_task(
             &format!("tpipe://work/{work_id}"),
             &DownloadOptions::default(),
+            None,
         )
         .await
         .expect("the manual task persists")
@@ -814,7 +816,7 @@ async fn j1_paste_persists_task_run_item() {
 
     let run_id = harness
         .engine
-        .start_single_work("tpipe://work/w-001", None)
+        .start_single_work("tpipe://work/w-001", None, None)
         .await
         .expect("the J1 run starts");
 
@@ -975,4 +977,208 @@ async fn incremental_cursor_table_round_trips() {
         harness.store.cursor(task_id).unwrap().as_deref(),
         Some("1739999999")
     );
+}
+
+// ---------------------------------------------------------------------------
+// T 2.7 — the cancel-late race's hub face + the display-name seeding
+// ---------------------------------------------------------------------------
+
+/// The cancel-late race's end-to-end face (T 2.1 review's numbered 1,
+/// closed by T 2.7): a cancel that lands while the executor is past
+/// its last cancellation checkpoint (gated in `fetching_meta`, the
+/// flag observed at the next boundary — the same interleaving a cancel
+/// during registration produces, one checkpoint earlier) leaves the
+/// HUB's terminal row `failed{cancelled}` after the executor unwinds —
+/// no ghost `done` flips it, and the store row stays `cancelled` (the
+/// existing assertion). The hub-side sticky-terminal guard itself is
+/// unit-pinned in `state.rs` (the exact settle-tail window — past the
+/// last checkpoint, during registration — is milliseconds wide; the
+/// hub is the shared choke point both paths write through, so the
+/// guard's contract is the regression).
+#[tokio::test]
+async fn cancel_late_settle_keeps_the_cancelled_hub_face() {
+    let harness = harness("cancel-late").await;
+    let gate = Arc::new(Notify::new());
+    harness
+        .adapter
+        .set("w-001", WorkBehavior::Gate(Arc::clone(&gate)));
+    let task_id = manual_task(&harness, "w-001").await;
+    let SpawnOutcome::Started(run_id) = harness
+        .engine
+        .spawn_run(task_id)
+        .await
+        .expect("the run starts")
+    else {
+        panic!("the spawn starts");
+    };
+
+    // Park the executor at the gated fetch (the item is fetching_meta;
+    // the run is running) — the deterministic stand-in for "the
+    // executor is mid-execution".
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let items = harness.store.items_of_run(run_id).unwrap();
+        if items.len() == 1 && items[0].state == ItemState::FetchingMeta {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the item never reached fetching_meta"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // The cancel lands mid-execution (what a late cancel is): the store
+    // row flips, the hub gets its terminal, the flag arms.
+    harness
+        .engine
+        .cancel_run(run_id)
+        .await
+        .expect("the running run cancels");
+    let hub_terminal = harness
+        .engine
+        .run_status(run_id)
+        .expect("the hub retains the run");
+    assert!(matches!(&hub_terminal.status,
+        lumicatch_lib::core::acquisition::WorkStatus::Failed { code } if code == "cancelled"));
+
+    // Release the executor: it observes the flag at the next boundary
+    // and unwinds — the hub keeps the cancelled face (never a phase
+    // flip, never a done ghost), and the store stays cancelled.
+    gate.notify_one();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        // The executor's unwind is complete once the cancel flag row
+        // leaves the engine's table (the spawned task's tail).
+        let settled = harness
+            .engine
+            .run_status(run_id)
+            .expect("the hub retains the run");
+        let store_run = harness.store.run(run_id).unwrap();
+        let flags_drained = {
+            // The flags table is private; the observable proxy is the
+            // hub terminal's stability across a sleep.
+            matches!(&settled.status,
+                lumicatch_lib::core::acquisition::WorkStatus::Failed { code } if code == "cancelled")
+                && store_run.state == RunState::Cancelled
+        };
+        if flags_drained {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let after = harness
+                .engine
+                .run_status(run_id)
+                .expect("the hub retains the run");
+            let store_after = harness.store.run(run_id).unwrap();
+            assert!(
+                matches!(&after.status,
+                lumicatch_lib::core::acquisition::WorkStatus::Failed { code } if code == "cancelled"),
+                "the cancelled hub terminal is sticky across the executor's unwind (got {:?})",
+                after.status
+            );
+            assert_eq!(store_after.state, RunState::Cancelled);
+            return;
+        }
+        assert!(Instant::now() < deadline, "the unwind never settled");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The display-name seeding (T 2.7, 挂账 1): the creation moment threads
+/// the name into the task row; the spawn re-seeds the hub snapshot from
+/// it (the progress surfaces' run rows), and the task center's joined
+/// facts carry it (the `/tasks` row title) — with the fallback chain
+/// (reference → source url) for unnamed tasks.
+#[tokio::test]
+async fn display_name_seeds_the_task_row_and_hub_snapshot() {
+    let harness = harness("display-name").await;
+    harness.adapter.set("w-001", WorkBehavior::Serve);
+
+    // The J1 flow's shape: the preview card's title rides the start.
+    let run_id = harness
+        .engine
+        .start_single_work("tpipe://work/w-001", None, Some("任务模型作品".to_owned()))
+        .await
+        .expect("the run starts");
+    let seeded = harness
+        .engine
+        .run_status(run_id)
+        .expect("the hub retains the run");
+    assert_eq!(seeded.display_name.as_deref(), Some("任务模型作品"));
+
+    // The task row carries it; the task center's joined facts answer it
+    // with the target facts (the kind resolved by the run's parse —
+    // await the terminal so the resolution has landed).
+    let terminal = await_run_state(&harness, run_id, RunState::Succeeded).await;
+    assert_eq!(terminal.stats.total_items, 1);
+    let task_id = harness.store.run(run_id).unwrap().task_id;
+    let task = harness.store.task(task_id).unwrap();
+    assert_eq!(task.display_name.as_deref(), Some("任务模型作品"));
+    let (run, facts) = harness.engine.task_run_row(run_id).await.unwrap().unwrap();
+    assert_eq!(run.id, run_id);
+    assert_eq!(facts.display_name.as_deref(), Some("任务模型作品"));
+    assert_eq!(facts.target_kind.as_deref(), Some("single_work"));
+    assert_eq!(facts.platform.as_deref(), Some("tpipe"));
+    assert_eq!(facts.reference.as_deref(), Some("w-001"));
+
+    // An unnamed task (the pre-column stance) falls back through the
+    // reference to the source url — the row title never renders blank.
+    let task_id_2 = harness
+        .engine
+        .create_manual_task("tpipe://work/w-002", &DownloadOptions::default(), None)
+        .await
+        .unwrap();
+    let SpawnOutcome::Started(run_id_2) = harness.engine.spawn_run(task_id_2).await.unwrap() else {
+        panic!("the second spawn starts");
+    };
+    let (_, facts_2) = harness
+        .engine
+        .task_run_row(run_id_2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(facts_2.display_name, None);
+    // w-002's parse never ran yet (the executor may not have parsed) —
+    // the reference may or may not be resolved; the source url is the
+    // last resort either way. Assert the chain's invariant instead: the
+    // row's title resolution lands on a non-empty string.
+    let title = facts_2
+        .display_name
+        .clone()
+        .or_else(|| facts_2.reference.clone())
+        .unwrap_or_else(|| facts_2.source_url.clone());
+    assert!(!title.is_empty());
+
+    // The hub row keeps the seeded name through the terminal.
+    let hub_after = harness
+        .engine
+        .run_status(run_id)
+        .expect("the hub retains the run");
+    assert_eq!(hub_after.display_name.as_deref(), Some("任务模型作品"));
+}
+
+/// The task center's listing query (T 2.7): newest first, the task
+/// facts joined per run, the stats riding the run rows.
+#[tokio::test]
+async fn task_center_listing_is_newest_first_with_joined_facts() {
+    let harness = harness("listing-query").await;
+    harness.adapter.set("w-001", WorkBehavior::Serve);
+    let task_id = manual_task(&harness, "w-001").await;
+    let SpawnOutcome::Started(first) = harness.engine.spawn_run(task_id).await.unwrap() else {
+        panic!("the first spawn starts");
+    };
+    await_run_state(&harness, first, RunState::Succeeded).await;
+    let SpawnOutcome::Started(second) = harness.engine.spawn_run(task_id).await.unwrap() else {
+        panic!("the second spawn starts");
+    };
+    await_run_state(&harness, second, RunState::Succeeded).await;
+
+    let rows = harness.engine.task_run_rows(10).await.unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].0.id, second, "newest first");
+    assert_eq!(rows[1].0.id, first);
+    assert_eq!(rows[0].1.task_id, task_id);
+    // Both runs share the task's facts (the idempotent re-execution:
+    // the second run's items all skipped).
+    assert_eq!(rows[0].0.stats.skipped, 1);
+    assert_eq!(rows[1].0.stats.succeeded, 1);
 }

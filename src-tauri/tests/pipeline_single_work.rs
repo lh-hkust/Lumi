@@ -135,6 +135,7 @@ impl PipeAdapter {
                 avatar_url: author["avatar"]
                     .as_str()
                     .map(|url| Self::rewrite(url, base)),
+                bio: None,
             },
             title: item["title"].as_str().map(str::to_owned),
             description: item["desc"].as_str().map(str::to_owned),
@@ -495,7 +496,7 @@ async fn full_chain_lands_all_three_layers() {
 
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-001", None)
+        .start_single_work("pipe://work/w-001", None, None)
         .await
         .expect("the run starts");
     let (terminal, seen) = run_to_terminal(&mut snapshots, run_id).await;
@@ -643,7 +644,7 @@ async fn library_entry_created_is_announced_once_per_created_registration() {
 
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-001", None)
+        .start_single_work("pipe://work/w-001", None, None)
         .await
         .expect("the run starts");
     let (terminal, _seen) = run_to_terminal(&mut snapshots, run_id).await;
@@ -665,7 +666,7 @@ async fn library_entry_created_is_announced_once_per_created_registration() {
     let mut snapshots = harness.engine.subscribe();
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-001", None)
+        .start_single_work("pipe://work/w-001", None, None)
         .await
         .expect("the repeat run starts");
     let (terminal, _seen) = run_to_terminal(&mut snapshots, run_id).await;
@@ -770,7 +771,7 @@ async fn short_link_parses_within_the_budget_through_the_pipeline() {
     let mut snapshots = engine.subscribe();
     let started = Instant::now();
     let run_id = engine
-        .start_single_work(&share_text, None)
+        .start_single_work(&share_text, None, None)
         .await
         .expect("the run starts");
 
@@ -822,7 +823,7 @@ async fn gallery_work_downloads_every_numbered_image() {
 
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-002", None)
+        .start_single_work("pipe://work/w-002", None, None)
         .await
         .expect("the run starts");
     let (terminal, _) = run_to_terminal(&mut snapshots, run_id).await;
@@ -865,7 +866,7 @@ async fn fresh_install_samples_the_default_snapshot() {
 
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-001", None)
+        .start_single_work("pipe://work/w-001", None, None)
         .await
         .expect("the run starts");
     let (terminal, _) = run_to_terminal(&mut snapshots, run_id).await;
@@ -894,7 +895,7 @@ async fn global_default_edits_never_reach_a_created_run() {
 
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-001", None)
+        .start_single_work("pipe://work/w-001", None, None)
         .await
         .expect("the run starts");
     // The run is created and its snapshot sampled; NOW the globals
@@ -954,6 +955,7 @@ async fn cover_switch_adds_the_cover_file() {
                 cover: true,
                 ..ContentSwitches::default()
             })),
+            None,
         )
         .await
         .expect("the run starts");
@@ -997,6 +999,7 @@ async fn every_content_switch_adds_its_own_file() {
                 metadata_json: true,
                 ..ContentSwitches::default()
             })),
+            None,
         )
         .await
         .expect("the run starts");
@@ -1071,6 +1074,7 @@ async fn content_the_work_does_not_carry_is_refused_readably() {
                 music: true,
                 ..ContentSwitches::default()
             })),
+            None,
         )
         .await
         .expect("the run starts");
@@ -1103,6 +1107,7 @@ async fn cover_only_downloads_the_cover_and_metadata() {
                 metadata_json: true,
                 ..ContentSwitches::default()
             })),
+            None,
         )
         .await
         .expect("the run starts");
@@ -1153,7 +1158,7 @@ async fn the_snapshots_naming_template_drives_the_path() {
     };
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-001", Some(options))
+        .start_single_work("pipe://work/w-001", Some(options), None)
         .await
         .expect("the run starts");
     let (terminal, _) = run_to_terminal(&mut snapshots, run_id).await;
@@ -1186,7 +1191,7 @@ async fn default_quality_takes_the_highest_tier() {
 
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-010", None)
+        .start_single_work("pipe://work/w-010", None, None)
         .await
         .expect("the run starts");
     let (terminal, _) = run_to_terminal(&mut snapshots, run_id).await;
@@ -1242,7 +1247,7 @@ async fn missing_preferred_tier_falls_back_and_records_the_actual() {
     };
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-020", Some(options))
+        .start_single_work("pipe://work/w-020", Some(options), None)
         .await
         .expect("the run starts");
     let (terminal, _) = run_to_terminal(&mut snapshots, run_id).await;
@@ -1286,7 +1291,7 @@ async fn watermarked_only_work_records_the_watermark_mark() {
     // metadata JSON file.
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-007", None)
+        .start_single_work("pipe://work/w-007", None, None)
         .await
         .expect("the run starts");
     let (terminal, _) = run_to_terminal(&mut snapshots, run_id).await;
@@ -1335,6 +1340,7 @@ async fn watermarked_metadata_json_carries_the_mark() {
                 metadata_json: true,
                 ..ContentSwitches::default()
             })),
+            None,
         )
         .await
         .expect("the run starts");
@@ -1367,7 +1373,7 @@ async fn watermarked_gallery_aggregates_the_image_marks() {
 
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-030", None)
+        .start_single_work("pipe://work/w-030", None, None)
         .await
         .expect("the run starts");
     let (terminal, _) = run_to_terminal(&mut snapshots, run_id).await;
@@ -1408,7 +1414,7 @@ async fn paid_content_is_rejected_without_downloading() {
 
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-paid", None)
+        .start_single_work("pipe://work/w-paid", None, None)
         .await
         .expect("the run starts");
     let (terminal, _) = run_to_terminal(&mut snapshots, run_id).await;
@@ -1441,7 +1447,7 @@ async fn drm_content_is_rejected_without_downloading() {
 
     let run_id = harness
         .engine
-        .start_single_work("pipe://work/w-drm", None)
+        .start_single_work("pipe://work/w-drm", None, None)
         .await
         .expect("the run starts");
     let (terminal, _) = run_to_terminal(&mut snapshots, run_id).await;
@@ -1636,7 +1642,7 @@ async fn re_running_the_same_work_registers_skipped() {
 
     let first = harness
         .engine
-        .start_single_work("pipe://work/w-001", None)
+        .start_single_work("pipe://work/w-001", None, None)
         .await
         .expect("the first run starts");
     let (first_terminal, _) = run_to_terminal(&mut snapshots, first).await;
@@ -1644,7 +1650,7 @@ async fn re_running_the_same_work_registers_skipped() {
 
     let second = harness
         .engine
-        .start_single_work("pipe://work/w-001", None)
+        .start_single_work("pipe://work/w-001", None, None)
         .await
         .expect("the second run starts");
     let (second_terminal, _) = run_to_terminal(&mut snapshots, second).await;
@@ -1698,6 +1704,7 @@ fn ipc_commands_drive_a_single_work_run() {
             handle.clone(),
             "pipe://work/w-001".to_owned(),
             None,
+            None,
         )
         .await
         .expect("the command starts the run");
@@ -1720,6 +1727,7 @@ fn ipc_commands_drive_a_single_work_run() {
         let refused = lumicatch_lib::ui::acquisition::start_single_work(
             handle.clone(),
             "https://example.com/not-a-platform".to_owned(),
+            None,
             None,
         )
         .await
