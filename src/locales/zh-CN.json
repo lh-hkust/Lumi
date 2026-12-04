@@ -238,17 +238,41 @@
   },
   "accounts": {
     "add_douyin": "添加账号（抖音）",
-    "m1_note": "账号管理完整版将在后续版本提供——本版本提供抖音登录入口。",
+    "multi_note": "同一平台可以添加多个账号，各自独立保存登录态。",
     "window_open": "登录窗口已打开，请在其中完成登录；关闭窗口即放弃登录。",
     "empty": {
       "title": "还没有账号",
       "guidance": "添加一个账号，解锁“我的点赞/收藏夹”归档。"
     },
     "status": {
-      "active": "有效"
+      "logging_in": "登录中",
+      "active": "有效",
+      "expired": "已失效",
+      "aborted": "已放弃"
+    },
+    "label": {
+      "aria": "编辑标签",
+      "save": "保存",
+      "invalid": "标签不能为空，且不超过 64 个字符。"
+    },
+    "delete": {
+      "title": "删除账号",
+      "description": "将删除“{{label}}”的登录态，该操作不可撤销。",
+      "affected_title": "以下 {{count}} 个任务将解除与该账号的绑定：",
+      "affected_fallback": "任务 #{{id}}",
+      "confirm": "删除"
+    },
+    "audit": {
+      "created": "添加于 {{time}}",
+      "validated": "上次验证 {{time}}",
+      "used": "上次使用 {{time}}"
     },
     "errors": {
-      "window_failed": "登录窗口打开失败，请稍后重试。"
+      "window_failed": "登录窗口打开失败，请稍后重试。",
+      "label_invalid": "标签不能为空，且不超过 64 个字符。",
+      "not_found": "账号不存在，可能已被删除。",
+      "unavailable": "账号服务暂不可用，请重启应用后再试。",
+      "delete_failed": "操作未完成，请重试。"
     }
   },
   "actions": {

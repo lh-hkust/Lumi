@@ -1,0 +1,235 @@
+import { describe, expect, it } from "vitest";
+
+import { LABEL_MAX_CHARS, type AccountRecord, type DeletePreview } from "@/lib/accounts";
+import {
+  accountsReducer,
+  auditTimestamp,
+  draftChanged,
+  initialAccountsState,
+  removeAccount,
+  replaceAccount,
+  statusTone,
+  validateLabelDraft,
+  type AccountsEvent,
+  type LabelEditState,
+} from "@/lib/accounts-state";
+
+// The L3 scenario suite (T 3.1's test strategy): fixture accounts
+// drive the pure accounts state machine — the label inline-edit flow
+// (H1: start → draft → commit/refuse), the delete-confirmation flow
+// (IA-05/A2: preview → confirm → succeed/refuse), and the list
+// transitions. The page is thin wiring (IPC in, events out).
+
+/** A fixture account card. */
+function account(
+  accountId: string,
+  overrides: Partial<AccountRecord> = {},
+): AccountRecord {
+  return {
+    account_id: accountId,
+    platform: "douyin",
+    label: "Personal",
+    status: "active",
+    created_at: "2026-12-04T01:00:00Z",
+    last_validated_at: "2026-12-04T02:00:00Z",
+    last_used_at: null,
+    ...overrides,
+  };
+}
+
+/** Drives the reducer from the initial state, returning the final one. */
+function drive(events: AccountsEvent[]): ReturnType<typeof accountsReducer> {
+  return events.reduce(accountsReducer, initialAccountsState());
+}
+
+/** A fixture delete preview. */
+function preview(target: AccountRecord): DeletePreview {
+  return {
+    account: target,
+    bound_tasks: [
+      { task_id: 7, display_name: "Daily backup" },
+      { task_id: 8, display_name: null },
+    ],
+  };
+}
+
+describe("the label inline edit (H1)", () => {
+  it("starts from the current label and tracks the draft", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "label_edit_started", account_id: "a-1", label: "Personal" },
+      { type: "label_draft_changed", value: " Work " },
+    ]);
+    expect(state.editing).toEqual({
+      account_id: "a-1",
+      draft: " Work ",
+      saving: false,
+      error: null,
+    });
+  });
+
+  it("commits: the save replaces exactly the edited row and closes the edit", () => {
+    const rows = [account("a-1"), account("a-2", { label: "douyin" })];
+    const state = drive([
+      { type: "accounts_loaded", accounts: rows },
+      { type: "label_edit_started", account_id: "a-1", label: "Personal" },
+      { type: "label_save_started" },
+      { type: "label_save_succeeded", account: account("a-1", { label: "Work" }) },
+    ]);
+    expect(state.editing).toBeNull();
+    expect(state.accounts.map((row) => row.label)).toEqual(["Work", "douyin"]);
+    // The untouched row keeps its identity (structural sharing).
+    expect(state.accounts[1]).toBe(rows[1]);
+  });
+
+  it("refuses inline: the edit stays open, the draft survives, busy clears", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "label_edit_started", account_id: "a-1", label: "Personal" },
+      { type: "label_draft_changed", value: "Work" },
+      { type: "label_save_started" },
+      { type: "label_save_failed", code: "account_label_invalid" },
+    ]);
+    expect(state.editing?.saving).toBe(false);
+    expect(state.editing?.draft).toBe("Work");
+    expect(state.editing?.error).toBe("account_label_invalid");
+    expect(state.accounts[0].label).toBe("Personal");
+  });
+
+  it("cancels without touching the row", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "label_edit_started", account_id: "a-1", label: "Personal" },
+      { type: "label_draft_changed", value: "Work" },
+      { type: "label_edit_canceled" },
+    ]);
+    expect(state.editing).toBeNull();
+    expect(state.accounts[0].label).toBe("Personal");
+  });
+
+  it("guards: a second save-start is a no-op while one is in flight", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "label_edit_started", account_id: "a-1", label: "Personal" },
+      { type: "label_save_started" },
+      { type: "label_save_started" },
+    ]);
+    expect(state.editing?.saving).toBe(true);
+  });
+
+  it("a fresh list closes the open edit (its account may be gone)", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "label_edit_started", account_id: "a-1", label: "Personal" },
+      { type: "accounts_loaded", accounts: [account("a-2", { label: "Work" })] },
+    ]);
+    expect(state.editing).toBeNull();
+    expect(state.accounts).toHaveLength(1);
+  });
+});
+
+describe("the delete confirmation (IA-05 / FR-AC-04-A2)", () => {
+  it("the preview opens the dialog and closes any open label edit", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "label_edit_started", account_id: "a-1", label: "Personal" },
+      { type: "delete_preview_loaded", preview: preview(account("a-1")) },
+    ]);
+    expect(state.editing).toBeNull();
+    expect(state.deleting?.preview.bound_tasks).toHaveLength(2);
+    expect(state.deleting?.preview.account.account_id).toBe("a-1");
+  });
+
+  it("confirms: the row leaves the list and the dialog closes", () => {
+    const state = drive([
+      {
+        type: "accounts_loaded",
+        accounts: [account("a-1"), account("a-2", { label: "Work" })],
+      },
+      { type: "delete_preview_loaded", preview: preview(account("a-1")) },
+      { type: "delete_confirm_started" },
+      { type: "delete_succeeded", account_id: "a-1" },
+    ]);
+    expect(state.deleting).toBeNull();
+    expect(state.accounts.map((row) => row.account_id)).toEqual(["a-2"]);
+  });
+
+  it("refuses inline: the dialog stays open with the code, busy clears", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "delete_preview_loaded", preview: preview(account("a-1")) },
+      { type: "delete_confirm_started" },
+      { type: "delete_failed", code: "account_delete_failed" },
+    ]);
+    expect(state.deleting?.busy).toBe(false);
+    expect(state.deleting?.error).toBe("account_delete_failed");
+    expect(state.accounts).toHaveLength(1);
+  });
+
+  it("closing is refused while the delete is in flight (FB-03)", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "delete_preview_loaded", preview: preview(account("a-1")) },
+      { type: "delete_confirm_started" },
+      { type: "delete_dialog_closed" },
+    ]);
+    expect(state.deleting?.busy).toBe(true);
+  });
+
+  it("a preview with no bound tasks renders the plain confirm copy", () => {
+    const plain: DeletePreview = { account: account("a-1"), bound_tasks: [] };
+    const state = drive([{ type: "delete_preview_loaded", preview: plain }]);
+    expect(state.deleting?.preview.bound_tasks).toEqual([]);
+  });
+});
+
+describe("the label rules (the Rust use case's mirror)", () => {
+  it("trims, rejects empty, and bounds the length in characters", () => {
+    expect(validateLabelDraft("  Personal  ")).toBe("Personal");
+    expect(validateLabelDraft("personal")).toBe("personal");
+    expect(validateLabelDraft("   ")).toBeNull();
+    expect(validateLabelDraft("")).toBeNull();
+    // Multi-byte text counts characters, not bytes: 64 two-byte
+    // chars pass, the 65th fails (the Rust rule's mirror — its own
+    // suite covers CJK labels; this gate keeps src/ ASCII-clean).
+    const sixtyFour = "é".repeat(LABEL_MAX_CHARS);
+    expect(validateLabelDraft(sixtyFour)).toBe(sixtyFour);
+    expect(validateLabelDraft(`${sixtyFour}é`)).toBeNull();
+    expect(validateLabelDraft("x".repeat(LABEL_MAX_CHARS + 1))).toBeNull();
+  });
+
+  it("reports whether the draft differs from the label it replaces", () => {
+    const edit = (draft: string): LabelEditState => ({
+      account_id: "a-1",
+      draft,
+      saving: false,
+      error: null,
+    });
+    expect(draftChanged(edit(" Work "), "Personal")).toBe(true);
+    expect(draftChanged(edit(" Personal "), "Personal")).toBe(false);
+  });
+});
+
+describe("the card projection helpers", () => {
+  it("maps every session status onto a badge tone", () => {
+    expect(statusTone("active")).toBe("default");
+    expect(statusTone("expired")).toBe("danger");
+    expect(statusTone("logging_in")).toBe("muted");
+    expect(statusTone("aborted")).toBe("muted");
+  });
+
+  it("formats audit timestamps and passes null through", () => {
+    expect(auditTimestamp(null)).toBeNull();
+    expect(auditTimestamp("not-a-date")).toBeNull();
+    const formatted = auditTimestamp("2026-12-04T01:00:00Z");
+    expect(formatted).not.toBeNull();
+    expect(new Date(formatted ?? 0).getFullYear()).toBeGreaterThan(2020);
+  });
+
+  it("replace/remove keep the untouched rows' identity", () => {
+    const a = account("a-1");
+    const b = account("a-2");
+    expect(replaceAccount([a, b], account("a-2", { label: "Work" }))[0]).toBe(a);
+    expect(removeAccount([a, b], "a-1")).toEqual([b]);
+  });
+});

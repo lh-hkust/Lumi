@@ -1,24 +1,42 @@
-//! Cookie encryption at rest (T 1.9 / INV-ACC-01 / INV-ACC-02).
+//! Cookie encryption at rest (T 1.9 / T 3.1 / INV-ACC-01 / INV-ACC-02).
 //!
 //! Every account record is sealed independently: a per-install master
-//! key lives in the **OS credential vault** (Windows Credential Manager,
-//! via the `keyring` crate — the architecture's keyring-derived-key
-//! decision), and each record's AES-256-GCM key is derived from it with
-//! HKDF-SHA256 (`salt = account_id`, `info = platform`), so:
+//! key lives in the **OS credential vault**, and each record's
+//! AES-256-GCM key is derived from it with HKDF-SHA256
+//! (`salt = account_id`, `info = platform`), so:
 //!
 //! * the database alone (ciphertext + nonce) is useless without the OS
 //!   vault entry — INV-ACC-01's at-rest guarantee;
 //! * no two records share a key, and a record's ciphertext is bound to
 //!   its own `account_id` through the GCM additional-data field —
-//!   INV-ACC-02's per-record independent encryption (M1 stores one
-//!   account and still follows this shape, so Phase 3's multi-account
-//!   support needs no storage rework);
+//!   INV-ACC-02's per-record independent encryption (same-platform
+//!   accounts are exactly the multi-account case this covers);
 //! * plaintext exists only in memory between read and seal (or unseal
 //!   and use) — never a file, never a log line.
 //!
-//! Testing seam: [`MasterKeyProvider`] keeps the vault behind a trait —
-//! [`KeyringMasterKey`] is the production provider,
-//! [`StaticMasterKey`] is the tests' (the vault itself is thin enough
+//! # The KeyProvider seam (T 3.1)
+//!
+//! [`KeyProvider`] is the keyring abstraction that unifies the three
+//! platforms' vaults behind one injectable trait:
+//!
+//! * production — [`KeyringKeyProvider`] over the `keyring` crate
+//!   (Windows Credential Manager via the crate's `windows-native`
+//!   feature; macOS Keychain and Linux Secret Service are the crate's
+//!   sibling native features, added with their platform tasks);
+//! * tests — [`StaticKeyProvider`], the fixed-key mock (and the
+//!   platform-difference injection: two providers returning different
+//!   keys prove cross-key opens fail — the "平台差异注入" test).
+//!
+//! **Linux degradation is a documented placeholder, not implemented
+//! here**: a Linux host without a Secret Service falls back to a key
+//! file + `0600` per the phase's key-management note; that fallback
+//! (and its PR-recorded trade-off) belongs to the Linux platform
+//! task, not T 3.1. [`platform_key_provider`] is the single selection
+//! point where it will slot in.
+//!
+//! Testing seam: [`KeyProvider`] keeps the vault behind a trait —
+//! [`KeyringKeyProvider`] is the production provider,
+//! [`StaticKeyProvider`] is the tests' (the vault itself is thin enough
 //! that the compile + the real login run are its verification).
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -40,7 +58,7 @@ const DERIVED_KEY_LEN: usize = 32;
 pub enum MasterKeyError {
     /// The vault entry could not be created, read, or written
     /// (Windows Credential Manager failure, or no supported store on
-    /// this platform — M1 targets Windows).
+    /// this platform — this build targets Windows).
     #[error("the OS credential vault is unavailable: {0}")]
     Vault(String),
     /// A stored master key has the wrong length — a corrupted or
@@ -50,27 +68,40 @@ pub enum MasterKeyError {
     Corrupt { found: usize, expected: usize },
 }
 
-/// Supplies the per-install master key, creating it on first use.
-pub trait MasterKeyProvider: Send + Sync {
+/// The injectable master-key source — the keyring abstraction
+/// unifying the three platforms' credential vaults (T 3.1).
+///
+/// Consulted exactly once, when the cipher is built: the key then
+/// lives only in the service's memory for the process's lifetime
+/// (decrypt-in-memory, INV-ACC-01).
+pub trait KeyProvider: Send + Sync {
     /// Returns the 32-byte master key, creating and persisting a random
     /// one when the vault holds none yet.
     fn master_key(&self) -> Result<[u8; MASTER_KEY_LEN], MasterKeyError>;
+
+    /// This provider's vault coordinates (service/account or mock
+    /// label) — safe to log: the vault never holds cookie values, only
+    /// the key *encrypting* them.
+    fn describe(&self) -> String;
 }
 
 /// The production provider: the master key lives in the OS credential
-/// vault under a fixed service/account pair (Windows Credential
-/// Manager via `keyring`).
+/// vault under a fixed service/account pair — Windows Credential
+/// Manager via the `keyring` crate's `windows-native` feature (the
+/// sibling native features cover macOS Keychain / Linux Secret
+/// Service; see the module docs for the Linux degradation
+/// placeholder).
 ///
 /// The stored value is 32 random bytes; the vault entry itself carries
 /// no cookie material (only the key *encrypting* it), and the cookie
 /// ciphertext lives in SQLite — neither store alone yields a session.
-pub struct KeyringMasterKey {
+pub struct KeyringKeyProvider {
     service: String,
     account: String,
     keyring: keyring::Entry,
 }
 
-impl KeyringMasterKey {
+impl KeyringKeyProvider {
     /// The vault entry for this app's account master key.
     pub fn new(
         service: impl Into<String>,
@@ -85,15 +116,9 @@ impl KeyringMasterKey {
             keyring,
         })
     }
-
-    /// This provider's vault coordinates (service/account) — safe to
-    /// log; the vault never holds cookie values, only the master key.
-    pub fn describe(&self) -> String {
-        format!("{}/{}", self.service, self.account)
-    }
 }
 
-impl MasterKeyProvider for KeyringMasterKey {
+impl KeyProvider for KeyringKeyProvider {
     fn master_key(&self) -> Result<[u8; MASTER_KEY_LEN], MasterKeyError> {
         // Read → validate → return; create random on absent; a corrupt
         // entry is refused (never silently rotated — a wrong-length or
@@ -110,26 +135,65 @@ impl MasterKeyProvider for KeyringMasterKey {
             Err(error) => Err(MasterKeyError::Vault(error.to_string())),
         }
     }
+
+    fn describe(&self) -> String {
+        format!("{}/{}", self.service, self.account)
+    }
+}
+
+/// The platform-default production provider — the single selection
+/// point where a platform-specific fallback would slot in.
+///
+/// Today every supported platform routes to the keyring crate's
+/// native vault. **Linux without a Secret Service is an explicit
+/// placeholder**: the phase's key-management note prescribes a key
+/// file + `0600` degradation recorded in its own PR; T 3.1 does not
+/// implement it (see the module docs).
+pub fn platform_key_provider() -> Result<KeyringKeyProvider, MasterKeyError> {
+    KeyringKeyProvider::new(
+        crate::account::MASTER_KEY_SERVICE,
+        crate::account::MASTER_KEY_ACCOUNT,
+    )
 }
 
 /// The tests' provider: a fixed key, no vault.
-pub struct StaticMasterKey([u8; MASTER_KEY_LEN]);
+pub struct StaticKeyProvider {
+    key: [u8; MASTER_KEY_LEN],
+    label: String,
+}
 
-impl StaticMasterKey {
-    /// Wraps a fixed 32-byte key.
+impl StaticKeyProvider {
+    /// Wraps a fixed 32-byte key (labelled `mock`).
     pub fn new(key: [u8; MASTER_KEY_LEN]) -> Self {
-        Self(key)
+        Self {
+            key,
+            label: "mock".to_owned(),
+        }
     }
 
     /// A fixed all-zero key (test convenience).
     pub fn zero() -> Self {
-        Self([0u8; MASTER_KEY_LEN])
+        Self::new([0u8; MASTER_KEY_LEN])
+    }
+
+    /// A fixed key with an explicit vault label — the
+    /// platform-difference injection's spelling (two differently
+    /// labelled providers stand in for two platform vaults).
+    pub fn labelled(key: [u8; MASTER_KEY_LEN], label: &str) -> Self {
+        Self {
+            key,
+            label: label.to_owned(),
+        }
     }
 }
 
-impl MasterKeyProvider for StaticMasterKey {
+impl KeyProvider for StaticKeyProvider {
     fn master_key(&self) -> Result<[u8; MASTER_KEY_LEN], MasterKeyError> {
-        Ok(self.0)
+        Ok(self.key)
+    }
+
+    fn describe(&self) -> String {
+        format!("static/{}", self.label)
     }
 }
 
@@ -163,10 +227,10 @@ pub struct AccountCipher {
 }
 
 impl AccountCipher {
-    /// Builds the cipher over a master key (the vault provider is
+    /// Builds the cipher over a master key (the key provider is
     /// consulted once here — the key then lives only in this service's
     /// memory).
-    pub fn new(provider: &dyn MasterKeyProvider) -> Result<Self, MasterKeyError> {
+    pub fn new(provider: &dyn KeyProvider) -> Result<Self, MasterKeyError> {
         Ok(Self {
             master: provider.master_key()?,
         })
@@ -269,7 +333,7 @@ mod tests {
     /// Round-trip: seal → open returns the exact Cookie header.
     #[test]
     fn seal_open_round_trips() {
-        let cipher = AccountCipher::new(&StaticMasterKey::zero()).expect("static key");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("static key");
         let sealed = cipher.seal("acc-1", "douyin", HEADER).expect("seal");
         let opened = cipher.open("acc-1", "douyin", &sealed).expect("open");
         assert_eq!(opened, HEADER);
@@ -280,7 +344,7 @@ mod tests {
     /// text sealed twice yields different ciphertexts.
     #[test]
     fn records_are_independently_encrypted() {
-        let cipher = AccountCipher::new(&StaticMasterKey::zero()).expect("static key");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("static key");
         let first = cipher.seal("acc-1", "douyin", HEADER).expect("seal");
         let second = cipher.seal("acc-2", "douyin", HEADER).expect("seal");
         let same_record = cipher.seal("acc-1", "douyin", HEADER).expect("seal again");
@@ -293,11 +357,50 @@ mod tests {
         assert!(cipher.open("acc-1", "tiktok", &first).is_err());
     }
 
+    /// The KeyProvider seam's platform-difference injection (T 3.1's
+    /// test strategy): two mock providers returning **different master
+    /// keys** — standing in for two platform vaults (or a rotated
+    /// vault entry) — yield ciphers that cannot read each other's
+    /// records. The database alone is useless without the vault that
+    /// sealed it (INV-ACC-01's at-rest guarantee, cross-key spelling).
+    #[test]
+    fn master_keys_isolate_records_across_providers() {
+        let provider_a = StaticKeyProvider::labelled([1u8; MASTER_KEY_LEN], "vault-a");
+        let provider_b = StaticKeyProvider::labelled([9u8; MASTER_KEY_LEN], "vault-b");
+        let cipher_a = AccountCipher::new(&provider_a).expect("cipher a");
+        let cipher_b = AccountCipher::new(&provider_b).expect("cipher b");
+        assert_ne!(provider_a.describe(), provider_b.describe());
+
+        let sealed_a = cipher_a
+            .seal("acc-1", "douyin", HEADER)
+            .expect("seal under a");
+        let sealed_b = cipher_b
+            .seal("acc-1", "douyin", HEADER)
+            .expect("seal under b");
+        // Same record id and platform, different master key: the
+        // derived keys differ, so neither opens the other's ciphertext.
+        assert!(cipher_b.open("acc-1", "douyin", &sealed_a).is_err());
+        assert!(cipher_a.open("acc-1", "douyin", &sealed_b).is_err());
+        // Each still opens its own.
+        assert_eq!(
+            cipher_a
+                .open("acc-1", "douyin", &sealed_a)
+                .expect("a opens a"),
+            HEADER
+        );
+        assert_eq!(
+            cipher_b
+                .open("acc-1", "douyin", &sealed_b)
+                .expect("b opens b"),
+            HEADER
+        );
+    }
+
     /// Tampered ciphertext (or a swapped nonce) is rejected, not
     /// silently decrypted to garbage.
     #[test]
     fn tampering_is_rejected() {
-        let cipher = AccountCipher::new(&StaticMasterKey::zero()).expect("static key");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("static key");
         let sealed = cipher.seal("acc-1", "douyin", HEADER).expect("seal");
         let mut tampered = sealed.clone();
         tampered.ciphertext[0] ^= 0x01;
@@ -310,7 +413,7 @@ mod tests {
     /// The ciphertext never contains the plaintext bytes.
     #[test]
     fn ciphertext_is_not_the_plaintext() {
-        let cipher = AccountCipher::new(&StaticMasterKey::zero()).expect("static key");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("static key");
         let sealed = cipher.seal("acc-1", "douyin", HEADER).expect("seal");
         let as_text = String::from_utf8_lossy(&sealed.ciphertext);
         assert!(!as_text.contains("sessionid"));

@@ -33,7 +33,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use lumicatch_lib::account::cookies::KeyCookies;
-use lumicatch_lib::account::crypto::{AccountCipher, StaticMasterKey};
+use lumicatch_lib::account::crypto::{AccountCipher, StaticKeyProvider};
 use lumicatch_lib::account::login::{
     complete_login, detect_login, CookieSource, LoginDetection, LoginError, POLL_TIMEOUT,
 };
@@ -179,13 +179,17 @@ async fn fr_ac_01_a1_mock_page_login_lands_active() {
 
     // 读取 → 加密 → 入库 → active.
     let store = AccountStore::open_in_memory().expect("the store opens");
-    let cipher = AccountCipher::new(&StaticMasterKey::zero()).expect("the cipher builds");
+    let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("the cipher builds");
     let account_id =
         complete_login(&store, &cipher, "douyin", "douyin", &cookies).expect("the session lands");
 
     let rows = store.list().expect("the rows list");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].status, "active", "the M1 stored state is active");
+    assert_eq!(
+        rows[0].status,
+        lumicatch_lib::account::SessionStatus::Active,
+        "the stored state is active"
+    );
     assert_eq!(rows[0].platform, "douyin");
 
     // Cookie 密文落库: the row's raw ciphertext bytes contain none of
@@ -305,7 +309,7 @@ async fn fr_ac_01_n1_logs_never_carry_cookie_plaintext() {
         panic!("the flow must reach its landing to log its landing path");
     };
     let store = AccountStore::open_in_memory().expect("the store opens");
-    let cipher = AccountCipher::new(&StaticMasterKey::zero()).expect("the cipher builds");
+    let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("the cipher builds");
     complete_login(&store, &cipher, "douyin", "douyin", &cookies).expect("the session lands");
 
     // The redact net: a deliberately dangerous line through the same

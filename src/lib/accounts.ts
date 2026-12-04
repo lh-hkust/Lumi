@@ -2,18 +2,30 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /**
- * Account bindings (T 1.9 / FR-AC-01 / J4): the login window entry and
- * the account list, plus the `account_state_changed` event the login
- * flow reports through (state transitions are events, never modals).
+ * Account bindings (T 1.9 / FR-AC-01 / J4; T 3.1 / FR-AC-04): the
+ * login window entry, the account card list, and the management trio
+ * (label rename, delete preview, delete), plus the
+ * `account_state_changed` event the login flow reports through (state
+ * transitions are events, never modals).
+ *
+ * No session material crosses this boundary: every DTO carries
+ * identity, status, and audit facts only (INV-ACC-01).
  */
 
-/** One account row — identity and status only (no session material). */
+/** The Session status vocabulary (the persisted codes, §2.2). */
+export type SessionStatus = "logging_in" | "active" | "expired" | "aborted";
+
+/** One account row — identity, status, and the audit triple only. */
 export interface AccountRecord {
   account_id: string;
   platform: string;
   label: string;
-  status: string;
+  status: SessionStatus;
   created_at: string;
+  /** RFC3339 UTC; `null` until the maintenance lane first runs. */
+  last_validated_at: string | null;
+  /** RFC3339 UTC; `null` until a task uses the session. */
+  last_used_at: string | null;
 }
 
 /** The login flow's state event: `active` (landed) or `aborted`. */
@@ -23,15 +35,44 @@ export interface LoginStateEvent {
   platform: string;
 }
 
+/** One task bound to an account — the delete dialog's list entry. */
+export interface BoundTaskRef {
+  task_id: number;
+  display_name: string | null;
+}
+
+/** The delete-confirmation dialog's data (IA-05 / FR-AC-04-A2). */
+export interface DeletePreview {
+  account: AccountRecord;
+  bound_tasks: BoundTaskRef[];
+}
+
+/** The completed deletion's facts. */
+export interface DeleteOutcome {
+  account_id: string;
+  unbound_tasks: number;
+}
+
 /** The account command's failure surface. */
 export interface AccountCommandError {
   code: string;
   message: string;
 }
 
+/** The label rule (mirror of the Rust `LABEL_MAX_CHARS`), in chars. */
+export const LABEL_MAX_CHARS = 64;
+
 /** True when running inside the Tauri shell (IPC bridge present). */
 function hasTauriBridge(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/** Coerces an invoke rejection into the command-error shape. */
+function commandError(error: unknown, fallbackCode: string): AccountCommandError {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    return error as AccountCommandError;
+  }
+  return { code: fallbackCode, message: String(error) } satisfies AccountCommandError;
 }
 
 /**
@@ -43,17 +84,47 @@ export async function openLoginWindow(): Promise<void> {
   try {
     await invoke("open_login_window");
   } catch (error) {
-    if (typeof error === "object" && error !== null && "code" in error) {
-      throw error as AccountCommandError;
-    }
-    throw { code: "account_window_failed", message: String(error) } satisfies AccountCommandError;
+    throw commandError(error, "account_window_failed");
   }
 }
 
-/** Every account row, newest first — the accounts page's list. */
+/** Every account row — the accounts page's card list (multi-account). */
 export async function listAccounts(): Promise<AccountRecord[]> {
   if (!hasTauriBridge()) return [];
   return invoke<AccountRecord[]>("list_accounts");
+}
+
+/** Renames one account's label (H1); returns the updated card. */
+export async function renameAccountLabel(
+  accountId: string,
+  label: string,
+): Promise<AccountRecord> {
+  try {
+    return await invoke<AccountRecord>("rename_account_label", {
+      accountId,
+      label,
+    });
+  } catch (error) {
+    throw commandError(error, "account_label_invalid");
+  }
+}
+
+/** The delete-confirmation's data (IA-05 / A2): account + bound tasks. */
+export async function previewDeleteAccount(accountId: string): Promise<DeletePreview> {
+  try {
+    return await invoke<DeletePreview>("preview_delete_account", { accountId });
+  } catch (error) {
+    throw commandError(error, "account_not_found");
+  }
+}
+
+/** Deletes one account (A2: unbind the tasks, then remove the row). */
+export async function deleteAccount(accountId: string): Promise<DeleteOutcome> {
+  try {
+    return await invoke<DeleteOutcome>("delete_account", { accountId });
+  } catch (error) {
+    throw commandError(error, "account_delete_failed");
+  }
 }
 
 /** Subscribes to login state transitions; returns the unlisten. */

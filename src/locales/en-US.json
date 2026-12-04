@@ -238,17 +238,41 @@
   },
   "accounts": {
     "add_douyin": "Add account (Douyin)",
-    "m1_note": "Full account management arrives in a later release — this version ships the Douyin login entry.",
+    "multi_note": "Multiple accounts can coexist on the same platform, each keeping its own login state.",
     "window_open": "The login window is open; finish logging in there. Closing it abandons the login.",
     "empty": {
       "title": "No accounts yet",
       "guidance": "Add an account to unlock archiving your own likes and collections."
     },
     "status": {
-      "active": "Active"
+      "logging_in": "Signing in",
+      "active": "Active",
+      "expired": "Expired",
+      "aborted": "Abandoned"
+    },
+    "label": {
+      "aria": "Edit label",
+      "save": "Save",
+      "invalid": "The label cannot be empty or longer than 64 characters."
+    },
+    "delete": {
+      "title": "Delete account",
+      "description": "This removes {{label}}'s login state. This cannot be undone.",
+      "affected_title": "{{count}} tasks will be unbound from this account:",
+      "affected_fallback": "Task #{{id}}",
+      "confirm": "Delete"
+    },
+    "audit": {
+      "created": "Added {{time}}",
+      "validated": "Last validated {{time}}",
+      "used": "Last used {{time}}"
     },
     "errors": {
-      "window_failed": "The login window could not be opened. Try again later."
+      "window_failed": "The login window could not be opened. Try again later.",
+      "label_invalid": "The label cannot be empty or longer than 64 characters.",
+      "not_found": "The account no longer exists; it may have been deleted.",
+      "unavailable": "The account service is unavailable. Restart the app and retry.",
+      "delete_failed": "The action did not complete. Try again."
     }
   },
   "actions": {

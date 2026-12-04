@@ -1,32 +1,46 @@
-//! IPC commands for the account login surface (T 1.9 / FR-AC-01).
+//! IPC commands for the account surface (T 1.9 / FR-AC-01; T 3.1 /
+//! FR-AC-04).
 //!
 //! Thin forwarding only: [`open_login_window`] opens the independent
 //! WebView login window and runs the J4 flow (detect → seal → store →
 //! close, or abort); [`list_accounts`] reads the account rows for the
-//! accounts page. State transitions reach the page as
-//! `account_state_changed` events — never modals.
+//! accounts page's card list; T 3.1 adds the management trio —
+//! [`rename_account_label`] (H1's inline edit),
+//! [`preview_delete_account`] (IA-05's confirmation data), and
+//! [`delete_account`] (A2's unbind-then-remove). State transitions
+//! reach the page as `account_state_changed` events — never modals.
 //!
 //! The heavy work stays behind the account context: the command layer
-//! only wires the managed [`AccountService`] into the login flow and
-//! maps failures onto a stable code (J4's failure surface is small —
-//! window creation and storage — and the page renders its own inline
-//! copy for it, outside the platform `errors.*` vocabulary which stays
-//! one-to-one with the pipeline's codes).
+//! only wires the managed [`AccountService`] into the use cases and
+//! maps failures onto a stable code (the page renders its own copy
+//! for each code, outside the platform `errors.*` vocabulary which
+//! stays one-to-one with the pipeline's codes). The store access
+//! follows the storage layer's convention — single-row SQLite work on
+//! a blocking task, never the async worker or the render thread.
+//!
+//! **No session material crosses this boundary** (INV-ACC-01): every
+//! DTO carries identity, status, and audit facts only.
 
 use std::sync::Arc;
 
 use serde::Serialize;
 use tauri::{Manager, Runtime};
 
-use crate::account::{AccountRecord, AccountService, LoginError};
+use crate::account::{
+    AccountRecord, AccountService, DeleteOutcome, DeletePreview, LoginError, ManageError,
+};
 
 /// The account command error: a stable page-facing code plus the
-/// log-side message (the accounts page renders its own copy for
-/// `account_window_failed`; the code namespace is the account page's,
-/// not the platform `errors.*` vocabulary).
+/// log-side message (the accounts page renders its own copy per code;
+/// the code namespace is the account page's, not the platform
+/// `errors.*` vocabulary).
 #[derive(Debug, Serialize)]
 pub struct AccountCommandError {
-    /// The stable code: `account_window_failed`.
+    /// The stable code: `account_window_failed` (M1's login window),
+    /// `account_unavailable` (the service did not start),
+    /// `account_not_found`, `account_label_invalid`,
+    /// `account_task_failed` (a management task did not complete), or
+    /// `account_delete_failed`.
     pub code: &'static str,
     /// Log-side technical detail; user-facing copy comes from the code.
     pub message: String,
@@ -41,15 +55,70 @@ impl From<LoginError> for AccountCommandError {
     }
 }
 
+impl From<ManageError> for AccountCommandError {
+    fn from(error: ManageError) -> Self {
+        match error {
+            ManageError::NotFound { account_id } => Self {
+                code: "account_not_found",
+                message: format!("no account with id {account_id}"),
+            },
+            ManageError::InvalidLabel { reason } => Self {
+                code: "account_label_invalid",
+                message: format!("the label is invalid: {reason}"),
+            },
+            ManageError::Store(source) => Self {
+                code: "account_delete_failed",
+                message: source.to_string(),
+            },
+            ManageError::Binding(source) => Self {
+                code: "account_delete_failed",
+                message: source.to_string(),
+            },
+        }
+    }
+}
+
 impl AccountCommandError {
     /// The account surface's degraded-startup error (the vault or the
     /// store could not start — see `app::init_account_state`).
     fn unavailable() -> Self {
         Self {
-            code: "account_window_failed",
+            code: "account_unavailable",
             message: "the account service did not start (vault or store unavailable)".to_owned(),
         }
     }
+}
+
+/// The managed service behind the account commands, or the degraded
+/// marker when startup could not open it (the commands' shared
+/// preflight).
+fn service<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<Arc<AccountService>, AccountCommandError> {
+    let service = app.state::<Option<Arc<AccountService>>>().inner().clone();
+    service.ok_or_else(AccountCommandError::unavailable)
+}
+
+/// Runs one management use case on a blocking task (the storage
+/// layer's convention — single-row SQLite work off the async worker)
+/// and maps the outcome onto the command result.
+async fn run_manage<T, R, F>(
+    app: tauri::AppHandle<R>,
+    operation: F,
+) -> Result<T, AccountCommandError>
+where
+    R: Runtime,
+    F: FnOnce(&AccountService) -> Result<T, ManageError> + Send + 'static,
+    T: Send + 'static,
+{
+    let service = service(&app)?;
+    tauri::async_runtime::spawn_blocking(move || operation(&service))
+        .await
+        .map_err(|error| AccountCommandError {
+            code: "account_task_failed",
+            message: error.to_string(),
+        })?
+        .map_err(AccountCommandError::from)
 }
 
 /// Opens the independent WebView login window (J4 step 1): the douyin
@@ -71,8 +140,10 @@ pub fn open_login_window<R: Runtime>(app: tauri::AppHandle<R>) -> Result<(), Acc
     .map_err(AccountCommandError::from)
 }
 
-/// Every account row, newest first — the accounts page's list (M1:
-/// the single-douyin account the flow can land).
+/// Every account row, newest first — the accounts page's card list
+/// (multi-account since T 3.1: same-platform rows coexist). The DTO
+/// carries identity, status, and the audit triple only — no session
+/// material.
 #[tauri::command]
 pub fn list_accounts<R: Runtime>(app: tauri::AppHandle<R>) -> Vec<AccountRecord> {
     let Some(service) = app.state::<Option<Arc<AccountService>>>().inner().clone() else {
@@ -85,4 +156,42 @@ pub fn list_accounts<R: Runtime>(app: tauri::AppHandle<R>) -> Vec<AccountRecord>
             Vec::new()
         }
     }
+}
+
+/// Renames one account's label (H1's inline edit): the use case trims
+/// and validates (non-empty, ≤64 characters) before the row write;
+/// the returned record is the page's updated card.
+#[tauri::command]
+pub async fn rename_account_label<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    account_id: String,
+    label: String,
+) -> Result<AccountRecord, AccountCommandError> {
+    run_manage(app, move |service| {
+        service.rename_label(&account_id, &label)
+    })
+    .await
+}
+
+/// The delete-confirmation dialog's data (IA-05 / FR-AC-04-A2): the
+/// account being removed plus every task the deletion would unbind
+/// (empty while the task table has no binding column — T 3.4's swap
+/// point).
+#[tauri::command]
+pub async fn preview_delete_account<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    account_id: String,
+) -> Result<DeletePreview, AccountCommandError> {
+    run_manage(app, move |service| service.preview_delete(&account_id)).await
+}
+
+/// Deletes one account (A2): unbinds the affected tasks first, then
+/// removes the row (the sealed cookie set leaves with it). A failure
+/// at either step aborts with the row intact — the retry is safe.
+#[tauri::command]
+pub async fn delete_account<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    account_id: String,
+) -> Result<DeleteOutcome, AccountCommandError> {
+    run_manage(app, move |service| service.delete(&account_id)).await
 }

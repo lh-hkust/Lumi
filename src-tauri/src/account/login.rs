@@ -517,7 +517,8 @@ pub async fn start_mock_login_page() -> Option<Url> {
 mod tests {
     use super::*;
     use crate::account::cookies::LOGIN_COOKIE_KEYS;
-    use crate::account::crypto::StaticMasterKey;
+    use crate::account::crypto::StaticKeyProvider;
+    use crate::account::session::SessionStatus;
     use crate::account::store::AccountStore;
     use async_trait::async_trait;
     use std::sync::atomic::AtomicUsize;
@@ -738,14 +739,14 @@ mod tests {
     #[tokio::test]
     async fn landing_stores_one_active_account() {
         let store = AccountStore::open_in_memory().expect("store");
-        let cipher = AccountCipher::new(&StaticMasterKey::zero()).expect("cipher");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher");
         let cookies = KeyCookies::from_pairs(mock_login::mock_cookie_pairs());
         let account_id = complete_login(&store, &cipher, "douyin", "douyin", &cookies)
             .expect("landing succeeds");
         assert_eq!(store.count().expect("count"), 1);
         let record = &store.list().expect("list")[0];
         assert_eq!(record.account_id, account_id);
-        assert_eq!(record.status, "active");
+        assert_eq!(record.status, SessionStatus::Active);
         // The sealed set reads back and opens (round trip through the
         // store's own row).
         let sealed = store

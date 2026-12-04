@@ -18,7 +18,9 @@
 //! J2 batch creation pair (`probe_listing` / `create_list_task` —
 //! `acquisition`); T 2.7 adds the task center's query/action surface
 //! (`list_task_runs` / `get_task_run` / `task_run_items` /
-//! `retry_task_item` / `cancel_task_run` — `tasks`).
+//! `retry_task_item` / `cancel_task_run` — `tasks`); T 3.1 adds the
+//! account management trio (`rename_account_label` /
+//! `preview_delete_account` / `delete_account` — `account`).
 
 pub mod account;
 pub mod acquisition;

@@ -1,4 +1,4 @@
-//! The account store (T 1.9 / FR-AC-01): the `account` table on the
+//! The account store (T 1.9 / FR-AC-04): the `account` table on the
 //! app's SQLite database, holding **only ciphertext** — the sealed
 //! cookie set (`nonce` + `ciphertext`), never plaintext (INV-ACC-01).
 //!
@@ -12,19 +12,26 @@
 //! may fold this DDL into a numbered migration unchanged (the table
 //! shape is already final here).
 //!
-//! # Row shape
+//! # Row shape (the Account aggregate, §2.1)
 //!
 //! * `account_id` — a UUID v4 string, the aggregate root id;
-//! * `platform` + `label` — the display identity (M1 label defaults to
-//!   the platform name; custom labels land in Phase 3);
-//! * `status` — the login state machine's stored state. M1 persists
-//!   only `active` (the one stable state); `logging_in`/`aborted` are
-//!   transient window-scoped states that never reach the database — an
-//!   aborted login writes **no row at all** (J4-E: no ghost account);
+//! * `platform` + `label` — the display identity: same-platform
+//!   accounts coexist (INV-ACC-02), distinguished by the user's label
+//!   (“个人号”/“工作号”; T 3.1's rename writes it);
+//! * `status` — the login state machine's stored state (see
+//!   [`SessionStatus`]; T 3.1's flows write only `active` — the
+//!   transition semantics land with T 3.2/T 3.3);
 //! * `cookie_ciphertext` + `cookie_nonce` — the sealed cookie set
-//!   (see `crypto`), sealed per record (INV-ACC-02);
+//!   (see `crypto`), sealed **per record** so same-platform accounts
+//!   never share keys or ciphertexts (INV-ACC-02);
 //! * timestamps: `created_at` / `last_validated_at` / `last_used_at`
-//!   (RFC3339 UTC, matching the rest of the schema's convention).
+//!   (RFC3339 UTC, matching the rest of the schema's convention) —
+//!   the audit triple. `insert_active` stamps the first two; the last
+//!   stays `NULL` until a task actually uses the session (T 3.4).
+//!
+//! The M1 single-account DDL already carried this full shape, so
+//! T 3.1's multi-account support is behavior, not schema: no new
+//! columns, no migration.
 
 use std::path::Path;
 
@@ -32,6 +39,7 @@ use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
 use crate::account::crypto::SealedCookies;
+use crate::account::session::{SessionStatus, UnknownSessionStatus};
 use crate::storage::database::{Database, DbError};
 
 /// The account context's own DDL (see the module docs for why it is
@@ -56,25 +64,63 @@ pub enum AccountStoreError {
     /// The SQLite write or read failed.
     #[error("the account store query failed")]
     Query(#[from] DbError),
+    /// A row's `status` cell is not a known [`SessionStatus`] code —
+    /// refused rather than mapped (fail closed; see `session`).
+    #[error(transparent)]
+    CorruptStatus(#[from] UnknownSessionStatus),
 }
 
-/// One account row as the IPC-facing projection: identity and status
-/// only — the sealed cookie set stays inside the store (it crosses no
-/// boundary; a session is unsealed in memory only when a platform
-/// request needs it).
+/// One account row as the IPC-facing projection: identity, status, and
+/// the audit triple — the sealed cookie set stays inside the store (it
+/// crosses no boundary; a session is unsealed in memory only when a
+/// platform request needs it). No session material, ever.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AccountRecord {
     /// The aggregate root's UUID.
     pub account_id: String,
     /// The platform this account logs into (e.g. `douyin`).
     pub platform: String,
-    /// The user-visible label (M1: the platform name).
+    /// The user-visible label (“个人号”/“工作号”; defaults to the
+    /// platform name until renamed).
     pub label: String,
-    /// The persisted login state — `active` in M1.
-    pub status: String,
+    /// The persisted login state (see [`SessionStatus`]).
+    pub status: SessionStatus,
     /// When the account was created (RFC3339 UTC).
     pub created_at: String,
+    /// When the session was last validated (RFC3339 UTC); `NULL`
+    /// until the maintenance lane first runs (T 3.3).
+    pub last_validated_at: Option<String>,
+    /// When a task last used the session (RFC3339 UTC); `NULL` until
+    /// the task-binding lane lands (T 3.4).
+    pub last_used_at: Option<String>,
 }
+
+/// Reads one row's projection columns; `Ok(None)` when the account id
+/// is unknown, an error when the row's `status` cell is foreign.
+fn read_record(row: &rusqlite::Row<'_>) -> Result<AccountRecord, rusqlite::Error> {
+    let status_code: String = row.get(3)?;
+    let status = SessionStatus::try_from(status_code.as_str()).map_err(|_| {
+        rusqlite::Error::FromSqlConversionFailure(
+            3,
+            rusqlite::types::Type::Text,
+            Box::new(UnknownSessionStatus { found: status_code }),
+        )
+    })?;
+    Ok(AccountRecord {
+        account_id: row.get(0)?,
+        platform: row.get(1)?,
+        label: row.get(2)?,
+        status,
+        created_at: row.get(4)?,
+        last_validated_at: row.get(5)?,
+        last_used_at: row.get(6)?,
+    })
+}
+
+/// The row-projection column list, shared by `list` and `get` (the
+/// index contract `read_record` reads through).
+const RECORD_COLUMNS: &str =
+    "account_id, platform, label, status, created_at, last_validated_at, last_used_at";
 
 /// Read/write access to the `account` table.
 pub struct AccountStore {
@@ -138,29 +184,75 @@ impl AccountStore {
     }
 
     /// Every account row, newest first — the accounts page's list.
+    /// Same-platform rows coexist (INV-ACC-02) ordered by creation,
+    /// so the freshest login heads the card list.
     pub fn list(&self) -> Result<Vec<AccountRecord>, AccountStoreError> {
         self.db
             .with_conn(|conn| {
                 let mut stmt = conn
-                    .prepare(
-                        "SELECT account_id, platform, label, status, created_at \
-                         FROM account ORDER BY created_at DESC, account_id",
-                    )
+                    .prepare(&format!(
+                        "SELECT {RECORD_COLUMNS} FROM account ORDER BY created_at DESC, account_id"
+                    ))
                     .map_err(DbError::from)?;
-                let rows = stmt
-                    .query_map([], |row| {
-                        Ok(AccountRecord {
-                            account_id: row.get(0)?,
-                            platform: row.get(1)?,
-                            label: row.get(2)?,
-                            status: row.get(3)?,
-                            created_at: row.get(4)?,
-                        })
-                    })
-                    .map_err(DbError::from)?;
+                let rows = stmt.query_map([], read_record).map_err(DbError::from)?;
                 rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
             })
             .map_err(AccountStoreError::Query)
+    }
+
+    /// One account row, when the id exists — the delete-preview's and
+    /// the rename's read half.
+    pub fn get(&self, account_id: &str) -> Result<Option<AccountRecord>, AccountStoreError> {
+        self.db
+            .with_conn(|conn| {
+                conn.query_row(
+                    &format!("SELECT {RECORD_COLUMNS} FROM account WHERE account_id = ?1"),
+                    params![account_id],
+                    read_record,
+                )
+                .optional()
+                .map_err(DbError::from)
+            })
+            .map_err(AccountStoreError::Query)
+    }
+
+    /// Rewrites one account's label (H1's row edit). The label's
+    /// *rules* (trimmed, non-empty, bounded) belong to the aggregate's
+    /// use-case layer (`manage`); this store executes the write.
+    ///
+    /// Returns whether a row changed — `false` means the account id
+    /// is unknown (the caller maps that onto its not-found error).
+    pub fn rename_label(&self, account_id: &str, label: &str) -> Result<bool, AccountStoreError> {
+        self.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE account SET label = ?2 WHERE account_id = ?1",
+                    params![account_id, label],
+                )
+                .map_err(DbError::from)
+            })
+            .map_err(AccountStoreError::Query)
+            .map(|changed| changed > 0)
+    }
+
+    /// Deletes one account row — the sealed cookie set leaves with the
+    /// row (the ciphertext is destroyed, not orphaned).
+    ///
+    /// Returns whether a row was removed — `false` means the account
+    /// id is unknown. Task unbinding (FR-AC-04-A2) is **not** this
+    /// store's concern: the deletion orchestration in `manage` unbinds
+    /// through the binding seam before removing the row.
+    pub fn delete(&self, account_id: &str) -> Result<bool, AccountStoreError> {
+        self.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "DELETE FROM account WHERE account_id = ?1",
+                    params![account_id],
+                )
+                .map_err(DbError::from)
+            })
+            .map_err(AccountStoreError::Query)
+            .map(|removed| removed > 0)
     }
 
     /// How many account rows exist — the ghost-account assertion's
@@ -232,6 +324,15 @@ impl AccountStore {
             })
             .map_err(AccountStoreError::Query)
     }
+
+    /// Executes an arbitrary SQL statement — the corruption-injection
+    /// point for the fail-closed row-shape tests.
+    #[cfg(test)]
+    pub(crate) fn raw_exec(&self, sql: &str) -> Result<usize, AccountStoreError> {
+        self.db
+            .with_conn(|conn| conn.execute(sql, []).map_err(DbError::from))
+            .map_err(AccountStoreError::Query)
+    }
 }
 
 /// One new account row's identity half (the sealed set arrives beside
@@ -241,7 +342,8 @@ pub struct NewAccount {
     pub account_id: String,
     /// The platform (e.g. `douyin`).
     pub platform: String,
-    /// The user-visible label (M1: the platform's display name).
+    /// The user-visible label (defaults to the platform's display name
+    /// at login; the rename use case rewrites it).
     pub label: String,
     /// RFC3339 UTC creation time.
     pub created_at: String,
@@ -250,7 +352,7 @@ pub struct NewAccount {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account::crypto::{AccountCipher, StaticMasterKey};
+    use crate::account::crypto::{AccountCipher, StaticKeyProvider};
 
     /// A helper sealing one account's cookie header.
     fn sealed_for(cipher: &AccountCipher, account_id: &str) -> SealedCookies {
@@ -263,7 +365,7 @@ mod tests {
     #[test]
     fn rows_round_trip_newest_first() {
         let store = AccountStore::open_in_memory().expect("store");
-        let cipher = AccountCipher::new(&StaticMasterKey::zero()).expect("cipher");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher");
         for (id, created) in [
             ("acc-1", "2026-12-04T01:00:00Z"),
             ("acc-2", "2026-12-04T02:00:00Z"),
@@ -283,8 +385,75 @@ mod tests {
         let rows = store.list().expect("list");
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].account_id, "acc-2", "newest first");
-        assert_eq!(rows[0].status, "active");
+        assert_eq!(rows[0].status, SessionStatus::Active);
+        // The audit triple round-trips: creation stamped, the two
+        // later stamps still `NULL` (T 3.3/T 3.4 own their writers).
+        assert!(rows[0].last_validated_at.is_some());
+        assert_eq!(rows[0].last_used_at, None);
         assert_eq!(store.count().expect("count"), 2);
+    }
+
+    /// Label rewrite and row deletion round-trip through `get` (H1's
+    /// storage half; the label *rules* are `manage`'s).
+    #[test]
+    fn rename_and_delete_round_trip() {
+        let store = AccountStore::open_in_memory().expect("store");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher");
+        let sealed = sealed_for(&cipher, "acc-1");
+        store
+            .insert_active(
+                &NewAccount {
+                    account_id: "acc-1".to_owned(),
+                    platform: "douyin".to_owned(),
+                    label: "douyin".to_owned(),
+                    created_at: "2026-12-04T01:00:00Z".to_owned(),
+                },
+                &sealed,
+            )
+            .expect("insert");
+
+        let renamed = store.rename_label("acc-1", "工作号").expect("rename");
+        assert!(renamed, "the row exists, so the write lands");
+        assert_eq!(
+            store.get("acc-1").expect("get").expect("row").label,
+            "工作号"
+        );
+        // An unknown id changes nothing and reports so.
+        assert!(!store.rename_label("acc-x", "标签").expect("rename"));
+        assert_eq!(store.get("acc-x").expect("get"), None);
+
+        let removed = store.delete("acc-1").expect("delete");
+        assert!(removed, "the row exists, so the delete lands");
+        assert_eq!(store.get("acc-1").expect("get"), None);
+        assert_eq!(store.count().expect("count"), 0);
+        // The sealed set left with the row.
+        assert_eq!(store.sealed_cookies("acc-1").expect("read"), None);
+        assert!(!store.delete("acc-1").expect("delete"), "already gone");
+    }
+
+    /// A foreign `status` cell fails closed: `list`/`get` surface the
+    /// store error instead of mapping the code onto a state.
+    #[test]
+    fn foreign_status_cells_fail_closed() {
+        let store = AccountStore::open_in_memory().expect("store");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher");
+        let sealed = sealed_for(&cipher, "acc-1");
+        store
+            .insert_active(
+                &NewAccount {
+                    account_id: "acc-1".to_owned(),
+                    platform: "douyin".to_owned(),
+                    label: "douyin".to_owned(),
+                    created_at: "2026-12-04T01:00:00Z".to_owned(),
+                },
+                &sealed,
+            )
+            .expect("insert");
+        store
+            .raw_exec("UPDATE account SET status = 'pending' WHERE account_id = 'acc-1'")
+            .expect("corrupt the row");
+        assert!(store.list().is_err());
+        assert!(store.get("acc-1").is_err());
     }
 
     /// The sealed set reads back off the row and opens with the same
@@ -292,7 +461,7 @@ mod tests {
     #[test]
     fn sealed_cookies_read_back() {
         let store = AccountStore::open_in_memory().expect("store");
-        let cipher = AccountCipher::new(&StaticMasterKey::zero()).expect("cipher");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher");
         let sealed = sealed_for(&cipher, "acc-1");
         store
             .insert_active(
@@ -316,7 +485,7 @@ mod tests {
     #[test]
     fn raw_column_holds_no_plaintext() {
         let store = AccountStore::open_in_memory().expect("store");
-        let cipher = AccountCipher::new(&StaticMasterKey::zero()).expect("cipher");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher");
         let sealed = sealed_for(&cipher, "acc-1");
         store
             .insert_active(

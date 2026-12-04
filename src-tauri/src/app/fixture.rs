@@ -819,3 +819,92 @@ fn walk_seeded_run(
     store.finish_run(run_id, terminal, failure_code.as_deref())?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// The account seed (T 3.1's L4 evidence)
+// ---------------------------------------------------------------------------
+
+/// The seeded account labels (the INV-ACC-02 story the card list
+/// tells: same platform, two accounts, distinct labels).
+const SEED_ACCOUNT_LABELS: [&str; 2] = ["个人号", "工作号"];
+
+/// Seeds deterministic same-platform accounts through the account
+/// service's own sealing path (the real cipher over the dev vault key;
+/// the cookie values below are obviously-fake fixture data) with fixed
+/// timestamps so the card list's order and audit line are stable
+/// across runs.
+///
+/// Two rows by design: the multi-account surface (same platform,
+/// distinct labels) the accounts page's screenshots need. The skip
+/// check short-circuits when any account already exists (a deleted
+/// reseed is fine — the dev run re-populates on the next start).
+///
+/// Called from the account wiring when `LUMICATCH_DEV_ACCOUNT_SEED=<n>`
+/// is set alongside `LUMICATCH_DEV_FIXTURES=1` — dev lanes only, never
+/// a shipped path.
+pub fn seed_accounts(service: &crate::account::AccountService, count: usize) {
+    let labels: Vec<&str> = SEED_ACCOUNT_LABELS
+        .iter()
+        .cycle()
+        .take(count.max(1))
+        .copied()
+        .collect();
+    if let Ok(existing) = service.store.count() {
+        if existing > 0 {
+            tracing::debug!(existing, "dev account seed skipped: already populated");
+            return;
+        }
+    }
+    for (index, label) in labels.iter().enumerate() {
+        let account_id = uuid::Uuid::new_v4().to_string();
+        // Obviously-fake fixture values, sealed like a real session —
+        // the at-rest guarantee holds for the seed rows too.
+        let header = format!("sessionid=fixture-{index}-session; ttwid=fixture-{index}-ttwid");
+        let sealed = match service.cipher.seal(&account_id, "douyin", &header) {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                tracing::warn!(%error, "dev account seed: the seal failed");
+                return;
+            }
+        };
+        let created_at = format!("2026-12-01T08:{index:02}:00Z");
+        if let Err(error) = service.store.insert_active(
+            &crate::account::store::NewAccount {
+                account_id,
+                platform: "douyin".to_owned(),
+                label: (*label).to_owned(),
+                created_at,
+            },
+            &sealed,
+        ) {
+            tracing::warn!(%error, "dev account seed: the insert failed");
+            return;
+        }
+    }
+    tracing::info!(
+        count = labels.len(),
+        "dev account seed registered (LUMICATCH_DEV_ACCOUNT_SEED)"
+    );
+}
+
+/// The dev lane's task-binding source: the **first** seeded account
+/// reports one bound task (the A2 dialog's affected-task list — the
+/// production seam returns none until T 3.4's binding column), and
+/// unbinding always succeeds. Fixture data only; never a shipped path.
+pub struct FixtureAccountBindings;
+
+impl crate::account::AccountBindings for FixtureAccountBindings {
+    fn bound_tasks(
+        &self,
+        _account_id: &str,
+    ) -> Result<Vec<crate::account::BoundTaskRef>, crate::account::AccountBindingError> {
+        Ok(vec![crate::account::BoundTaskRef {
+            task_id: 7,
+            display_name: Some("示例任务·每天备份这个作者".to_owned()),
+        }])
+    }
+
+    fn unbind(&self, _account_id: &str) -> Result<usize, crate::account::AccountBindingError> {
+        Ok(1)
+    }
+}

@@ -69,7 +69,10 @@ pub fn run() {
             crate::ui::library::library_facets,
             crate::ui::library::read_library_file,
             crate::ui::account::open_login_window,
-            crate::ui::account::list_accounts
+            crate::ui::account::list_accounts,
+            crate::ui::account::rename_account_label,
+            crate::ui::account::preview_delete_account,
+            crate::ui::account::delete_account
         ])
         .run(tauri::generate_context!())
         .expect("error while running the LumiCatch application");
@@ -278,7 +281,22 @@ fn init_account_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
     // surface (the login command's readable error) instead of taking
     // the app down.
     let service = match crate::account::AccountService::init(&data_dir.join(ENGINE_DB_FILE_NAME)) {
-        Ok(service) => Some(Arc::new(service)),
+        Ok(mut service) => {
+            // T 3.1's dev fixture lane (debug builds,
+            // LUMICATCH_DEV_FIXTURES=1): the seeded multi-account rows
+            // and the mock binding source — the accounts page's L4
+            // screenshots, including the A2 dialog's affected-task
+            // list. Dev-only; never a shipped path.
+            if fixture::enabled() {
+                service.bindings = Arc::new(fixture::FixtureAccountBindings);
+                if let Ok(requested) = std::env::var("LUMICATCH_DEV_ACCOUNT_SEED") {
+                    if let Ok(count) = requested.trim().parse::<usize>() {
+                        fixture::seed_accounts(&service, count);
+                    }
+                }
+            }
+            Some(Arc::new(service))
+        }
         Err(error) => {
             tracing::error!("the account login surface is unavailable: {error}");
             None
