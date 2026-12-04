@@ -120,6 +120,22 @@
       "template": "命名模板",
       "naming_preview": "保存位置预览"
     },
+    "batch": {
+      "modes": "归档模式",
+      "variant": {
+        "collection": "合集",
+        "music_page": "音乐页"
+      },
+      "advanced": "高级选项",
+      "range": "时间范围",
+      "range_since": "开始日期",
+      "range_until": "结束日期",
+      "max_works": "数量上限",
+      "create": "创建归档任务",
+      "creating": "创建中…",
+      "toast_created": "已创建归档任务 · {{title}}",
+      "view_tasks": "查看任务"
+    },
     "run": {
       "phase_pending": "排队中",
       "phase_parsing": "识别中",

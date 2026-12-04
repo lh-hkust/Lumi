@@ -52,6 +52,8 @@ pub fn run() {
             crate::ui::acquisition::get_work_status,
             crate::ui::acquisition::list_work_runs,
             crate::ui::acquisition::preview_work,
+            crate::ui::acquisition::probe_listing,
+            crate::ui::acquisition::create_list_task,
             crate::ui::acquisition::preview_naming,
             crate::ui::acquisition::reveal_path,
             #[cfg(debug_assertions)]

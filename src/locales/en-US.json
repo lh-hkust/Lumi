@@ -141,6 +141,22 @@
       "template": "Naming template",
       "naming_preview": "Save location preview"
     },
+    "batch": {
+      "modes": "Archive mode",
+      "variant": {
+        "collection": "Collection",
+        "music_page": "Music page"
+      },
+      "advanced": "Advanced options",
+      "range": "Time range",
+      "range_since": "From date",
+      "range_until": "To date",
+      "max_works": "Count cap",
+      "create": "Create archive task",
+      "creating": "Creating…",
+      "toast_created": "Archive task created · {{title}}",
+      "view_tasks": "View tasks"
+    },
     "run": {
       "phase_pending": "Queued",
       "phase_parsing": "Resolving",

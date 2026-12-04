@@ -1,16 +1,18 @@
 /**
- * The J1 journey state machine (T 1.9, L3-testable core): the pure
- * reducer behind the library page — the smart bar, the preview card,
- * the config drawer, the in-progress runs, and the completion toasts.
+ * The J1 + J2 journey state machine (T 1.9 / T 2.6, L3-testable core):
+ * the pure reducer behind the library page — the smart bar, the J1
+ * preview card, the J2 author card, the config drawers, the
+ * in-progress runs, and the completion toasts.
  *
  * Extracted from the page on purpose (the phase's test strategy): the
  * journey's state transitions are pure functions of events, so the
  * paste-sample → UI-state scenarios run headless in vitest
- * (`src/lib/journey-state.test.ts`) while the page stays a thin
- * event-wiring shell. The reducer owns no I/O: the page performs the
- * IPC and dispatches the results as events.
+ * (`src/lib/journey-state.test.ts` — J1;
+ * `src/lib/journey-state-batch.test.ts` — J2) while the page stays a
+ * thin event-wiring shell. The reducer owns no I/O: the page performs
+ * the IPC and dispatches the results as events.
  *
- * The state machine mirrors J1 step for step:
+ * The J1 state machine mirrors J1 step for step (unchanged by T 2.6):
  *
  * - step 1 paste → `previewing` → `previewed` (card) / `rejected` (J1-E1
  *   inline hint) / `blocked` (J1-E2 paid, disabled button);
@@ -21,10 +23,24 @@
  * - step 3 `progress` events land byte progress on the run row; the
  *   terminal `done` creates the completion toast (collected · open folder /
  *   view details), `failed` renders the inline reason + retry.
+ *
+ * T 2.6 grows the smart bar's second form (the J2 batch journey, the
+ * two-target duality the smart bar itself owns — a single-work link
+ * grows the J1 preview card; an author/variant link grows the J2 author
+ * card): when the page's J1 preview refuses a link
+ * with the batch-scope `deferred_target` code, it re-routes into the
+ * listing probe — `listing-probing` → `author-card` (probe + selected
+ * mode + the advanced drawer) / `listing-rejected` (probe failure,
+ * inline) — and the create action resolves into the task-created toast
+ * plus a seeded run row (the bar collapses; IA-01: long operations
+ * leave). The
+ * J1 kinds and events are untouched — the two forms never read each
+ * other's state.
  */
 
 import type {
   DownloadOptions,
+  ListingProbe,
   NamingPreview,
   PreviewCard,
   WorkOutcome,
@@ -33,10 +49,10 @@ import type {
 } from "@/lib/acquisition";
 
 // ---------------------------------------------------------------------------
-// The bar and its preview
+// The bar and its two card forms
 // ---------------------------------------------------------------------------
 
-/** The smart bar's journey state (J1 step 1 + E1/E2). */
+/** The smart bar's journey state (J1 step 1 + E1/E2; T 2.6 adds the J2 kinds). */
 export type SmartBarState =
   /** Empty input, nothing in flight. */
   | { kind: "idle" }
@@ -47,7 +63,29 @@ export type SmartBarState =
   /** Paid/DRM (J1-E2): the degraded card is up, collect is disabled. */
   | { kind: "blocked"; url: string; code: string }
   /** The paste was refused (J1-E1 and siblings): inline copy, no card. */
-  | { kind: "rejected"; url: string; code: string };
+  | { kind: "rejected"; url: string; code: string }
+  /** The listing probe is in flight for `url` (J2 step 1 — spinner). */
+  | { kind: "listing-probing"; url: string }
+  /**
+   * The J2 author/variant card is up (J2 steps 1–2): the probe's
+   * answer, the selected mode tab, the advanced drawer's open state,
+   * and the create action's in-flight/failure facts.
+   */
+  | {
+      kind: "author-card";
+      url: string;
+      probe: ListingProbe;
+      /** The selected mode's stable code; `null` when no mode is selectable. */
+      selectedMode: string | null;
+      /** Whether the advanced options drawer (step 3) is expanded. */
+      drawerOpen: boolean;
+      /** The create action is in flight (FB-03 busy — repeat submits disabled). */
+      creating: boolean;
+      /** The create action's failure code, inline (never a dialog). */
+      createError: string | null;
+    }
+  /** The listing probe was refused (J2 probe failure): inline copy, no card. */
+  | { kind: "listing-rejected"; url: string; code: string };
 
 // ---------------------------------------------------------------------------
 // Runs and toasts
@@ -64,7 +102,14 @@ export interface RunView {
   card: PreviewCard | null;
 }
 
-/** One completion toast (J1 step 3): collected · open folder / view details. */
+/** Which journey a toast reports (the page picks its copy and actions). */
+export type ToastKind =
+  /** J1 step 3: collected · open folder / view details. */
+  | "collected"
+  /** J2 step 4: task created · view tasks (IA-01's task-center link). */
+  | "task-created";
+
+/** One completion toast (J1 step 3) or task-created toast (J2 step 4). */
 export interface ToastView {
   toast_id: string;
   run_id: number;
@@ -72,6 +117,8 @@ export interface ToastView {
   title: string;
   /** The work directory's root-relative path (the open-folder target). */
   dir: string | null;
+  /** Which journey the toast reports; the actions render from it. */
+  kind: ToastKind;
 }
 
 // ---------------------------------------------------------------------------
@@ -126,6 +173,22 @@ export type JourneyEvent =
   | { type: "preview-resolved"; url: string; card: PreviewCard }
   /** The preview was refused (E1/E2/deferred/… — the stable code). */
   | { type: "preview-failed"; url: string; code: string }
+  /** The J1 preview refused with the batch-scope code: the listing probe starts (J2 step 1). */
+  | { type: "listing-probe-started"; url: string }
+  /** The listing probe resolved (the author/variant card's data). */
+  | { type: "listing-probe-resolved"; url: string; probe: ListingProbe }
+  /** The listing probe was refused (the stable code). */
+  | { type: "listing-probe-failed"; url: string; code: string }
+  /** A mode tab was selected (J2 step 2 — a refused tab never selects). */
+  | { type: "mode-selected"; kind: string }
+  /** The J2 advanced options drawer opened/closed (J2 step 3). */
+  | { type: "batch-drawer-toggled" }
+  /** The create action was submitted (J2 step 4 — the busy state begins). */
+  | { type: "create-submitted" }
+  /** The create resolved: task + run created, the run executing. */
+  | { type: "create-resolved"; taskId: number; runId: number; title: string }
+  /** The create action failed (no task was created — inline reason). */
+  | { type: "create-failed"; code: string }
   /** The drawer opened/closed. */
   | { type: "drawer-toggled" }
   /** The drawer's options changed (switches/quality/template). */
@@ -183,6 +246,106 @@ export function journeyReducer(state: JourneyState, event: JourneyEvent): Journe
         ...state,
         bar: { kind, url: event.url, code: event.code },
       };
+    }
+
+    // — the J2 batch form (T 2.6): the probe, the card, the create —
+    case "listing-probe-started":
+      return {
+        ...state,
+        input: event.url,
+        // Entering the J2 form collapses the J1 drawer (the card owns
+        // the options through its own advanced drawer — never two
+        // drawers under one bar).
+        drawerOpen: false,
+        bar: { kind: "listing-probing", url: event.url },
+      };
+
+    case "listing-probe-resolved": {
+      // Stale-answer guard: only the in-flight url's answer applies.
+      if (state.bar.kind !== "listing-probing" || state.bar.url !== event.url) return state;
+      return {
+        ...state,
+        bar: {
+          kind: "author-card",
+          url: event.url,
+          probe: event.probe,
+          selectedMode: firstSelectableMode(event.probe),
+          drawerOpen: false,
+          creating: false,
+          createError: null,
+        },
+      };
+    }
+
+    case "listing-probe-failed": {
+      if (state.bar.kind !== "listing-probing" || state.bar.url !== event.url) return state;
+      return {
+        ...state,
+        bar: { kind: "listing-rejected", url: event.url, code: event.code },
+      };
+    }
+
+    case "mode-selected": {
+      if (state.bar.kind !== "author-card") return state;
+      // A refused (or absent) mode never selects — the tab's disabled
+      // state is the UI half of the guard, this is the state half.
+      const mode = state.bar.probe.modes.find((mode) => mode.kind === event.kind);
+      if (!mode || mode.refusal !== null) return state;
+      if (state.bar.selectedMode === event.kind) return state;
+      return { ...state, bar: { ...state.bar, selectedMode: event.kind } };
+    }
+
+    case "batch-drawer-toggled": {
+      if (state.bar.kind !== "author-card") return state;
+      return { ...state, bar: { ...state.bar, drawerOpen: !state.bar.drawerOpen } };
+    }
+
+    case "create-submitted": {
+      if (state.bar.kind !== "author-card" || state.bar.creating) return state;
+      return { ...state, bar: { ...state.bar, creating: true, createError: null } };
+    }
+
+    case "create-resolved": {
+      if (state.bar.kind !== "author-card" || !state.bar.creating) return state;
+      // J2 step 4 (IA-01: a long operation leaves the page): the task + run exist, the run is
+      // executing — the bar collapses to idle, the task-created toast
+      // appears with the tasks link, and the run seeds the
+      // in-progress rows like the J1 collect does (the hub's progress
+      // events take it from here).
+      const toast: ToastView = {
+        toast_id: `task-${event.taskId}`,
+        run_id: event.runId,
+        title: event.title,
+        dir: null,
+        kind: "task-created",
+      };
+      const runs = state.runs.some((run) => run.run_id === event.runId)
+        ? state.runs
+        : [
+            ...state.runs,
+            {
+              run_id: event.runId,
+              url: state.bar.url,
+              status: { phase: "pending" } as WorkStatus,
+              outcome: null,
+              card: null,
+            },
+          ];
+      return {
+        ...state,
+        input: "",
+        bar: { kind: "idle" },
+        drawerOpen: false,
+        runs,
+        toasts: [...state.toasts, toast],
+      };
+    }
+
+    case "create-failed": {
+      if (state.bar.kind !== "author-card") return state;
+      // The create failed (no task was created): the card stays with
+      // the inline reason — the busy state clears, retry is enabled.
+      return { ...state, bar: { ...state.bar, creating: false, createError: event.code } };
     }
 
     case "drawer-toggled":
@@ -274,6 +437,51 @@ export function isBlockedCode(code: string): boolean {
   return code === "paid_content" || code === "drm_content";
 }
 
+// ---------------------------------------------------------------------------
+// The J2 card's projections (T 2.6)
+// ---------------------------------------------------------------------------
+
+/**
+ * The first selectable mode's code (J2 step 2's default tab): the first
+ * probed mode without a refusal, in the engine's tab order
+ * (posts/likes/collections for author links; the single listing for
+ * variant links).
+ * `null` when every mode is refused — the create action stays disabled.
+ */
+export function firstSelectableMode(probe: ListingProbe): string | null {
+  return probe.modes.find((mode) => mode.refusal === null)?.kind ?? null;
+}
+
+/**
+ * Whether the probe's link was a J2 variant (collection/music page, T 2.2's
+ * classification): a single posts-semantics listing whose mode code is
+ * the variant's own (`collection` / `music_page`). The variant link
+ * renders the variant card (badge + the page id), not the author card.
+ */
+export function isVariantProbe(probe: ListingProbe): boolean {
+  return (
+    probe.modes.length === 1 &&
+    (probe.modes[0].kind === "collection" || probe.modes[0].kind === "music_page")
+  );
+}
+
+/**
+ * The listing-mode layer the selected tab maps to (the naming tree's
+ * mode directory): `author_posts` and both variants → `post`,
+ * `author_likes` → `like`, `author_collections` → `collect`. Any other
+ * spelling falls back to `post`.
+ */
+export function modeOfKind(kind: string | null): "post" | "like" | "collect" {
+  switch (kind) {
+    case "author_likes":
+      return "like";
+    case "author_collections":
+      return "collect";
+    default:
+      return "post";
+  }
+}
+
 /** Whether a status is terminal (`done` / `failed`). */
 export function isTerminalStatus(status: WorkStatus): boolean {
   return status.phase === "done" || status.phase === "failed";
@@ -350,6 +558,7 @@ function applySnapshot(
       run_id: snapshot.run_id,
       title: runDisplayName(updated),
       dir: runDirectory(updated),
+      kind: "collected",
     };
     if (!state.toasts.some((existingToast) => existingToast.toast_id === toast.toast_id)) {
       return { ...state, runs, toasts: [...state.toasts, toast] };

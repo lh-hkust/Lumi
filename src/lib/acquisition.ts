@@ -170,6 +170,62 @@ export interface NamingSample {
   author_nickname: string;
   author_id: string;
   published_at: number | null;
+  /**
+   * The listing mode layer (T 2.6): the J2 drawer passes the selected
+   * mode tab's code (`post` / `like` / `collect`) so the path preview
+   * reflects the mode directory; the J1 drawer omits it (the post
+   * layer — the single-work default).
+   */
+  mode?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// The J2 batch creation path (T 2.6: probe + create)
+// ---------------------------------------------------------------------------
+
+/** The author info card's data (J2 step 1): avatar/nickname/bio. */
+export interface AuthorProfile {
+  /** The author's platform-side id (douyin: sec_uid). */
+  author_id: string;
+  /** Display name. */
+  nickname: string;
+  /** Avatar URL, when the platform reported one. */
+  avatar_url: string | null;
+  /** The author's bio, when reported. */
+  bio: string | null;
+}
+
+/** One mode's probe answer (J2 step 2): the kind + its refusal. */
+export interface ModeProbe {
+  /**
+   * The mode's stable code: `author_posts` / `author_likes` /
+   * `author_collections` for an author link's three tabs, or the
+   * variant's code (`collection` / `music_page`) for the single
+   * posts-semantics listing a collection/music-page link names.
+   */
+  kind: string;
+  /** The refusal's stable `errors.<code>` when the mode is not collectable; `null` when it is. */
+  refusal: string | null;
+}
+
+/**
+ * The J2 probe answer (steps 1–2): the platform, the identity the link
+ * named, the author profile (best-effort — `null` when the platform
+ * did not answer one, and always for variant links), and the per-mode
+ * visibility the tabs grey against (capability-trimmed).
+ */
+export interface ListingProbe {
+  platform: string;
+  /** The author id (author links) or the variant page's id. */
+  reference_id: string;
+  author: AuthorProfile | null;
+  modes: ModeProbe[];
+}
+
+/** One started listing task's answer (J2 step 4): the ids the toast and task center address. */
+export interface ListTaskStart {
+  task_id: number;
+  run_id: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -198,6 +254,41 @@ export async function previewWork(url: string): Promise<PreviewCard> {
 export async function startSingleWork(url: string, options: DownloadOptions): Promise<number> {
   try {
     return await invoke<number>("start_single_work", { url, options });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/**
+ * Probes one pasted link's listing surface (J2 steps 1–2): the mode
+ * visibility the tabs grey against plus the author info card's data.
+ * Nothing is persisted on the probe path; a `single_work` link is refused
+ * with the `deferred_target` code (the J1 preview is that link's
+ * surface).
+ */
+export async function probeListing(url: string): Promise<ListingProbe> {
+  try {
+    return await invoke<ListingProbe>("probe_listing", { url });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/**
+ * Creates and starts one batch listing task (J2 step 4: create the task
+ * and enqueue its first run): the URL, the selected mode tab's stable code
+ * (`author_posts` / `author_likes` / `author_collections`; a variant
+ * link passes `author_posts`), and the options snapshot to freeze (the
+ * listing filters ride inside it). Resolves with the task and run ids —
+ * the run is already executing (IA-01: toast and leave).
+ */
+export async function createListTask(
+  url: string,
+  mode: string,
+  options: DownloadOptions | null,
+): Promise<ListTaskStart> {
+  try {
+    return await invoke<ListTaskStart>("create_list_task", { url, mode, options });
   } catch (error) {
     throw toCommandError(error);
   }

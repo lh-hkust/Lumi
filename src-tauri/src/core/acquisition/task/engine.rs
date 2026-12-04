@@ -82,6 +82,19 @@ pub enum SpawnOutcome {
     },
 }
 
+/// One started listing task's answer (T 2.6, J2 step 4): the ids the
+/// completion toast and the future task center address. The run id is
+/// the same id the progress events and `run_status` answer; the task
+/// id addresses the durable intent row (the task center's rerun
+/// entry, T 2.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct ListTaskStart {
+    /// The created task's row id.
+    pub task_id: TaskId,
+    /// The first run's id (queued and executing).
+    pub run_id: RunId,
+}
+
 // ---------------------------------------------------------------------------
 // The blocking bridge
 // ---------------------------------------------------------------------------
@@ -418,6 +431,51 @@ impl WorkEngine {
         })
         .await
         .map_err(PipelineError::from)
+    }
+
+    /// Starts one batch listing task (T 2.6, J2 step 4: 创建 Task +
+    /// 首个 Run 入队, TSK-02/05): parse the pasted link, substitute the
+    /// mode tab the user selected onto the parsed identity
+    /// ([`ParsedTarget::with_kind`] — a homepage parses `author_posts`
+    /// whatever tab was picked; a variant link keeps its posts
+    /// semantics, its reference riding verbatim), persist the task with
+    /// its frozen options snapshot (the listing filters 数量上限/时间范围
+    /// ride inside, exactly like every other option), and spawn the
+    /// first run.
+    ///
+    /// The options snapshot freezes exactly like
+    /// [`Self::start_single_work`]'s: `Some(_)` as-is, `None` sampled
+    /// once here. The parse happens here, at the engine — the renderer
+    /// owns no `ParsedTarget` (the registry stays engine-side; the
+    /// probe's answer told it the shape, this call re-parses to resolve
+    /// the target the task row stores).
+    pub async fn start_list_task(
+        &self,
+        url: &str,
+        kind: TargetKind,
+        options: Option<DownloadOptions>,
+    ) -> Result<ListTaskStart, PipelineError> {
+        let options = match options {
+            Some(explicit) => explicit,
+            None => self.sample_defaults().await?,
+        };
+        if options.switches.none_enabled() {
+            return Err(PipelineError::NoContentSelected);
+        }
+        let target = self.registry.parse_url(url).await?;
+        let target = target.with_kind(kind);
+        let task_id = self.create_list_task(url, &target, &options).await?;
+        match self.spawn_run(task_id).await? {
+            SpawnOutcome::Started(run_id) => Ok(ListTaskStart { task_id, run_id }),
+            // Unreachable for a just-created task (nothing has run it
+            // yet); surfaced rather than silently coalesced onto an
+            // unknown run — the same stance `start_single_work` takes.
+            SpawnOutcome::Coalesced { .. } => {
+                Err(PipelineError::from(TaskModelError::TaskMutexViolation {
+                    task_id,
+                }))
+            }
+        }
     }
 
     /// Starts one single-work run (the pipeline entry, J1).

@@ -70,7 +70,8 @@ use crate::core::acquisition::pipeline::{list_mode_of, SingleWorkPipeline};
 use crate::core::acquisition::state::{RunId, WorkEngine, WorkOutcome, WorkStatus};
 use crate::core::acquisition::throttle::{Access, BREAKER_COOLDOWN};
 use crate::platform::contract::{
-    AdapterError, ListRequest, PageBatch, PageCursor, ParsedTarget, TargetKind, TargetRef,
+    AdapterError, AuthorProfile, ListRequest, PageBatch, PageCursor, ParsedTarget, TargetKind,
+    TargetRef,
 };
 use crate::platform::PlatformAdapter;
 use crate::storage::library::StoredFile;
@@ -567,6 +568,12 @@ pub struct ListingProbe {
     /// The listing identity the link named: the author id (an author
     /// homepage) or the variant page's id (合集/音乐页).
     pub reference_id: String,
+    /// The author's profile (T 2.6, J2 step 1's 作者信息卡) —
+    /// best-effort: `None` when the adapter did not answer one (the
+    /// card falls back to the reference id), and always `None` for
+    /// variant links (a 合集/音乐页 names a listing page, not an
+    /// author). Never persisted — the probe path stays 零落库.
+    pub author: Option<AuthorProfile>,
     /// One probe per author mode the platform declares (or the single
     /// variant listing), in the J2 tab order 作品/点赞/收藏夹.
     pub modes: Vec<ModeProbe>,
@@ -613,9 +620,14 @@ impl WorkEngine {
                         refusal,
                     });
                 }
+                // The author info card's data (T 2.6): best-effort — a
+                // profile failure never fails the probe (the modes are
+                // the answer; the card falls back to the reference id).
+                let author = adapter.fetch_author_profile(author_id, None).await.ok();
                 Ok(ListingProbe {
                     platform: target.platform.to_string(),
                     reference_id: author_id.as_str().to_owned(),
+                    author,
                     modes,
                 })
             }
@@ -626,6 +638,9 @@ impl WorkEngine {
                 Ok(ListingProbe {
                     platform: target.platform.to_string(),
                     reference_id: list_id.as_str().to_owned(),
+                    // A variant link names a listing page (合集/音乐页),
+                    // not an author — no profile to collect.
+                    author: None,
                     modes: vec![ModeProbe {
                         kind: variant.code().to_owned(),
                         refusal,

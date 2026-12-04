@@ -26,10 +26,10 @@ pub mod tiktok;
 pub mod wechat;
 
 pub use contract::{
-    AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, CapabilityFlags,
-    DeferredCategory, ListId, ListRequest, ListingRef, ListingVariant, MediaKind, MediaResource,
-    PageBatch, PageCursor, ParsedTarget, PlatformId, ShortLinkFailure, TargetKind, TargetKindFlags,
-    TargetRef, WorkId, WorkMeta, WorkType,
+    AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, AuthorProfile,
+    CapabilityFlags, DeferredCategory, ListId, ListRequest, ListingRef, ListingVariant, MediaKind,
+    MediaResource, PageBatch, PageCursor, ParsedTarget, PlatformId, ShortLinkFailure, TargetKind,
+    TargetKindFlags, TargetRef, WorkId, WorkMeta, WorkType,
 };
 
 use async_trait::async_trait;
@@ -107,6 +107,49 @@ pub trait PlatformAdapter: Send + Sync {
         session: Option<&AdapterSession>,
     ) -> Result<(), AdapterError> {
         self.list_page(target, None, session).await.map(|_| ())
+    }
+
+    /// Collects one author's profile (T 2.6, J2 step 1's 作者信息卡:
+    /// 头像/昵称/简介) — the J2 probe path's best-effort side answer.
+    /// The default derives it from the author's posts listing first
+    /// page: an author with any public work answers nickname/avatar
+    /// there (a page whose every entry refused normalization still
+    /// carries the author in its identity stub). A bio is not derivable
+    /// from a listing item — adapters with a profile-shaped response
+    /// (douyin's aweme author object carries `signature`) override this
+    /// to surface one. An author whose listing answers empty (no public
+    /// works, or the page's author info missing) is
+    /// [`AdapterError::TargetNotFound`]: the probe maps that to
+    /// "no profile" and the card falls back to the reference id, never
+    /// failing the mode probes it rides beside.
+    ///
+    /// Sessions follow the per-call rule: the J2 probe is the
+    /// creation-time gate on the public path, so this is called without
+    /// one.
+    async fn fetch_author_profile(
+        &self,
+        author_id: &AuthorId,
+        session: Option<&AdapterSession>,
+    ) -> Result<AuthorProfile, AdapterError> {
+        let request = ListRequest::author(TargetKind::AuthorPosts, author_id.clone());
+        let batch = self.list_page(&request, None, session).await?;
+        let Some(first) = batch.items.first() else {
+            // An empty first page carries no author to derive from. The
+            // author id rides the work_id slot (the closest
+            // "named thing not found" shape); the probe path maps every
+            // profile failure to "no profile", so this never crosses to
+            // the UI — the card falls back to the reference id.
+            return Err(AdapterError::TargetNotFound {
+                platform: self.platform(),
+                work_id: WorkId::new(author_id.as_str()),
+            });
+        };
+        Ok(AuthorProfile {
+            author_id: first.author.author_id.clone(),
+            nickname: first.author.nickname.clone(),
+            avatar_url: first.author.avatar_url.clone(),
+            bio: None,
+        })
     }
 }
 

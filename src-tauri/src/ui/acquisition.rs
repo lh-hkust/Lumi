@@ -34,7 +34,9 @@ use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 use crate::core::acquisition::error::PipelineError;
-use crate::core::acquisition::{DownloadOptions, PreviewCard, RunId, WorkEngine, WorkRunSnapshot};
+use crate::core::acquisition::{
+    DownloadOptions, ListTaskStart, ListingProbe, PreviewCard, RunId, WorkEngine, WorkRunSnapshot,
+};
 
 /// The serializable command error: a stable i18n-mappable code plus the
 /// log-side technical message.
@@ -109,6 +111,61 @@ pub async fn preview_work<R: tauri::Runtime>(
 }
 
 // ---------------------------------------------------------------------------
+// The J2 batch creation path (T 2.6: probe + create)
+// ---------------------------------------------------------------------------
+
+/// Probes one pasted link's listing surface (J2 steps 1–2): the mode
+/// visibility the tabs grey against, plus the author profile the info
+/// card renders (best-effort — `author: null` when the platform did
+/// not answer one). The command is the J2 surface's own entry: the
+/// renderer calls it after the J1 preview refused the link with the
+/// batch-scope `deferred_target` code (the smart bar's dual-form
+/// routing — 单作品链接→J1 预览卡, 作者/变体链接→J2 作者卡).
+///
+/// Nothing is persisted (probe 零落库); a `single_work` link is
+/// refused with the same `deferred_target` code (the J1 preview is
+/// that link's own surface).
+#[tauri::command]
+pub async fn probe_listing<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    url: String,
+) -> Result<ListingProbe, CommandError> {
+    let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
+    engine.probe_modes(&url).await.map_err(CommandError::from)
+}
+
+/// Creates and starts one batch listing task (J2 step 4: 创建 Task +
+/// 首个 Run 入队): the URL, the mode tab the user selected (the
+/// stable `TargetKind` code — `author_posts` / `author_likes` /
+/// `author_collections`; a variant link passes `author_posts`, the
+/// parse's own posts semantics), and the options snapshot to freeze
+/// (the listing filters 数量上限/时间范围 ride inside it; `None`
+/// samples the global defaults at this creation moment, exactly like
+/// `start_single_work`).
+///
+/// Answers the ids the completion toast and the task center address;
+/// the run is already executing when this resolves (IA-01: the
+/// renderer shows the toast and frees the page).
+#[tauri::command]
+pub async fn create_list_task<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    url: String,
+    mode: String,
+    options: Option<DownloadOptions>,
+) -> Result<ListTaskStart, CommandError> {
+    let kind =
+        crate::platform::contract::TargetKind::from_code(&mode).ok_or_else(|| CommandError {
+            code: "unsupported_link".to_owned(),
+            message: format!("unknown listing mode code: {mode}"),
+        })?;
+    let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
+    engine
+        .start_list_task(&url, kind, options)
+        .await
+        .map_err(CommandError::from)
+}
+
+// ---------------------------------------------------------------------------
 // The naming preview (J1 step 2b)
 // ---------------------------------------------------------------------------
 
@@ -129,6 +186,13 @@ pub struct NamingSample {
     pub author_id: String,
     /// Unix-epoch seconds of publication.
     pub published_at: Option<i64>,
+    /// The listing mode layer (T 2.6): the J2 drawer's naming preview
+    /// passes the selected mode tab (作品/点赞/收藏夹 — the path's
+    /// mode layer) or its spelled code; the J1 drawer omits it (the
+    /// post layer, the single-work default). Any unknown spelling
+    /// falls back to the post layer.
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
 impl NamingSample {
@@ -142,6 +206,7 @@ impl NamingSample {
             author_nickname: "作者示例".to_owned(),
             author_id: "MS4wLjABAAAAexample".to_owned(),
             published_at: Some(1_733_241_600),
+            mode: None,
         }
     }
 }
@@ -174,8 +239,15 @@ pub fn preview_naming<R: tauri::Runtime>(
     let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
     let sample = sample.unwrap_or_else(NamingSample::builtin);
     // The NameInput mapping mirrors the pipeline's own (pipeline.rs):
-    // post mode, today as the fallback date, the video kind's `{type}`
-    // spelling — a preview is a read-only rehearsal of the real input.
+    // today as the fallback date, the video kind's `{type}` spelling —
+    // a preview is a read-only rehearsal of the real input. The mode
+    // layer: the sample's own (the J2 drawer's selected tab) with the
+    // post layer as the default — the J1 single-work spelling.
+    let mode = sample
+        .mode
+        .as_deref()
+        .and_then(crate::storage::naming::ListMode::from_code)
+        .unwrap_or(crate::storage::naming::ListMode::Post);
     let input = crate::storage::naming::NameInput {
         platform: sample.platform,
         work_id: sample.work_id,
@@ -185,7 +257,7 @@ pub fn preview_naming<R: tauri::Runtime>(
         published_at: sample.published_at,
         fallback_date: Some(chrono::Local::now().date_naive()),
         work_kind: crate::storage::naming::WorkKind::Video,
-        mode: crate::storage::naming::ListMode::Post,
+        mode,
     };
     let naming = crate::storage::naming::NamingEngine::new(crate::storage::naming::NamingConfig {
         library_root: engine.library_root().to_path_buf(),

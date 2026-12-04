@@ -8,6 +8,7 @@ import {
   type Dispatch,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { useNavigate } from "react-router";
 import { LoaderCircleIcon } from "lucide-react";
 
 import { AppBadge } from "@/components/app/app-badge";
@@ -25,13 +26,20 @@ import { AppProgress } from "@/components/app/app-progress";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import { AppSwitch } from "@/components/app/app-switch";
 import { AppToast } from "@/components/app/app-toast";
+import { BatchCreateCard } from "@/components/batch-create-card";
 import { LibraryBrowser } from "@/components/library-browser";
 import { typeKey } from "@/lib/library";
+import {
+  errorKey,
+  SWITCH_ROWS,
+} from "@/lib/journey-copy";
 import {
   formatBytes,
   initialJourneyState,
   isTerminalStatus,
+  isVariantProbe,
   journeyReducer,
+  modeOfKind,
   progressFraction,
   runDisplayName,
   type JourneyEvent,
@@ -39,23 +47,28 @@ import {
   type RunView,
 } from "@/lib/journey-state";
 import {
+  createListTask,
   freshInstallOptions,
   listWorkRuns,
   onRunProgress,
   previewNaming,
   previewWork,
+  probeListing,
   revealPath,
   startSingleWork,
+  type ListingProbe,
   type NamingSample,
   type PreviewCard,
 } from "@/lib/acquisition";
 
-// The library page (T 1.9 / J1 → T 2.8): the home page — the resident
-// smart bar, the inline preview card, the config drawer, the
-// in-progress entries, the completion toast (all J1, M1-accepted, kept
-// intact), plus the full library browse below (T 2.8: filters, search,
-// the dual view, the windowed 1000-entry grid — `LibraryBrowser`). The
-// journey's state transitions live in the pure reducer
+// The library page (T 1.9 / J1 → T 2.8 → T 2.6): the home page — the
+// resident smart bar with its two card forms (the J1 preview card for
+// single-work links; the J2 author/variant card for listing links —
+// T 2.6's dual-form routing), the config drawers, the in-progress
+// entries, the completion toasts (all J1, M1-accepted, kept intact),
+// plus the full library browse below (T 2.8: filters, search, the dual
+// view, the windowed 1000-entry grid — `LibraryBrowser`). The journey's
+// state transitions live in the pure reducer
 // (`src/lib/journey-state.ts`); the browse's in its own
 // (`src/lib/library-browse-state.ts`) — this page composes the two.
 
@@ -64,33 +77,6 @@ const QUALITY_VALUES = ["highest", "1080p", "720p", "540p"] as const;
 
 /** The naming preview's debounce (a local pure computation, still IPC). */
 const NAMING_PREVIEW_DEBOUNCE_MS = 250;
-
-/** The stable error codes → locale keys (the Rust `ALL_CODES` mirror);
- * the typed `t()` takes literal keys, so the closed code set maps
- * explicitly — an unknown code falls back to the network copy. */
-const ERROR_KEYS = {
-  network: "errors.network",
-  rate_limited: "errors.rate_limited",
-  login_expired: "errors.login_expired",
-  paid_content: "errors.paid_content",
-  drm_content: "errors.drm_content",
-  target_not_public: "errors.target_not_public",
-  target_not_found: "errors.target_not_found",
-  unsupported_link: "errors.unsupported_link",
-  short_link_unresolved: "errors.short_link_unresolved",
-  deferred_target: "errors.deferred_target",
-  sign_failure: "errors.sign_failure",
-  disk_full: "errors.disk_full",
-  disk_error: "errors.disk_error",
-  invalid_naming_template: "errors.invalid_naming_template",
-  no_content_selected: "errors.no_content_selected",
-  no_content_available: "errors.no_content_available",
-} as const;
-
-/** The locale key of a stable error code. */
-function errorKey(code: string): (typeof ERROR_KEYS)[keyof typeof ERROR_KEYS] {
-  return ERROR_KEYS[code as keyof typeof ERROR_KEYS] ?? "errors.network";
-}
 
 /** The work types → type-badge locale keys live in `src/lib/library.ts`
  * (shared with the browse cards). */
@@ -110,44 +96,84 @@ const REGISTER_KEYS = {
   conflict: "library.details.register.conflict",
 } as const;
 
+/** The create toast's display name (T 2.6): the author's nickname, the
+ * variant page's id, else the pasted url (i18n-free — the toast's
+ * message wraps it). */
+function probeTitle(probe: ListingProbe, url: string): string {
+  const nickname = probe.author?.nickname?.trim();
+  if (nickname) return nickname;
+  return probe.reference_id || url;
+}
+
 /** The locale key of a registration outcome. */
 function registerKey(code: string): (typeof REGISTER_KEYS)[keyof typeof REGISTER_KEYS] {
   return REGISTER_KEYS[code as keyof typeof REGISTER_KEYS] ?? "library.details.register.created";
 }
 
-/** The drawer's content-switch rows: i18n labels over the switch keys. */
-const SWITCH_ROWS = [
-  { key: "video", labelKey: "library.drawer.switches.video" },
-  { key: "cover", labelKey: "library.drawer.switches.cover" },
-  { key: "music", labelKey: "library.drawer.switches.music" },
-  { key: "avatar", labelKey: "library.drawer.switches.avatar" },
-  { key: "metadata_json", labelKey: "library.drawer.switches.metadata_json" },
-] as const;
-
 export function LibraryPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [state, dispatch] = useReducer(journeyReducer, freshInstallOptions(), initialJourneyState);
   const [detailsRunId, setDetailsRunId] = useState<number | null>(null);
   // The in-flight preview's url — a stale-answer guard beside the
   // reducer's own (the reducer only accepts the bar's in-flight url).
   const previewInFlight = useRef<string | null>(null);
+  // The in-flight listing probe's url — the J2 route's own guard (the
+  // preview→probe handoff swaps which guard is armed).
+  const listingInFlight = useRef<string | null>(null);
 
-  // — the journey's IPC entry points —
-  const startPreview = useCallback((rawUrl: string) => {
+  // — the J2 listing probe (T 2.6, J2 steps 1–2): the author/variant
+  // card's data — visibility per mode plus the author profile. The
+  // reducer owns the state transitions; this owns the IPC and the
+  // stale-answer guard.
+  const startListingProbe = useCallback((rawUrl: string) => {
     const url = rawUrl.trim();
     if (!url) return;
-    previewInFlight.current = url;
-    dispatch({ type: "preview-started", url });
-    previewWork(url)
-      .then((card) => {
-        if (previewInFlight.current !== url) return;
-        dispatch({ type: "preview-resolved", url, card });
+    listingInFlight.current = url;
+    previewInFlight.current = null;
+    dispatch({ type: "listing-probe-started", url });
+    probeListing(url)
+      .then((probe) => {
+        if (listingInFlight.current !== url) return;
+        dispatch({ type: "listing-probe-resolved", url, probe });
       })
       .catch((error: { code?: string }) => {
-        if (previewInFlight.current !== url) return;
-        dispatch({ type: "preview-failed", url, code: error.code ?? "network" });
+        if (listingInFlight.current !== url) return;
+        dispatch({ type: "listing-probe-failed", url, code: error.code ?? "network" });
       });
   }, []);
+
+  // — the journey's IPC entry points —
+  const startPreview = useCallback(
+    (rawUrl: string) => {
+      const url = rawUrl.trim();
+      if (!url) return;
+      previewInFlight.current = url;
+      listingInFlight.current = null;
+      dispatch({ type: "preview-started", url });
+      previewWork(url)
+        .then((card) => {
+          if (previewInFlight.current !== url) return;
+          dispatch({ type: "preview-resolved", url, card });
+        })
+        .catch((error: { code?: string }) => {
+          if (previewInFlight.current !== url) return;
+          const code = error.code ?? "network";
+          // T 2.6's dual-form routing: the J1 preview refused with the
+          // batch-scope code — the link parsed to a listing target
+          // (author/collection/music page). The J2 probe is that link's
+          // surface: the bar re-routes into the listing probe instead of
+          // the inline refusal (single-work link → J1 preview card;
+          // author/variant link → J2 author card).
+          if (code === "deferred_target") {
+            startListingProbe(url);
+            return;
+          }
+          dispatch({ type: "preview-failed", url, code });
+        });
+    },
+    [startListingProbe],
+  );
 
   const startCollect = useCallback(
     (url: string, card: PreviewCard | null) => {
@@ -161,6 +187,32 @@ export function LibraryPage() {
     },
     [state.options],
   );
+
+  // — the J2 create action (T 2.6, J2 step 4): create the task with the
+  // frozen options snapshot and enqueue its first run; the toast + the
+  // tasks link answer (IA-01: the page frees immediately). The variant
+  // card's single listing is posts semantics — the create passes the
+  // parse's own kind, whatever tab shape presented it.
+  const startBatchCreate = useCallback(() => {
+    if (state.bar.kind !== "author-card") return;
+    const { url, probe, selectedMode, creating } = state.bar;
+    if (selectedMode === null || creating) return;
+    const mode = isVariantProbe(probe) ? "author_posts" : selectedMode;
+    const title = probeTitle(probe, url);
+    dispatch({ type: "create-submitted" });
+    createListTask(url, mode, state.options)
+      .then((start) => {
+        dispatch({
+          type: "create-resolved",
+          taskId: start.task_id,
+          runId: start.run_id,
+          title,
+        });
+      })
+      .catch((error: { code?: string }) => {
+        dispatch({ type: "create-failed", code: error.code ?? "network" });
+      });
+  }, [state.bar, state.options]);
 
   // — the global paste entry (IA-02): Ctrl+V anywhere starts the
   // journey — no focus needed. A paste event carries its own clipboard
@@ -293,6 +345,49 @@ export function LibraryPage() {
     return () => window.clearTimeout(timer);
   }, [state.drawerOpen, state.options.naming_template, namingSample]);
 
+  // — the J2 advanced drawer's naming preview (T 2.6, J2 step 3): the
+  // same engine computation over the drawer's own sample —
+  // the author and mode layers are the target's own (the probe's real
+  // values, the selected tab's mode directory); the work layer is a
+  // representative sample (a listing's works are discovered during the
+  // run — each lands under the previewed directory). The J1 drawer and
+  // this one are never open together (the J2 states hide the bar's J1
+  // options button), so the two effects never race.
+  const batchNamingSample = useMemo<NamingSample | null>(() => {
+    if (state.bar.kind !== "author-card" || !state.bar.drawerOpen) return null;
+    const { probe, selectedMode } = state.bar;
+    return {
+      platform: probe.platform,
+      work_id: "7123456789012345678",
+      title: null,
+      author_nickname: probe.author?.nickname?.trim() || probe.reference_id,
+      author_id: probe.author?.author_id ?? probe.reference_id,
+      published_at: null,
+      mode: modeOfKind(selectedMode),
+    };
+  }, [state.bar]);
+
+  useEffect(() => {
+    if (batchNamingSample === null) return;
+    const template = state.options.naming_template;
+    const timer = window.setTimeout(() => {
+      previewNaming(template, batchNamingSample)
+        .then((preview) => {
+          if (state.options.naming_template !== template) return;
+          dispatch({ type: "naming-resolved", preview, errorCode: null });
+        })
+        .catch((error: { code?: string }) => {
+          if (state.options.naming_template !== template) return;
+          dispatch({
+            type: "naming-resolved",
+            preview: null,
+            errorCode: error.code ?? "network",
+          });
+        });
+    }, NAMING_PREVIEW_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [batchNamingSample, state.options.naming_template]);
+
   // — the smart bar's Enter (J1 step 2a: the ≤2-interaction success
   // judgment — paste + Enter): Enter on a previewed link collects with
   // the drawer's options; Enter on anything else previews it first.
@@ -333,23 +428,28 @@ export function LibraryPage() {
               }}
               className="flex-1"
             />
-            <AppButton
-              variant="outline"
-              onClick={() => dispatch({ type: "drawer-toggled" })}
-              aria-expanded={state.drawerOpen}
-            >
-              {t("library.bar.options")}
-            </AppButton>
+            {/* The J1 options button hides while the J2 form is up: the
+                author card owns the options (its own advanced drawer,
+                J2 step 3) — never two drawers under one bar. */}
+            {state.bar.kind !== "listing-probing" && state.bar.kind !== "author-card" ? (
+              <AppButton
+                variant="outline"
+                onClick={() => dispatch({ type: "drawer-toggled" })}
+                aria-expanded={state.drawerOpen}
+              >
+                {t("library.bar.options")}
+              </AppButton>
+            ) : null}
           </div>
 
           {/* — the inline feedback area (E1 inline, never a dialog) — */}
-          {state.bar.kind === "previewing" ? (
+          {state.bar.kind === "previewing" || state.bar.kind === "listing-probing" ? (
             <p className="text-muted-foreground flex items-center gap-1.5 text-sm">
               <LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
               {t("library.bar.previewing")}
             </p>
           ) : null}
-          {state.bar.kind === "rejected" ? (
+          {state.bar.kind === "rejected" || state.bar.kind === "listing-rejected" ? (
             <p className="text-destructive text-sm" role="alert">
               {t(errorKey(state.bar.code))}
             </p>
@@ -366,6 +466,21 @@ export function LibraryPage() {
                   startCollect(state.bar.url, state.bar.card);
                 }
               }}
+            />
+          ) : null}
+
+          {/* — the J2 author/variant card (T 2.6): the smart bar's
+              second form, inline below the bar like the preview card — */}
+          {state.bar.kind === "author-card" ? (
+            <BatchCreateCard
+              bar={state.bar}
+              options={state.options}
+              namingPreview={state.namingPreview}
+              namingError={state.namingError}
+              onSelectMode={(kind) => dispatch({ type: "mode-selected", kind })}
+              onToggleDrawer={() => dispatch({ type: "batch-drawer-toggled" })}
+              onOptionsChange={(options) => dispatch({ type: "options-changed", options })}
+              onCreate={startBatchCreate}
             />
           ) : null}
 
@@ -396,31 +511,49 @@ export function LibraryPage() {
         <LibraryBrowser />
       </div>
 
-      {/* — the completion toasts (J1 step 3), corner stack — */}
+      {/* — the completion toasts (J1 step 3) and the task-created
+          toasts (J2 step 4), corner stack — */}
       <div className="pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col gap-2">
-        {state.toasts.map((toast) => (
-          <AppToast
-            key={toast.toast_id}
-            message={t("library.toast.collected", { title: toast.title })}
-            actions={[
-              ...(toast.dir
-                ? [
-                    {
-                      label: t("library.toast.open_folder"),
-                      onClick: () => {
-                        void revealPath(toast.dir ?? "");
+        {state.toasts.map((toast) =>
+          toast.kind === "task-created" ? (
+            // J2 step 4 (IA-01): the toast frees the page — the link
+            // jumps to the task center (T 2.7's surface; this task
+            // links the existing route).
+            <AppToast
+              key={toast.toast_id}
+              message={t("library.batch.toast_created", { title: toast.title })}
+              actions={[
+                {
+                  label: t("library.batch.view_tasks"),
+                  onClick: () => navigate("/tasks"),
+                },
+              ]}
+              onDismiss={() => dispatch({ type: "toast-dismissed", toastId: toast.toast_id })}
+            />
+          ) : (
+            <AppToast
+              key={toast.toast_id}
+              message={t("library.toast.collected", { title: toast.title })}
+              actions={[
+                ...(toast.dir
+                  ? [
+                      {
+                        label: t("library.toast.open_folder"),
+                        onClick: () => {
+                          void revealPath(toast.dir ?? "");
+                        },
                       },
-                    },
-                  ]
-                : []),
-              {
-                label: t("library.toast.view_details"),
-                onClick: () => setDetailsRunId(toast.run_id),
-              },
-            ]}
-            onDismiss={() => dispatch({ type: "toast-dismissed", toastId: toast.toast_id })}
-          />
-        ))}
+                    ]
+                  : []),
+                {
+                  label: t("library.toast.view_details"),
+                  onClick: () => setDetailsRunId(toast.run_id),
+                },
+              ]}
+              onDismiss={() => dispatch({ type: "toast-dismissed", toastId: toast.toast_id })}
+            />
+          ),
+        )}
       </div>
 
       {/* — the details view (view details, M1: the entry summary) — */}

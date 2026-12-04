@@ -84,6 +84,14 @@ impl AuthorId {
     }
 }
 
+// IPC-shaped (the J2 probe's answer carries the author profile whole);
+// one direction only — the renderer never sends one back.
+impl serde::Serialize for AuthorId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
 impl fmt::Display for AuthorId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -137,6 +145,23 @@ impl TargetKind {
             TargetKind::MyLikes => "my_likes",
             TargetKind::MyCollections => "my_collections",
             TargetKind::FollowingSelection => "following_selection",
+        }
+    }
+
+    /// The kind for a stable code — the decode side of [`Self::code`],
+    /// used by the J2 creation IPC (T 2.6) to map the mode tab the
+    /// renderer selected back onto the kind the task row stores. `None`
+    /// for any other spelling.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "single_work" => Some(TargetKind::SingleWork),
+            "author_posts" => Some(TargetKind::AuthorPosts),
+            "author_likes" => Some(TargetKind::AuthorLikes),
+            "author_collections" => Some(TargetKind::AuthorCollections),
+            "my_likes" => Some(TargetKind::MyLikes),
+            "my_collections" => Some(TargetKind::MyCollections),
+            "following_selection" => Some(TargetKind::FollowingSelection),
+            _ => None,
         }
     }
 
@@ -580,6 +605,24 @@ pub struct AuthorMeta {
     pub nickname: String,
     /// Avatar URL (下载配置: 头像 switch).
     pub avatar_url: Option<String>,
+}
+
+/// An author's profile (T 2.6, J2 step 1): the author info card's data
+/// — 头像/昵称/简介 — collected once at the J2 creation path's probe
+/// (best-effort beside the mode probes; never persisted, like the rest
+/// of the probe answer). The per-work [`AuthorMeta`] stays the listing
+/// pipeline's own shape; this is the profile the card renders from.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AuthorProfile {
+    /// The author's platform-side id (douyin: sec_uid).
+    pub author_id: AuthorId,
+    /// Display name.
+    pub nickname: String,
+    /// Avatar URL (作者信息卡: 头像), when the platform reports one.
+    pub avatar_url: Option<String>,
+    /// The author's bio (作者信息卡: 简介), when the platform reports
+    /// one.
+    pub bio: Option<String>,
 }
 
 /// One downloadable resource inside a [`WorkMeta`].

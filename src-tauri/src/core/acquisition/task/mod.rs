@@ -24,7 +24,7 @@ pub mod recovery;
 pub mod store;
 
 pub(crate) use engine::RunLedger;
-pub use engine::SpawnOutcome;
+pub use engine::{ListTaskStart, SpawnOutcome};
 pub use model::{
     judge_terminal, ItemId, ItemState, ResolvedTarget, RunId, RunState, TaskId, TaskModelError,
     TaskState, TriggerKind, MAX_ITEM_RETRIES,

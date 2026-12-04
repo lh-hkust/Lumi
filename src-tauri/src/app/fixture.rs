@@ -30,7 +30,14 @@
 //! https://fixture.local/video/demo     → a video work (two quality tiers)
 //! https://fixture.local/gallery/demo  → an image gallery (three images)
 //! https://fixture.local/paid/demo     → PaidContent (J1-E2's disabled card)
-//! https://fixture.local/collection/x  → DeferredTarget (合集 deferred copy)
+//! https://fixture.local/author/{id}   → an author target (J2: mode tabs
+//!                                       + the author info card). `private`
+//!                                       hides its likes/collections
+//!                                       (J2-E2's greyed tabs + reasons);
+//!                                       every other id is all-public.
+//! https://fixture.local/collection/{id} → a 合集 variant listing (J2's
+//!                                       single posts-semantics mode)
+//! https://fixture.local/music/{id}    → a 音乐页 variant listing (J2)
 //! anything else                        → UnsupportedLink (J1-E1's inline hint)
 //! ```
 //!
@@ -64,83 +71,14 @@ struct FixtureAdapter {
     base: String,
 }
 
-/// Whether the fixture lane is on: debug builds + the env flag.
-pub fn enabled() -> bool {
-    cfg!(debug_assertions) && std::env::var("LUMICATCH_DEV_FIXTURES").ok().as_deref() == Some("1")
-}
-
-#[async_trait]
-impl PlatformAdapter for FixtureAdapter {
-    fn platform(&self) -> PlatformId {
-        FIXTURE_PLATFORM
-    }
-
-    fn capabilities(&self) -> &CapabilityFlags {
-        static CAPS: std::sync::OnceLock<CapabilityFlags> = std::sync::OnceLock::new();
-        CAPS.get_or_init(|| CapabilityFlags {
-            supports_single_work: true,
-            ..CapabilityFlags::default()
-        })
-    }
-
-    fn can_parse(&self, url: &str) -> bool {
-        url.starts_with(FIXTURE_HOST)
-    }
-
-    async fn parse_url(&self, url: &str) -> Result<ParsedTarget, AdapterError> {
-        let path = url
-            .strip_prefix(FIXTURE_HOST)
-            .unwrap_or_default()
-            .trim_matches('/');
-        let (kind, id) = match path.split_once('/') {
-            Some((kind, id)) if !id.is_empty() => (kind, id),
-            _ => {
-                return Err(AdapterError::UnsupportedLink {
-                    url: url.to_owned(),
-                })
-            }
-        };
-        match kind {
-            "video" | "gallery" => Ok(ParsedTarget {
-                platform: FIXTURE_PLATFORM,
-                kind: TargetKind::SingleWork,
-                reference: TargetRef::Work {
-                    work_id: WorkId::new(format!("fixture-{id}")),
-                },
-            }),
-            // J1-E2's card: the adapter refuses paid content in the
-            // metadata layer, exactly like douyin's adapter would.
-            "paid" => Err(AdapterError::PaidContent {
-                platform: FIXTURE_PLATFORM,
-                work_id: WorkId::new(format!("fixture-{id}")),
-            }),
-            // The precise deferred copy: a collection link is recognized
-            // but offered only by the batch version.
-            "collection" => Err(AdapterError::DeferredTarget {
-                platform: FIXTURE_PLATFORM,
-                url: url.to_owned(),
-                category: crate::platform::contract::DeferredCategory::Collection,
-                target_id: id.to_owned(),
-            }),
-            "music" => Err(AdapterError::DeferredTarget {
-                platform: FIXTURE_PLATFORM,
-                url: url.to_owned(),
-                category: crate::platform::contract::DeferredCategory::MusicPage,
-                target_id: id.to_owned(),
-            }),
-            _ => Err(AdapterError::UnsupportedLink {
-                url: url.to_owned(),
-            }),
-        }
-    }
-
-    async fn fetch_work_meta(
-        &self,
-        work_id: &WorkId,
-        _session: Option<&AdapterSession>,
-    ) -> Result<WorkMeta, AdapterError> {
-        let id = work_id.as_str().to_owned();
-        let (title, work_type): (String, WorkType) = if id.contains("gallery") {
+impl FixtureAdapter {
+    /// One fixture work's normalized metadata (the single-work preview
+    /// and every listing item share it): a video unless the id names a
+    /// gallery, two quality tiers for the quality selector's fixture,
+    /// the loopback cover/avatar, the trickling stream that keeps
+    /// 进行中 alive.
+    fn meta(&self, work_id: &str, published_at: i64) -> WorkMeta {
+        let (title, work_type): (String, WorkType) = if work_id.contains("gallery") {
             ("fixture 图集样例".to_owned(), WorkType::ImageGallery)
         } else {
             ("fixture 视频样例".to_owned(), WorkType::Video)
@@ -180,9 +118,9 @@ impl PlatformAdapter for FixtureAdapter {
             #[allow(unreachable_patterns)]
             _ => Vec::new(),
         };
-        Ok(WorkMeta {
+        WorkMeta {
             platform: FIXTURE_PLATFORM,
-            work_id: work_id.clone(),
+            work_id: WorkId::new(work_id),
             work_type,
             author: AuthorMeta {
                 author_id: AuthorId::new("fixture-author-sec-uid"),
@@ -192,21 +130,189 @@ impl PlatformAdapter for FixtureAdapter {
             title: Some(title),
             description: Some("fixture description".to_owned()),
             cover_url: Some(format!("{}/cover.jpg", self.base)),
-            published_at: Some(1_733_241_600),
+            published_at: Some(published_at),
             media,
             raw_json: Some(AuditPayload::new("{\"fixture\":true}")),
+        }
+    }
+}
+
+/// Whether the fixture lane is on: debug builds + the env flag.
+pub fn enabled() -> bool {
+    cfg!(debug_assertions) && std::env::var("LUMICATCH_DEV_FIXTURES").ok().as_deref() == Some("1")
+}
+
+#[async_trait]
+impl PlatformAdapter for FixtureAdapter {
+    fn platform(&self) -> PlatformId {
+        FIXTURE_PLATFORM
+    }
+
+    fn capabilities(&self) -> &CapabilityFlags {
+        static CAPS: std::sync::OnceLock<CapabilityFlags> = std::sync::OnceLock::new();
+        CAPS.get_or_init(|| CapabilityFlags {
+            supports_single_work: true,
+            supports_author_posts: true,
+            supports_likes: true,
+            supports_collections: true,
+            ..CapabilityFlags::default()
         })
+    }
+
+    fn can_parse(&self, url: &str) -> bool {
+        url.starts_with(FIXTURE_HOST)
+    }
+
+    async fn parse_url(&self, url: &str) -> Result<ParsedTarget, AdapterError> {
+        let path = url
+            .strip_prefix(FIXTURE_HOST)
+            .unwrap_or_default()
+            .trim_matches('/');
+        let (kind, id) = match path.split_once('/') {
+            Some((kind, id)) if !id.is_empty() => (kind, id),
+            _ => {
+                return Err(AdapterError::UnsupportedLink {
+                    url: url.to_owned(),
+                })
+            }
+        };
+        match kind {
+            "video" | "gallery" => Ok(ParsedTarget {
+                platform: FIXTURE_PLATFORM,
+                kind: TargetKind::SingleWork,
+                reference: TargetRef::Work {
+                    work_id: WorkId::new(format!("fixture-{id}")),
+                },
+            }),
+            // J1-E2's card: the adapter refuses paid content in the
+            // metadata layer, exactly like douyin's adapter would.
+            "paid" => Err(AdapterError::PaidContent {
+                platform: FIXTURE_PLATFORM,
+                work_id: WorkId::new(format!("fixture-{id}")),
+            }),
+            // The J2 author target (T 2.6): a homepage-shaped link the
+            // smart bar routes to the author card + mode tabs.
+            "author" => Ok(ParsedTarget {
+                platform: FIXTURE_PLATFORM,
+                kind: TargetKind::AuthorPosts,
+                reference: TargetRef::Author {
+                    author_id: AuthorId::new(id),
+                },
+            }),
+            // The J2 variant links (T 2.2's classification — the M1
+            // deferral resolved): posts-semantics listings keyed by the
+            // page's own id.
+            "collection" => Ok(ParsedTarget {
+                platform: FIXTURE_PLATFORM,
+                kind: TargetKind::AuthorPosts,
+                reference: TargetRef::Listing {
+                    variant: crate::platform::contract::ListingVariant::Collection,
+                    list_id: crate::platform::contract::ListId::new(id),
+                },
+            }),
+            "music" => Ok(ParsedTarget {
+                platform: FIXTURE_PLATFORM,
+                kind: TargetKind::AuthorPosts,
+                reference: TargetRef::Listing {
+                    variant: crate::platform::contract::ListingVariant::MusicPage,
+                    list_id: crate::platform::contract::ListId::new(id),
+                },
+            }),
+            _ => Err(AdapterError::UnsupportedLink {
+                url: url.to_owned(),
+            }),
+        }
+    }
+
+    async fn fetch_work_meta(
+        &self,
+        work_id: &WorkId,
+        _session: Option<&AdapterSession>,
+    ) -> Result<WorkMeta, AdapterError> {
+        Ok(self.meta(work_id.as_str(), 1_733_241_600))
     }
 
     async fn list_page(
         &self,
-        _target: &ListRequest,
+        target: &ListRequest,
         _cursor: Option<PageCursor>,
         _session: Option<&AdapterSession>,
     ) -> Result<PageBatch, AdapterError> {
-        // Batch scope is Phase 2 — the fixture offers no listings either.
+        // The J2 lane (T 2.6): one page of works per listing — the
+        // probe's default visibility check and a created task's run
+        // both walk here. The `private` author hides its likes and
+        // collections listings (J2-E2: the greyed tabs' reason, and
+        // the run-level refusal for a task that slipped past).
+        if let Some(author_id) = target.author_id.as_ref() {
+            if author_id.as_str() == "private"
+                && matches!(
+                    target.kind,
+                    TargetKind::AuthorLikes | TargetKind::AuthorCollections
+                )
+            {
+                return Err(AdapterError::TargetNotPublic {
+                    platform: FIXTURE_PLATFORM,
+                    kind: target.kind,
+                });
+            }
+            return Ok(PageBatch {
+                items: vec![
+                    self.meta(
+                        &format!("fixture-batch-{}", author_id.as_str()),
+                        1_733_241_600,
+                    ),
+                    self.meta(
+                        &format!("fixture-batch-{}-2", author_id.as_str()),
+                        1_733_231_600,
+                    ),
+                ],
+                next_cursor: None,
+            });
+        }
+        if let Some(listing) = target.variant.as_ref() {
+            let prefix = match listing.variant {
+                crate::platform::contract::ListingVariant::Collection => "fixture-mix",
+                crate::platform::contract::ListingVariant::MusicPage => "fixture-music",
+            };
+            return Ok(PageBatch {
+                items: vec![
+                    self.meta(&format!("{prefix}-{}", listing.list_id), 1_733_241_600),
+                    self.meta(&format!("{prefix}-{}-2", listing.list_id), 1_733_231_600),
+                ],
+                next_cursor: None,
+            });
+        }
         Err(AdapterError::UnsupportedLink {
             url: "https://fixture.local/".to_owned(),
+        })
+    }
+
+    /// The fixture author profile (J2 step 1's 作者信息卡): the demo
+    /// author answers a complete card — nickname, avatar (the loopback
+    /// JPEG), bio — so the L4 screenshot exercises every field; the
+    /// `private` author answers its own spelling (its likes are
+    /// hidden, not its profile).
+    async fn fetch_author_profile(
+        &self,
+        author_id: &AuthorId,
+        _session: Option<&AdapterSession>,
+    ) -> Result<crate::platform::contract::AuthorProfile, AdapterError> {
+        let (nickname, bio) = if author_id.as_str() == "private" {
+            (
+                "fixture 私密作者",
+                "只公开作品的作者样例——点赞与收藏夹不公开。",
+            )
+        } else {
+            (
+                "fixture 作者",
+                "fixture 作者简介——驱动 J2 作者信息卡的 L4 截图样例。",
+            )
+        };
+        Ok(crate::platform::contract::AuthorProfile {
+            author_id: author_id.clone(),
+            nickname: nickname.to_owned(),
+            avatar_url: Some(format!("{}/avatar.jpg", self.base)),
+            bio: Some(bio.to_owned()),
         })
     }
 }
