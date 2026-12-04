@@ -35,7 +35,7 @@ use crate::storage::naming::NamingError;
 /// the `errors.*` locale namespace is built against (a code here without
 /// its key pair would render the raw key, which the parity gate and the
 /// pipeline suite both check).
-pub const ALL_CODES: [&str; 16] = [
+pub const ALL_CODES: [&str; 17] = [
     // Adapter-side (AdapterError::code, passed through).
     "network",
     "rate_limited",
@@ -54,6 +54,8 @@ pub const ALL_CODES: [&str; 16] = [
     "invalid_naming_template",
     "no_content_selected",
     "no_content_available",
+    // Run control (T 2.1): the run-level cancelled terminal.
+    "cancelled",
 ];
 
 /// The single-work pipeline's failure: one stable user-facing
@@ -123,6 +125,15 @@ pub enum PipelineError {
     /// error.
     #[error("the work carries none of the selected content")]
     NoContentAvailable,
+
+    /// The run was cancelled by the user while executing (T 2.1). Not a
+    /// failure in the ERR-01/02 sense: the run row is already
+    /// `cancelled` (task-model §3.2), no item transition and no
+    /// terminal judgment happen — this variant only unwinds the
+    /// executor's future. Its code exists so the J1-style progress
+    /// surface can still render a terminal row (`已取消`).
+    #[error("the run was cancelled by the user")]
+    Cancelled,
 }
 
 /// The disk-side error bucket: a terminal download or storage failure
@@ -147,6 +158,11 @@ pub enum DiskError {
     /// append).
     #[error(transparent)]
     Register(#[from] LibraryError),
+
+    /// A task-model persistence failure (T 2.1: the task/run/item
+    /// rows behind the pipeline).
+    #[error(transparent)]
+    TaskModel(#[from] crate::core::acquisition::task::TaskModelError),
 
     /// Sampling the global-default settings failed (the settings read
     /// behind a run's options snapshot).
@@ -178,6 +194,7 @@ impl PipelineError {
             PipelineError::InvalidNamingTemplate(_) => "invalid_naming_template",
             PipelineError::NoContentSelected => "no_content_selected",
             PipelineError::NoContentAvailable => "no_content_available",
+            PipelineError::Cancelled => "cancelled",
         }
     }
 
@@ -235,6 +252,12 @@ impl From<DbError> for PipelineError {
 impl From<LibraryError> for PipelineError {
     fn from(err: LibraryError) -> Self {
         PipelineError::Disk(DiskError::Register(err))
+    }
+}
+
+impl From<crate::core::acquisition::task::TaskModelError> for PipelineError {
+    fn from(err: crate::core::acquisition::task::TaskModelError) -> Self {
+        PipelineError::Disk(DiskError::TaskModel(err))
     }
 }
 

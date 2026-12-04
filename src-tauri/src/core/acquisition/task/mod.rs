@@ -1,0 +1,27 @@
+//! The task model (T 2.1, FR-SC-01): Task / Run / Item — the acquisition
+//! context's Phase 2 growth over the Phase 1 single-work pipeline.
+//!
+//! * [`model`] — the pure state machines (§3's transition tables), the
+//!   terminal judgment (§3.2's 汇总判定), and the error surface;
+//! * [`store`] — the §7 table mapping (`task` / `run` / `run_item` /
+//!   `incremental_cursor`) over SQLite, with gated transitions;
+//! * [`engine`] — the engine surface: `spawn_run` (TSK-02's mutex →
+//!   `Coalesced`), `retry_item` (重试不新建 Run), `cancel_run`, and the
+//!   migrated J1 entry (`start_single_work`).
+//!
+//! Terms follow the ubiquitous language: Task is the 意图 (intent), Run
+//! is one execution (历史/统计的主体), Item is one work's execution unit
+//! (重试的最小单位). The state machines are the only authority — the UI
+//! reads states, it never judges them.
+
+pub mod engine;
+pub mod model;
+pub mod store;
+
+pub(crate) use engine::RunLedger;
+pub use engine::SpawnOutcome;
+pub use model::{
+    judge_terminal, ItemId, ItemState, ResolvedTarget, RunId, RunState, TaskId, TaskModelError,
+    TaskState, TriggerKind, MAX_ITEM_RETRIES,
+};
+pub use store::{ItemRecord, RunRecord, RunStats, TaskModelStore, TaskRecord};

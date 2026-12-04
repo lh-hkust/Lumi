@@ -186,6 +186,7 @@
     "disk_error": "保存到磁盘失败，请检查磁盘或更改保存位置后重试",
     "invalid_naming_template": "命名模板无效，请修改模板后重试",
     "no_content_selected": "未选择任何下载内容，请至少开启一项内容开关",
-    "no_content_available": "该作品不包含所选的下载内容，请调整内容开关后重试"
+    "no_content_available": "该作品不包含所选的下载内容，请调整内容开关后重试",
+    "cancelled": "本次收藏已取消"
   }
 }

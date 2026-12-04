@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use lumicatch_lib::core::acquisition::error::PipelineError;
+use lumicatch_lib::core::acquisition::TaskModelStore;
 use lumicatch_lib::core::acquisition::{
     ContentSwitches, DownloadOptions, OptionsSource, QualityChoice, ALL_CODES,
 };
@@ -373,6 +374,9 @@ async fn harness_over(
         Arc::new(downloader),
         Arc::clone(&library),
         source,
+        Arc::new(TaskModelStore::new(
+            Database::open_in_memory().expect("in-memory db"),
+        )),
     ));
     Harness {
         engine,
@@ -703,6 +707,9 @@ async fn short_link_parses_within_the_budget_through_the_pipeline() {
         Arc::new(downloader),
         Arc::clone(&library),
         Arc::new(MutableSource::new(DownloadOptions::default())),
+        Arc::new(TaskModelStore::new(
+            Database::open_in_memory().expect("in-memory db"),
+        )),
     ));
 
     let fixture: Value = serde_json::from_str(SHORT_LINK_SHARE).expect("the share fixture parses");
@@ -1628,6 +1635,9 @@ fn ipc_commands_drive_a_single_work_run() {
             Arc::new(downloader),
             Arc::clone(&library),
             Arc::new(MutableSource::new(DownloadOptions::default())),
+            Arc::new(TaskModelStore::new(
+                Database::open_in_memory().expect("in-memory db"),
+            )),
         ));
         let app = tauri::test::mock_app();
         app.manage(Arc::clone(&engine));

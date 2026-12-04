@@ -83,6 +83,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "library_entry_download_facts",
         sql: include_str!("migrations/003_library_entry.sql"),
     },
+    Migration {
+        version: 4,
+        name: "task_model",
+        sql: include_str!("migrations/004_task_model.sql"),
+    },
 ];
 
 /// Errors surfaced by the SQLite storage layer.
@@ -367,8 +372,7 @@ mod tests {
     fn fresh_database_records_baseline_schema_version() {
         // FR-SH-11-A2 (storage side): the database carries a version field
         // the migration runner can identify. The baseline moves with the
-        // highest shipped migration (3 since T 1.8's download-facts
-        // columns).
+        // highest shipped migration (4 since T 2.1's task-model tables).
         let db = Database::open_in_memory().unwrap();
         assert_eq!(
             db.schema_version().unwrap(),

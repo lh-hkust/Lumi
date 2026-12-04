@@ -1,12 +1,17 @@
 //! In-memory run state and the progress event channel (T 1.8 进行中状态
 //! 内存态 + 进度事件).
 //!
-//! M1 keeps no Task/Run/Item persistence (that is Phase 2's queue model):
-//! a run lives in [`RunHub`]'s table for as long as the app runs — the
-//! single-work journey J1 needs somewhere to read "what is happening with
-//! this paste" and somewhere to subscribe to its progress. Runs are
-//! capped: the newest [`MAX_RETAINED_RUNS`] terminal runs stay queryable,
-//! older ones drop off the front (active runs are never evicted).
+//! The hub is the single-work journey J1's progress surface: a run lives
+//! in [`RunHub`]'s table for as long as the app runs — the smart bar
+//! needs somewhere to read "what is happening with this paste" and
+//! somewhere to subscribe to its progress. Runs are capped: the newest
+//! [`MAX_RETAINED_RUNS`] terminal runs stay queryable, older ones drop
+//! off the front (active runs are never evicted).
+//!
+//! Since T 2.1 the same executions persist as task/run/item rows
+//! ([`super::task`]): hub ids are the persisted `run` rowids, and the
+//! hub is a live-progress cache over the durable history — the
+//! task-model queries read the store, not this table.
 //!
 //! # Progress events (FB-01)
 //!
@@ -21,6 +26,7 @@
 //! terminal `done`/`failed` events of interest always follow.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
@@ -28,7 +34,7 @@ use tokio::sync::broadcast;
 
 use crate::core::acquisition::error::{DiskError, PipelineError};
 use crate::core::acquisition::options::{DownloadOptions, OptionsSource};
-use crate::core::acquisition::pipeline::SingleWorkPipeline;
+use crate::core::acquisition::task::TaskModelStore;
 use crate::platform::contract::ParsedTarget;
 use crate::platform::AdapterRegistry;
 use crate::storage::download::StreamingDownloader;
@@ -207,7 +213,6 @@ pub(crate) struct RunHub {
 }
 
 struct RunTable {
-    next: RunId,
     runs: HashMap<RunId, WorkRun>,
     /// Insertion order, for oldest-first eviction and stable listing.
     order: VecDeque<RunId>,
@@ -219,7 +224,6 @@ impl RunHub {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         Self {
             inner: Mutex::new(RunTable {
-                next: 0,
                 runs: HashMap::new(),
                 order: VecDeque::new(),
             }),
@@ -248,11 +252,16 @@ impl RunHub {
             .collect()
     }
 
-    /// Registers a new run (phase `pending`) and returns its id.
-    pub(crate) fn insert(&self, url: &str, options: DownloadOptions) -> RunId {
+    /// Registers a run (phase `pending`) under its persisted id and
+    /// returns it. The id comes from the `run` row (T 2.1: run ids are
+    /// SQLite rowids, stable across restarts); re-inserting a run the
+    /// table still holds (a retry reopening a retained run) replaces
+    /// its terminal row so the progress surface tracks the re-execution.
+    pub(crate) fn insert(&self, run_id: RunId, url: &str, options: DownloadOptions) {
         let mut table = self.inner.lock().expect("run table lock");
-        let run_id = table.next;
-        table.next += 1;
+        if table.runs.remove(&run_id).is_some() {
+            table.order.retain(|id| *id != run_id);
+        }
         let run = WorkRun {
             url: url.to_owned(),
             options,
@@ -266,7 +275,6 @@ impl RunHub {
         evict_finished(&mut table);
         drop(table);
         let _ = self.events.send(snapshot);
-        run_id
     }
 
     /// Applies `change` to one run and publishes the updated snapshot.
@@ -331,25 +339,45 @@ fn evict_finished(table: &mut RunTable) {
 /// serial download order (单作品并发度 1) — M1 has no queue and no
 /// cross-run gate; registration itself is serialized by the library's
 /// own locking.
+///
+/// T 2.1 grows the engine into the task model's home: every run now has
+/// task/run/item rows behind it ([`super::task`]), spawned through the
+/// TSK-02-gated [`WorkEngine::spawn_run`] (see `task/engine.rs`, where
+/// the spawn/retry/cancel surface is implemented). The J1 IPC contract
+/// (run ids, snapshots, progress events) is unchanged — the hub stays
+/// the single-work journey's progress surface, now keyed by the
+/// persisted run ids.
 pub struct WorkEngine {
     /// The adapter registry — shared with the preview entry (same
     /// parse + collect route, no download half).
     pub(crate) registry: Arc<AdapterRegistry>,
-    downloader: Arc<StreamingDownloader>,
-    library: Arc<LibraryStore>,
-    options_source: Arc<dyn OptionsSource>,
-    hub: Arc<RunHub>,
+    pub(crate) downloader: Arc<StreamingDownloader>,
+    pub(crate) library: Arc<LibraryStore>,
+    pub(crate) options_source: Arc<dyn OptionsSource>,
+    pub(crate) hub: Arc<RunHub>,
+    /// The task-model persistence (T 2.1): task/run/run_item rows.
+    pub(crate) tasks: Arc<TaskModelStore>,
+    /// Serializes run-spawn critical sections (the TSK-02 check + the
+    /// queued-run insert) so concurrent spawns resolve deterministically
+    /// to one `Started` and one `Coalesced`.
+    pub(crate) spawn_lock: tokio::sync::Mutex<()>,
+    /// Cooperative cancellation flags for the currently executing runs
+    /// (removed when the executor finishes).
+    pub(crate) cancels: Arc<Mutex<HashMap<RunId, Arc<AtomicBool>>>>,
 }
 
 impl WorkEngine {
     /// Assembles the engine over its collaborators. One engine per
     /// process: the downloader's connection pool is shared for the
-    /// app's lifetime (T 1.5's cost note).
+    /// app's lifetime (T 1.5's cost note). `tasks` is the task-model
+    /// store over the same database file as the library store (WAL —
+    /// concurrent connections are the mode).
     pub fn new(
         registry: Arc<AdapterRegistry>,
         downloader: Arc<StreamingDownloader>,
         library: Arc<LibraryStore>,
         options_source: Arc<dyn OptionsSource>,
+        tasks: Arc<TaskModelStore>,
     ) -> Self {
         Self {
             registry,
@@ -357,6 +385,9 @@ impl WorkEngine {
             library,
             options_source,
             hub: Arc::new(RunHub::new()),
+            tasks,
+            spawn_lock: tokio::sync::Mutex::new(()),
+            cancels: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -384,46 +415,9 @@ impl WorkEngine {
         self.hub.snapshots()
     }
 
-    /// Starts one single-work run (the pipeline entry, J1).
-    ///
-    /// **配置快照 (FR-DL-08)**: `options: Some(_)` freezes the caller's
-    /// value as-is; `None` samples the global defaults **exactly once,
-    /// here** — this call is the creation moment, and everything the
-    /// spawned pipeline executes reads the frozen copy only. A later
-    /// global-defaults edit cannot leak into an already-created run.
-    ///
-    /// The returned id addresses the run in [`WorkEngine::run_status`]
-    /// and the progress events.
-    pub async fn start_single_work(
-        &self,
-        url: &str,
-        options: Option<DownloadOptions>,
-    ) -> Result<RunId, PipelineError> {
-        // The one global-defaults consultation of a run's lifetime. The
-        // blocking settings read stays off the async worker.
-        let options = match options {
-            Some(explicit) => explicit,
-            None => self.sample_defaults().await?,
-        };
-        if options.switches.none_enabled() {
-            return Err(PipelineError::NoContentSelected);
-        }
-        let run_id = self.hub.insert(url, options.clone());
-        let pipeline = SingleWorkPipeline {
-            hub: Arc::clone(&self.hub),
-            registry: Arc::clone(&self.registry),
-            downloader: Arc::clone(&self.downloader),
-            library: Arc::clone(&self.library),
-            options,
-        };
-        let url = url.to_owned();
-        tokio::spawn(async move { pipeline.run(run_id, url).await });
-        Ok(run_id)
-    }
-
     /// Samples the global defaults through the blocking pool (SQLite
     /// reads never run on the async workers).
-    async fn sample_defaults(&self) -> Result<DownloadOptions, PipelineError> {
+    pub(crate) async fn sample_defaults(&self) -> Result<DownloadOptions, PipelineError> {
         let source = Arc::clone(&self.options_source);
         tokio::task::spawn_blocking(move || source.defaults())
             .await

@@ -5,6 +5,12 @@
 //! 解析 → 采集 → 付费/DRM 检测 → 下载 → 登记
 //! ```
 //!
+//! Since T 2.1 the same execution drives the task model: the pipeline
+//! reports its phase boundaries to the run's [`RunLedger`] (run
+//! `queued → running`, the item's §3.3 states, the terminal judgment),
+//! so every J1 paste is one Task/Run/Item triple in the store — the
+//! hub's snapshots and the durable rows describe the same run.
+//!
 //! * **解析** — the adapter registry routes the pasted text to its
 //!   platform and parses it into a target (FR-DL-01-A1; short-link
 //!   expansion lives inside the adapter).
@@ -60,6 +66,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use chrono::Local;
@@ -68,10 +75,11 @@ use tokio::sync::mpsc;
 use crate::core::acquisition::error::{DiskError, PipelineError};
 use crate::core::acquisition::options::{DownloadOptions, QualityChoice};
 use crate::core::acquisition::state::{ParsedTargetDto, RunHub, RunId, WorkOutcome, WorkStatus};
+use crate::core::acquisition::task::{ItemState, RunLedger};
 use crate::platform::contract::{
-    MediaKind, MediaResource, TargetKind, TargetRef, WorkMeta, WorkType,
+    MediaKind, MediaResource, TargetKind, TargetRef, WorkId, WorkMeta, WorkType,
 };
-use crate::platform::AdapterRegistry;
+use crate::platform::{AdapterError, AdapterRegistry};
 use crate::storage::download::{
     DownloadError, DownloadRequest, IoStage, ProgressEvent, StreamingDownloader,
 };
@@ -97,37 +105,152 @@ pub(crate) struct SingleWorkPipeline {
     pub(crate) library: Arc<LibraryStore>,
     /// The frozen options snapshot (配置快照, UL #10).
     pub(crate) options: DownloadOptions,
+    /// The run's task-model ledger (T 2.1): the run/item row transitions
+    /// driven at this pipeline's phase boundaries.
+    pub(crate) ledger: RunLedger,
+    /// The run's cooperative cancellation flag ([`WorkEngine::cancel_run`]
+    /// sets it; the pipeline checks it at phase and file boundaries).
+    pub(crate) cancel: Arc<AtomicBool>,
 }
 
 impl SingleWorkPipeline {
-    /// The spawned task body: runs the pipeline and lands the terminal
-    /// state (`done{files}` / `failed{code}`) on the hub.
+    /// Whether the run's cancellation flag is set.
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// The spawned task body of a fresh run: marks the run `running`,
+    /// runs the pipeline (解析 → the discovered item's execution), and
+    /// settles the outcome — the hub terminal (`done{files}` /
+    /// `failed{code}`) and the task-model rows (item terminal + run
+    /// judgment) land together.
     pub(crate) async fn run(self, run_id: RunId, url: String) {
-        match self.execute(run_id, &url).await {
-            Ok((files, outcome)) => {
+        // queued → running. A ledger failure here is a storage fault —
+        // surfaced like a pipeline failure (a readable failed run)
+        // instead of a hang.
+        if let Err(error) = self.ledger.run_started().await {
+            tracing::warn!(
+                run_id,
+                error = %error,
+                "the run could not be started in the task model"
+            );
+            self.hub
+                .fail(run_id, PipelineError::from(error).code().to_owned());
+            return;
+        }
+        let outcome = self.execute(run_id, &url).await;
+        self.settle(run_id, &url, outcome).await;
+    }
+
+    /// The spawned task body of a retried item (T 2.1, FR-SC-01-A2):
+    /// the run is already reopened (`running`) and the item already
+    /// backjumped to `fetching_meta`; only the item's execution runs.
+    pub(crate) async fn run_retry(self, run_id: RunId, platform: String, work_id: WorkId) {
+        let outcome = self.execute_item(run_id, &platform, &work_id).await;
+        self.settle(run_id, &platform, outcome).await;
+    }
+
+    /// Lands an execution's outcome — the shared tail of both executor
+    /// bodies: the item's terminal state (§3.3), the hub terminal, and
+    /// the run's terminal judgment (§3.2).
+    async fn settle(
+        &self,
+        run_id: RunId,
+        source: &str,
+        outcome: Result<(Vec<StoredFile>, WorkOutcome), PipelineError>,
+    ) {
+        match outcome {
+            Ok((files, result)) => {
                 tracing::info!(
                     run_id,
-                    url = %url,
-                    register = outcome.register,
+                    source = %source,
+                    register = result.register,
                     "single-work pipeline finished"
                 );
-                self.hub.finish(run_id, files, outcome);
+                // The item's terminal from the registration outcome
+                // (§3.3): a created entry succeeds; an idempotent
+                // repeat (`skipped`) or a conflicting registration
+                // (`conflict` — INV-LIB-01: the stored entry wins,
+                // nothing written) leaves the item `skipped`.
+                let item_state = if result.register == "created" {
+                    ItemState::Succeeded
+                } else {
+                    ItemState::Skipped
+                };
+                if let Err(error) = self.ledger.item_terminal(item_state, None).await {
+                    tracing::warn!(
+                        run_id,
+                        error = %error,
+                        "the item's terminal state failed to persist"
+                    );
+                }
+                self.hub.finish(run_id, files, result);
+                self.judge_run(run_id).await;
             }
-            Err(err) => {
+            Err(PipelineError::Cancelled) => {
+                // cancel_run already wrote `running → cancelled` and set
+                // the flag; the executor only unwinds. No item
+                // transition, no judgment — the items keep the state
+                // they stopped at (§3.2: cancelled is user action, not
+                // an item-driven terminal). The hub gets its terminal.
+                tracing::info!(run_id, "single-work pipeline cancelled");
+                self.hub
+                    .fail(run_id, PipelineError::Cancelled.code().to_owned());
+            }
+            Err(error) => {
                 tracing::warn!(
                     run_id,
-                    url = %url,
-                    code = err.code(),
-                    error = %err,
+                    source = %source,
+                    code = error.code(),
+                    error = %error,
                     "single-work pipeline failed"
                 );
-                self.hub.fail(run_id, err.code().to_owned());
+                // §3.3's 分流: the retryable bucket (ERR-01) lands the
+                // item `failed` (可重试), everything final lands it
+                // `rejected` (不可重试 — paid/DRM/合规拒绝/deleted, and
+                // the local disk family). A pre-item failure (the parse
+                // or the single-work gate) closes the run as a run-level
+                // block instead (fail_run knows whether an item exists).
+                let item_terminal = if error.is_retryable() {
+                    ItemState::Failed
+                } else {
+                    ItemState::Rejected
+                };
+                if let Err(ledger_error) = self.ledger.fail_run(error.code(), item_terminal).await {
+                    tracing::warn!(
+                        run_id,
+                        error = %ledger_error,
+                        "the failed run's task-model rows failed to persist"
+                    );
+                }
+                self.hub.fail(run_id, error.code().to_owned());
             }
         }
     }
 
-    /// The pipeline proper. Returns the registered files plus the
-    /// outcome facts on success; the mapped [`PipelineError`] on failure.
+    /// Runs the terminal judgment if the run is ready (the ledger's
+    /// `finish_run_if_ready` is the gate: only a `running` run with all
+    /// items terminal judges; a cancelled run is left alone).
+    async fn judge_run(&self, run_id: RunId) {
+        match self.ledger.finish_run_if_ready().await {
+            Ok(Some(terminal)) => {
+                tracing::info!(run_id, ?terminal, "run judged terminal");
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(
+                    run_id,
+                    error = %error,
+                    "the run's terminal judgment failed to persist"
+                );
+            }
+        }
+    }
+
+    /// The pipeline proper: 解析 (which resolves the task's target and
+    /// discovers the run's item) followed by the item's execution.
+    /// Returns the registered files plus the outcome facts on success;
+    /// the mapped [`PipelineError`] on failure.
     async fn execute(
         &self,
         run_id: RunId,
@@ -139,6 +262,10 @@ impl SingleWorkPipeline {
         self.hub.update(run_id, |run| {
             run.parsed = Some(ParsedTargetDto::of(&target))
         });
+        // T 2.1: the parse resolves the persistent intent's target —
+        // the task row keeps the identity (target kind, platform, work
+        // or author id) the run discovered.
+        self.ledger.resolve_target(&target).await?;
         // The M1 pipeline runs single works only: a link that parses to
         // any listing kind (an author homepage, …) is refused — the
         // batch variants land with Phase 2.
@@ -154,16 +281,42 @@ impl SingleWorkPipeline {
                 kind: target.kind,
             });
         };
+        // T 2.1: the discovered work is the run's item — one row,
+        // retried in place (重试不新建 Run). The item enters
+        // `fetching_meta` before the collection starts.
+        self.ledger
+            .item_discovered(target.platform.as_str(), work_id.as_str())
+            .await?;
+        self.ledger.item_started().await?;
+        self.execute_item(run_id, target.platform.as_str(), &work_id)
+            .await
+    }
 
+    /// One item's execution (采集 → 命名 → 下载 → 登记) — the unit the
+    /// run path enters after discovery and the retry path re-enters
+    /// after the backjump. Both callers leave the item `fetching_meta`;
+    /// the item moves to `downloading` once the plan is built.
+    async fn execute_item(
+        &self,
+        run_id: RunId,
+        platform: &str,
+        work_id: &WorkId,
+    ) -> Result<(Vec<StoredFile>, WorkOutcome), PipelineError> {
         // — 采集（付费/DRM 已在适配器层拒绝；这里的错误消费即映射为终态）—
         self.set_phase(run_id, WorkStatus::Fetching);
-        let Some(adapter) = self.registry.get(target.platform) else {
-            return Err(PipelineError::UnsupportedTarget {
-                platform: target.platform,
-                kind: target.kind,
-            });
+        if self.cancelled() {
+            return Err(PipelineError::Cancelled);
+        }
+        let Some(adapter) = self.registry.find(platform) else {
+            // Unreachable on the run path (the parse claimed the
+            // adapter); a retried item whose platform lost its adapter
+            // (the app's registry changed between runs) fails as
+            // `unsupported_link` — the work is no longer collectable.
+            return Err(PipelineError::Adapter(AdapterError::UnsupportedLink {
+                url: platform.to_owned(),
+            }));
         };
-        let meta = adapter.fetch_work_meta(&work_id, None).await?;
+        let meta = adapter.fetch_work_meta(work_id, None).await?;
 
         // — 命名 + 落盘计划 —
         let naming = NamingEngine::new(NamingConfig {
@@ -182,11 +335,20 @@ impl SingleWorkPipeline {
                 })
             })?;
         let plan = self.build_plan(&meta, &work_dir);
+        // T 2.1: the plan is built — the item enters `downloading`
+        // (§3.3's 判重检查通过 edge; the M1 flow's dedup happens at
+        // registration — see the task model's module docs).
+        self.ledger.item_downloading().await?;
 
         // — 下载（逐文件，单作品并发度 1）—
         let count = plan.items.len() as u32;
         let mut files: Vec<RegisterFile> = Vec::new();
         for (index, item) in plan.items.iter().enumerate() {
+            // cancel_run takes effect at file boundaries (mid-file
+            // aborts are T 2.4's Range work).
+            if self.cancelled() {
+                return Err(PipelineError::Cancelled);
+            }
             let (progress_tx, mut progress_rx) = mpsc::channel::<ProgressEvent>(64);
             let hub = Arc::clone(&self.hub);
             let file = item.name.clone();
@@ -263,6 +425,12 @@ impl SingleWorkPipeline {
         }
 
         // — 登记（SQLite + Manifest，经 spawn_blocking）—
+        // The last cancellation checkpoint: once registration begins the
+        // item completes (a cancelled run's late-finishing item simply
+        // records its real terminal state; the run row stays cancelled).
+        if self.cancelled() {
+            return Err(PipelineError::Cancelled);
+        }
         self.set_phase(run_id, WorkStatus::Registering);
         let stored = files
             .iter()

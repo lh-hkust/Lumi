@@ -134,6 +134,17 @@ impl AdapterRegistry {
             .map(|adapter| &**adapter)
     }
 
+    /// The adapter serving a platform *name* — the persisted spelling of
+    /// a [`PlatformId`] (task-model rows and library entries store
+    /// platform as text; T 2.1's retry path resolves them back to their
+    /// adapter through this lookup).
+    pub fn find(&self, platform: &str) -> Option<&dyn PlatformAdapter> {
+        self.adapters
+            .iter()
+            .find(|adapter| adapter.platform().as_str() == platform)
+            .map(|adapter| &**adapter)
+    }
+
     /// Routes a pasted URL to its adapter and parses it — the smart
     /// bar's input-validation entry. [`AdapterError::UnsupportedLink`]
     /// carries the input when no registered adapter claims it.

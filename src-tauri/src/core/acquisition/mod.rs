@@ -14,15 +14,20 @@
 //! * [`preview`] — T 1.9's preview entry: 解析 + 采集 only, no
 //!   downloads — the smart bar's preview card.
 //!
-//! Batch orchestration (runs, queueing, the concurrency gate, the
-//! incremental cursor) is Phase 2's scope — M1 keeps run state in
-//! memory only, one work per paste.
+//! T 2.1 grows the batch orchestration's first half ([`task`]): the
+//! Task/Run/Item model (state machines + persistence + the spawn/retry/
+//! cancel engine surface). The single-work execution now runs through
+//! the same pipeline — every J1 paste is one manual task, one run, one
+//! item — with TSK-02's task-level mutex enforced at spawn. The batch
+//! listing kinds (翻页), the concurrency gate, and the incremental
+//! cursor's behavior are the following tasks' scope (T 2.2–T 2.5).
 
 pub mod error;
 pub mod options;
 pub mod pipeline;
 pub mod preview;
 pub mod state;
+pub mod task;
 
 pub use error::{DiskError, PipelineError, ALL_CODES};
 pub use options::{
@@ -31,4 +36,8 @@ pub use options::{
 pub use preview::PreviewCard;
 pub use state::{
     ParsedTargetDto, RunId, WorkEngine, WorkOutcome, WorkRun, WorkRunSnapshot, WorkStatus,
+};
+pub use task::{
+    ItemId, ItemRecord, ItemState, RunRecord, RunState, RunStats, SpawnOutcome, TaskId,
+    TaskModelError, TaskModelStore, TaskRecord, TaskState, TriggerKind,
 };

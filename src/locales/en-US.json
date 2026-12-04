@@ -207,6 +207,7 @@
     "disk_error": "Saving to disk failed. Check the disk or change the save location, then retry.",
     "invalid_naming_template": "The naming template is invalid. Fix the template and retry.",
     "no_content_selected": "Nothing is selected to download. Turn on at least one content switch.",
-    "no_content_available": "This work carries none of the selected content. Adjust the content switches and retry."
+    "no_content_available": "This work carries none of the selected content. Adjust the content switches and retry.",
+    "cancelled": "This collection was cancelled."
   }
 }

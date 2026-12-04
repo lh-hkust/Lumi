@@ -1,0 +1,821 @@
+//! The task model's persistence (T 2.1): the `task` / `run` / `run_item` /
+//! `incremental_cursor` tables behind `domain/task-model.md` §7.
+//!
+//! One [`TaskModelStore`] owns one SQLite connection (the app wiring
+//! opens it on the same `lumicatch.db` file the sibling stores use — WAL
+//! makes concurrent connections the mode). Every method is synchronous
+//! and short: the engine wraps each call in `spawn_blocking` so SQLite
+//! work never runs on an async worker or the render thread (AGENTS.md).
+//!
+//! **State changes are gated, not trusted.** Every `transition_*` method
+//! loads the current row, applies the pure transition from
+//! [`super::model`] (rejecting illegal pairs with a typed error — no
+//! silent overwrites), and writes the new state plus its stamps
+//! (`started_at`/`finished_at`, item failure codes, the retry backjump
+//! counter). Run statistics are recomputed from the item rows on every
+//! item change (the aggregation is the source of truth; the columns are
+//! §7's "run 含统计" projection).
+//!
+//! TSK-02's database-side backstop lives here too: `insert_run` maps the
+//! partial unique index's constraint violation to
+//! [`TaskModelError::TaskMutexViolation`] so no spawn path can create a
+//! second non-terminal run for one task, even by accident.
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::core::acquisition::options::DownloadOptions;
+use crate::platform::contract::{ParsedTarget, TargetKind, TargetRef};
+use crate::storage::database::{Database, DbError};
+
+use super::model::{
+    apply_item_transition, apply_run_transition, apply_task_transition, ItemId, ItemState,
+    ResolvedTarget, RunId, RunState, TaskId, TaskModelError, TaskState, TriggerKind,
+    MAX_ITEM_RETRIES,
+};
+
+/// Wraps a raw SQLite failure into the store's error surface (the
+/// sibling stores' `map_err(DbError::Query)` pattern).
+fn db(error: rusqlite::Error) -> TaskModelError {
+    TaskModelError::Storage(DbError::Query(error))
+}
+
+/// Converts a positive SQLite rowid into the hub's run-id type.
+fn run_id(rowid: i64) -> RunId {
+    // SQLite rowids from this schema's INSERT are always positive; the
+    // checked conversion documents that expectation.
+    RunId::try_from(rowid).expect("a rowid of an inserted run is positive")
+}
+
+/// The run's statistics (§7: "run 含统计"), recomputed from the item
+/// rows after every item transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RunStats {
+    /// Items discovered for the run.
+    pub total_items: i64,
+    /// Items that ended `succeeded`.
+    pub succeeded: i64,
+    /// Items that ended `skipped` (dedup).
+    pub skipped: i64,
+    /// Items that ended `failed` (retryable bucket).
+    pub failed: i64,
+    /// Items that ended `rejected` (final bucket).
+    pub rejected: i64,
+    /// Total retry backjumps (SUM of item `attempt_count`): FR-SC-01's
+    /// 失败 Item 重试计入 Run 统计.
+    pub retries: i64,
+}
+
+/// One `task` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskRecord {
+    /// The task's id.
+    pub id: TaskId,
+    /// The raw input the task was created from (J1: the pasted URL).
+    pub source_url: String,
+    /// The resolved target, once a run's parse produced it.
+    pub target: Option<ResolvedTarget>,
+    /// The frozen options snapshot (UL #10).
+    pub options: DownloadOptions,
+    /// The trigger (UL #7): `manual` in T 2.1.
+    pub trigger: TriggerKind,
+    /// The task's state (`active`/`disabled`).
+    pub state: TaskState,
+    /// Creation time (RFC 3339, UTC).
+    pub created_at: String,
+}
+
+/// One `run` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRecord {
+    /// The run's id.
+    pub id: RunId,
+    /// The owning task.
+    pub task_id: TaskId,
+    /// The run's state.
+    pub state: RunState,
+    /// Queue time (RFC 3339, UTC).
+    pub queued_at: String,
+    /// Start time, once running.
+    pub started_at: Option<String>,
+    /// Terminal time, once finished.
+    pub finished_at: Option<String>,
+    /// The failure reason (errors.* code) for failed runs.
+    pub failure_code: Option<String>,
+    /// The statistics snapshot.
+    pub stats: RunStats,
+}
+
+/// One `run_item` row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemRecord {
+    /// The item's id.
+    pub id: ItemId,
+    /// The owning run.
+    pub run_id: RunId,
+    /// The work's platform.
+    pub platform: String,
+    /// The work's platform-side id.
+    pub work_id: String,
+    /// The item's state.
+    pub state: ItemState,
+    /// Retry backjumps so far (budget: [`MAX_ITEM_RETRIES`]).
+    pub attempt_count: i64,
+    /// The failure reason (errors.* code) while rejected/failed.
+    pub failure_code: Option<String>,
+}
+
+/// The task-model tables over one SQLite connection.
+#[derive(Debug)]
+pub struct TaskModelStore {
+    db: Database,
+}
+
+impl TaskModelStore {
+    /// Builds the store over an opened (and migrated) database.
+    pub fn new(db: Database) -> Self {
+        Self { db }
+    }
+
+    // -- task ----------------------------------------------------------------
+
+    /// Inserts a manual task (UL #6: the persistent intent) with its
+    /// frozen options snapshot and the raw source input. The target
+    /// fields stay empty until a run resolves them
+    /// ([`Self::resolve_task_target`]).
+    pub fn insert_manual_task(
+        &self,
+        source_url: &str,
+        options: &DownloadOptions,
+    ) -> Result<TaskId, TaskModelError> {
+        let options_json =
+            serde_json::to_string(options).map_err(|error| TaskModelError::CorruptRow {
+                detail: format!("the options snapshot failed to serialize: {error}"),
+            })?;
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO task (source_url, options_json, trigger_kind, state)
+                 VALUES (?1, ?2, 'manual', 'active')",
+                params![source_url, options_json],
+            )
+            .map_err(db)?;
+            Ok(conn.last_insert_rowid())
+        })
+    }
+
+    /// Loads one task; `TaskNotFound` when the id is unknown.
+    pub fn task(&self, task_id: TaskId) -> Result<TaskRecord, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let row = conn
+                .query_row(
+                    "SELECT id, source_url, target_kind, platform, target_work_id,
+                            target_author_id, options_json, trigger_kind, state, created_at
+                     FROM task WHERE id = ?1",
+                    params![task_id],
+                    |row| {
+                        Ok((
+                            row.get::<_, TaskId>("id")?,
+                            row.get::<_, String>("source_url")?,
+                            row.get::<_, Option<String>>("target_kind")?,
+                            row.get::<_, Option<String>>("platform")?,
+                            row.get::<_, Option<String>>("target_work_id")?,
+                            row.get::<_, Option<String>>("target_author_id")?,
+                            row.get::<_, String>("options_json")?,
+                            row.get::<_, String>("trigger_kind")?,
+                            row.get::<_, String>("state")?,
+                            row.get::<_, String>("created_at")?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(db)?;
+            let (
+                id,
+                source_url,
+                kind,
+                platform,
+                work_id,
+                author_id,
+                options_json,
+                trigger_code,
+                state_code,
+                created_at,
+            ) = row.ok_or(TaskModelError::TaskNotFound { task_id })?;
+            Ok(TaskRecord {
+                id,
+                source_url,
+                target: resolved_target(kind, platform, work_id, author_id),
+                options: parse_options(&options_json)?,
+                trigger: parse_trigger(&trigger_code)?,
+                state: parse_task_state(&state_code)?,
+                created_at,
+            })
+        })
+    }
+
+    /// Applies a task-state transition (§3.1), rejecting illegal pairs.
+    pub fn set_task_state(&self, task_id: TaskId, next: TaskState) -> Result<(), TaskModelError> {
+        self.db.with_conn(|conn| {
+            let current_code: Option<String> = conn
+                .query_row(
+                    "SELECT state FROM task WHERE id = ?1",
+                    params![task_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db)?;
+            let current =
+                parse_task_state(&current_code.ok_or(TaskModelError::TaskNotFound { task_id })?)?;
+            apply_task_transition(current, next)?;
+            let changed = conn
+                .execute(
+                    "UPDATE task SET state = ?2 WHERE id = ?1",
+                    params![task_id, next.code()],
+                )
+                .map_err(db)?;
+            assert!(changed == 1, "the task row was just read");
+            Ok(())
+        })
+    }
+
+    /// Fills the task's target fields from a parsed URL — the first run's
+    /// parse resolves what `source_url` points at. Idempotent (later runs
+    /// re-resolve to the same values).
+    pub fn resolve_task_target(
+        &self,
+        task_id: TaskId,
+        target: &ParsedTarget,
+    ) -> Result<(), TaskModelError> {
+        let (work_id, author_id) = match &target.reference {
+            TargetRef::Work { work_id } => (Some(work_id.as_str().to_owned()), None),
+            TargetRef::Author { author_id } => (None, Some(author_id.as_str().to_owned())),
+        };
+        self.db.with_conn(|conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE task SET target_kind = ?2, platform = ?3,
+                            target_work_id = ?4, target_author_id = ?5
+                     WHERE id = ?1",
+                    params![
+                        task_id,
+                        target.kind.code(),
+                        target.platform.as_str(),
+                        work_id,
+                        author_id
+                    ],
+                )
+                .map_err(db)?;
+            if changed == 0 {
+                return Err(TaskModelError::TaskNotFound { task_id });
+            }
+            Ok(())
+        })
+    }
+
+    // -- run -----------------------------------------------------------------
+
+    /// The run column list every run query selects.
+    const RUN_COLUMNS: &'static str = "id, task_id, state, queued_at, started_at, finished_at,
+                                       failure_code, total_items, succeeded_count, skipped_count,
+                                       failed_count, rejected_count, retry_count";
+
+    /// The task's current non-terminal run (TSK-02's active one), if any.
+    pub fn active_run_of_task(&self, task_id: TaskId) -> Result<Option<RunRecord>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let row = conn
+                .query_row(
+                    &format!(
+                        "SELECT {} FROM run
+                         WHERE task_id = ?1 AND state IN ('queued', 'running', 'finishing')",
+                        Self::RUN_COLUMNS
+                    ),
+                    params![task_id],
+                    run_columns_of_row,
+                )
+                .optional()
+                .map_err(db)?;
+            row.map(decode_run_row).transpose()
+        })
+    }
+
+    /// Inserts a queued run for the task (§3.2's entry state). The
+    /// TSK-02 partial unique index rejects a second non-terminal run —
+    /// surfaced as [`TaskModelError::TaskMutexViolation`].
+    pub fn insert_run(&self, task_id: TaskId) -> Result<RunId, TaskModelError> {
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO run (task_id, state) VALUES (?1, 'queued')",
+                params![task_id],
+            )
+            .map_err(|error| match error {
+                rusqlite::Error::SqliteFailure(failure, _)
+                    if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    TaskModelError::TaskMutexViolation { task_id }
+                }
+                other => db(other),
+            })?;
+            Ok(run_id(conn.last_insert_rowid()))
+        })
+    }
+
+    /// Loads one run; `RunNotFound` when the id is unknown.
+    pub fn run(&self, run_id: RunId) -> Result<RunRecord, TaskModelError> {
+        self.db.with_conn(|conn| load_run(conn, run_id))
+    }
+
+    /// Every run of a task, oldest first — 作业历史 (FR-SC-01-A1's
+    /// "计入作业历史").
+    pub fn runs_of_task(&self, task_id: TaskId) -> Result<Vec<RunRecord>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(&format!(
+                    "SELECT {} FROM run WHERE task_id = ?1 ORDER BY id",
+                    Self::RUN_COLUMNS
+                ))
+                .map_err(db)?;
+            let rows = statement
+                .query_map(params![task_id], run_columns_of_row)
+                .map_err(db)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db)?;
+            rows.into_iter().map(decode_run_row).collect()
+        })
+    }
+
+    /// Applies one run-state transition (§3.2), rejecting illegal pairs
+    /// and stamping `started_at` (entering running) / `finished_at`
+    /// (entering a terminal state). The judgment-driven two-step
+    /// (`running → finishing → terminal`) is [`Self::finish_run`].
+    pub fn transition_run(
+        &self,
+        run_id: RunId,
+        next: RunState,
+    ) -> Result<RunRecord, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let current = load_run_state(conn, run_id)?;
+            let checked = apply_run_transition(current, next)?;
+            write_run_state(conn, run_id, checked)?;
+            refresh_run_stats(conn, run_id).map_err(db)?;
+            load_run(conn, run_id)
+        })
+    }
+
+    /// Closes a run through `finishing` into its judged terminal:
+    /// `running → finishing → terminal`, stamped and
+    /// statistics-refreshed, in one connection hold. Used both by the
+    /// item-driven judgment (the terminal computed by
+    /// [`super::model::judge_terminal`]) and the run-level block
+    /// (`Failed` + code).
+    pub fn finish_run(
+        &self,
+        run_id: RunId,
+        terminal: RunState,
+        failure_code: Option<&str>,
+    ) -> Result<RunRecord, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let current = load_run_state(conn, run_id)?;
+            // Reaching the finish step twice (a stale executor racing a
+            // retry reopen, say) is an illegal transition, rejected here.
+            let checked = apply_run_transition(current, RunState::Finishing)?;
+            write_run_state(conn, run_id, checked)?;
+            let terminal = apply_run_transition(RunState::Finishing, terminal)?;
+            write_run_state(conn, run_id, terminal)?;
+            if terminal == RunState::Failed {
+                conn.execute(
+                    "UPDATE run SET failure_code = ?2 WHERE id = ?1",
+                    params![run_id as i64, failure_code],
+                )
+                .map_err(db)?;
+            } else {
+                // A later judgment clears an earlier failure code (a run
+                // that re-judged green after its retries succeeded).
+                conn.execute(
+                    "UPDATE run SET failure_code = NULL WHERE id = ?1",
+                    params![run_id as i64],
+                )
+                .map_err(db)?;
+            }
+            refresh_run_stats(conn, run_id).map_err(db)?;
+            load_run(conn, run_id)
+        })
+    }
+
+    // -- item ----------------------------------------------------------------
+
+    /// Inserts a discovered item (`pending`, §3.3's entry state) for one
+    /// work of the run.
+    pub fn insert_item(
+        &self,
+        run_id: RunId,
+        platform: &str,
+        work_id: &str,
+    ) -> Result<ItemId, TaskModelError> {
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO run_item (run_id, platform, work_id, state)
+                 VALUES (?1, ?2, ?3, 'pending')",
+                params![run_id as i64, platform, work_id],
+            )
+            .map_err(db)?;
+            Ok(conn.last_insert_rowid())
+        })
+    }
+
+    /// Loads one item; `ItemNotFound` when the id is unknown.
+    pub fn item(&self, item_id: ItemId) -> Result<ItemRecord, TaskModelError> {
+        self.db.with_conn(|conn| load_item(conn, item_id))
+    }
+
+    /// Every item of a run, discovery order.
+    pub fn items_of_run(&self, run_id: RunId) -> Result<Vec<ItemRecord>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT id, run_id, platform, work_id, state, attempt_count, failure_code
+                     FROM run_item WHERE run_id = ?1 ORDER BY id",
+                )
+                .map_err(db)?;
+            let rows = statement
+                .query_map(params![run_id as i64], |row| {
+                    Ok((
+                        row.get::<_, ItemId>("id")?,
+                        row.get::<_, i64>("run_id")?,
+                        row.get::<_, String>("platform")?,
+                        row.get::<_, String>("work_id")?,
+                        row.get::<_, String>("state")?,
+                        row.get::<_, i64>("attempt_count")?,
+                        row.get::<_, Option<String>>("failure_code")?,
+                    ))
+                })
+                .map_err(db)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db)?;
+            rows.into_iter().map(decode_item_row).collect()
+        })
+    }
+
+    /// The retry reopen, applied as one unit (the engine's
+    /// [`retry_item`](super::engine) entry): the run's
+    /// `partial/failed → running` and the item's
+    /// `failed → fetching_meta` backjump (its counter incremented, the
+    /// run's retry statistics following). Either both apply or neither
+    /// does — a half-reopened run is never left behind.
+    pub fn reopen_for_retry(&self, run_id: RunId, item_id: ItemId) -> Result<(), TaskModelError> {
+        self.db.with_conn(|conn| {
+            let run_state = load_run_state(conn, run_id)?;
+            let checked_run = apply_run_transition(run_state, RunState::Running)?;
+            let item = load_item(conn, item_id)?;
+            apply_item_transition(item.state, ItemState::FetchingMeta)?;
+            if item.attempt_count >= MAX_ITEM_RETRIES {
+                // Mirror of the engine's budget check: the store refuses
+                // a legal backjump past the limit (重试上限 3).
+                return Err(TaskModelError::MaxRetriesExceeded { item_id });
+            }
+            write_run_state(conn, run_id, checked_run)?;
+            conn.execute(
+                "UPDATE run_item SET state = 'fetching_meta', failure_code = NULL,
+                        attempt_count = ?2
+                 WHERE id = ?1",
+                params![item_id, item.attempt_count + 1],
+            )
+            .map_err(db)?;
+            refresh_run_stats(conn, run_id).map_err(db)?;
+            Ok(())
+        })
+    }
+
+    /// Applies one item-state transition (§3.3), rejecting illegal pairs,
+    /// maintaining the failure code and the retry backjump counter
+    /// (`failed → fetching_meta` increments `attempt_count`), and
+    /// refreshing the owning run's statistics. A legal backjump past the
+    /// retry budget ([`MAX_ITEM_RETRIES`]) is refused here too — the
+    /// store mirrors the engine's budget check so no caller can bypass
+    /// 重试上限 3.
+    pub fn transition_item(
+        &self,
+        item_id: ItemId,
+        next: ItemState,
+        failure_code: Option<&str>,
+    ) -> Result<ItemRecord, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let current = load_item(conn, item_id)?;
+            let checked = apply_item_transition(current.state, next)?;
+            let backjump = current.state == ItemState::Failed && next == ItemState::FetchingMeta;
+            if backjump && current.attempt_count >= MAX_ITEM_RETRIES {
+                return Err(TaskModelError::MaxRetriesExceeded { item_id });
+            }
+            conn.execute(
+                "UPDATE run_item SET state = ?2, failure_code = ?3, attempt_count = ?4
+                 WHERE id = ?1",
+                params![
+                    item_id,
+                    checked.code(),
+                    failure_code,
+                    if backjump {
+                        current.attempt_count + 1
+                    } else {
+                        current.attempt_count
+                    }
+                ],
+            )
+            .map_err(db)?;
+            refresh_run_stats(conn, current.run_id).map_err(db)?;
+            load_item(conn, item_id)
+        })
+    }
+
+    /// Whether every item of the run is in a terminal state (the
+    /// precondition of `running → finishing`).
+    pub fn all_items_terminal(&self, run_id: RunId) -> Result<bool, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let unfinished: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM run_item
+                     WHERE run_id = ?1 AND state NOT IN
+                           ('succeeded', 'skipped', 'rejected', 'failed')",
+                    params![run_id as i64],
+                    |row| row.get(0),
+                )
+                .map_err(db)?;
+            Ok(unfinished == 0)
+        })
+    }
+
+    // -- incremental cursor (the table is §7's mapping; T 2.5 owns the
+    //    behavior — TSK-15: 游标只在 Run 终态时持久化) -----------------------
+
+    /// Persists the task's incremental cursor.
+    pub fn upsert_cursor(&self, task_id: TaskId, cursor_value: &str) -> Result<(), TaskModelError> {
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO incremental_cursor (task_id, cursor_value)
+                 VALUES (?1, ?2)
+                 ON CONFLICT(task_id) DO UPDATE SET
+                    cursor_value = excluded.cursor_value,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+                params![task_id, cursor_value],
+            )
+            .map_err(db)?;
+            Ok(())
+        })
+    }
+
+    /// The task's incremental cursor, when one was persisted.
+    pub fn cursor(&self, task_id: TaskId) -> Result<Option<String>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let value = conn
+                .query_row(
+                    "SELECT cursor_value FROM incremental_cursor WHERE task_id = ?1",
+                    params![task_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db)?;
+            Ok(value)
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Row plumbing
+// ---------------------------------------------------------------------------
+
+/// The raw run columns as strings/ints; state parsing happens in
+/// [`decode_run_row`] so strict-parse failures surface as typed errors.
+type RunRow = (
+    i64,
+    TaskId,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+    i64,
+);
+
+/// Reads the run column list ([`TaskModelStore::RUN_COLUMNS`]).
+fn run_columns_of_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RunRow> {
+    Ok((
+        row.get("id")?,
+        row.get("task_id")?,
+        row.get("state")?,
+        row.get("queued_at")?,
+        row.get("started_at")?,
+        row.get("finished_at")?,
+        row.get("failure_code")?,
+        row.get("total_items")?,
+        row.get("succeeded_count")?,
+        row.get("skipped_count")?,
+        row.get("failed_count")?,
+        row.get("rejected_count")?,
+        row.get("retry_count")?,
+    ))
+}
+
+/// Strict-decodes one run row.
+fn decode_run_row(row: RunRow) -> Result<RunRecord, TaskModelError> {
+    let (
+        id,
+        task_id,
+        state_code,
+        queued_at,
+        started_at,
+        finished_at,
+        failure_code,
+        total,
+        succ,
+        skipped,
+        failed,
+        rejected,
+        retries,
+    ) = row;
+    let state = RunState::from_code(&state_code).ok_or_else(|| TaskModelError::CorruptRow {
+        detail: format!("unknown run state {state_code:?}"),
+    })?;
+    Ok(RunRecord {
+        id: run_id(id),
+        task_id,
+        state,
+        queued_at,
+        started_at,
+        finished_at,
+        failure_code,
+        stats: RunStats {
+            total_items: total,
+            succeeded: succ,
+            skipped,
+            failed,
+            rejected,
+            retries,
+        },
+    })
+}
+
+/// The raw item columns; state parsing happens in [`decode_item_row`].
+type ItemRow = (ItemId, i64, String, String, String, i64, Option<String>);
+
+/// Strict-decodes one item row.
+fn decode_item_row(row: ItemRow) -> Result<ItemRecord, TaskModelError> {
+    let (id, run, platform, work_id, state_code, attempts, failure_code) = row;
+    let state = ItemState::from_code(&state_code).ok_or_else(|| TaskModelError::CorruptRow {
+        detail: format!("unknown item state {state_code:?}"),
+    })?;
+    Ok(ItemRecord {
+        id,
+        run_id: run_id(run),
+        platform,
+        work_id,
+        state,
+        attempt_count: attempts,
+        failure_code,
+    })
+}
+
+/// Loads a run's state (query-row + strict parse).
+fn load_run_state(conn: &Connection, run_id: RunId) -> Result<RunState, TaskModelError> {
+    let code: Option<String> = conn
+        .query_row(
+            "SELECT state FROM run WHERE id = ?1",
+            params![run_id as i64],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db)?;
+    let code = code.ok_or(TaskModelError::RunNotFound { run_id })?;
+    RunState::from_code(&code).ok_or_else(|| TaskModelError::CorruptRow {
+        detail: format!("unknown run state {code:?}"),
+    })
+}
+
+/// Loads one item row.
+fn load_item(conn: &Connection, item_id: ItemId) -> Result<ItemRecord, TaskModelError> {
+    let row = conn
+        .query_row(
+            "SELECT id, run_id, platform, work_id, state, attempt_count, failure_code
+             FROM run_item WHERE id = ?1",
+            params![item_id],
+            |row| {
+                Ok((
+                    row.get::<_, ItemId>("id")?,
+                    row.get::<_, i64>("run_id")?,
+                    row.get::<_, String>("platform")?,
+                    row.get::<_, String>("work_id")?,
+                    row.get::<_, String>("state")?,
+                    row.get::<_, i64>("attempt_count")?,
+                    row.get::<_, Option<String>>("failure_code")?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db)?;
+    decode_item_row(row.ok_or(TaskModelError::ItemNotFound { item_id })?)
+}
+
+/// Loads a whole run row.
+fn load_run(conn: &Connection, run_id: RunId) -> Result<RunRecord, TaskModelError> {
+    let row = conn
+        .query_row(
+            "SELECT id, task_id, state, queued_at, started_at, finished_at, failure_code,
+                    total_items, succeeded_count, skipped_count, failed_count,
+                    rejected_count, retry_count
+             FROM run WHERE id = ?1",
+            params![run_id as i64],
+            run_columns_of_row,
+        )
+        .optional()
+        .map_err(db)?;
+    decode_run_row(row.ok_or(TaskModelError::RunNotFound { run_id })?)
+}
+
+/// Writes one run-state change plus its stamps (`started_at` on entering
+/// running, `finished_at` on entering a terminal state).
+fn write_run_state(conn: &Connection, run_id: RunId, next: RunState) -> Result<(), TaskModelError> {
+    let changed = if next == RunState::Running {
+        conn.execute(
+            "UPDATE run SET state = ?2, started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE id = ?1",
+            params![run_id as i64, next.code()],
+        )
+    } else if next.is_terminal() {
+        conn.execute(
+            "UPDATE run SET state = ?2, finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE id = ?1",
+            params![run_id as i64, next.code()],
+        )
+    } else {
+        conn.execute(
+            "UPDATE run SET state = ?2 WHERE id = ?1",
+            params![run_id as i64, next.code()],
+        )
+    }
+    .map_err(db)?;
+    if changed == 0 {
+        return Err(TaskModelError::RunNotFound { run_id });
+    }
+    Ok(())
+}
+
+/// Recomputes the run's statistic columns from the item rows — the
+/// aggregation is the source of truth (§7's projection).
+fn refresh_run_stats(conn: &Connection, run_id: RunId) -> Result<(), rusqlite::Error> {
+    conn.execute(
+        "UPDATE run SET
+            total_items = (SELECT COUNT(*) FROM run_item WHERE run_id = ?1),
+            succeeded_count =
+                (SELECT COUNT(*) FROM run_item WHERE run_id = ?1 AND state = 'succeeded'),
+            skipped_count =
+                (SELECT COUNT(*) FROM run_item WHERE run_id = ?1 AND state = 'skipped'),
+            failed_count =
+                (SELECT COUNT(*) FROM run_item WHERE run_id = ?1 AND state = 'failed'),
+            rejected_count =
+                (SELECT COUNT(*) FROM run_item WHERE run_id = ?1 AND state = 'rejected'),
+            retry_count =
+                (SELECT COALESCE(SUM(attempt_count), 0) FROM run_item WHERE run_id = ?1)
+         WHERE id = ?1",
+        params![run_id as i64],
+    )?;
+    Ok(())
+}
+
+/// Rebuilds the resolved target from its stored columns.
+fn resolved_target(
+    target_kind: Option<String>,
+    platform: Option<String>,
+    work_id: Option<String>,
+    author_id: Option<String>,
+) -> Option<ResolvedTarget> {
+    let kind_code = target_kind?;
+    let platform = platform?;
+    Some(ResolvedTarget {
+        platform,
+        kind: TargetKind::ALL
+            .into_iter()
+            .find(|kind| kind.code() == kind_code)?,
+        work_id,
+        author_id,
+    })
+}
+
+/// Parses the frozen options snapshot.
+fn parse_options(json: &str) -> Result<DownloadOptions, TaskModelError> {
+    serde_json::from_str(json).map_err(|error| TaskModelError::CorruptRow {
+        detail: format!("the stored options snapshot is unreadable: {error}"),
+    })
+}
+
+fn parse_trigger(code: &str) -> Result<TriggerKind, TaskModelError> {
+    TriggerKind::from_code(code).ok_or_else(|| TaskModelError::CorruptRow {
+        detail: format!("unknown trigger kind {code:?}"),
+    })
+}
+
+fn parse_task_state(code: &str) -> Result<TaskState, TaskModelError> {
+    TaskState::from_code(code).ok_or_else(|| TaskModelError::CorruptRow {
+        detail: format!("unknown task state {code:?}"),
+    })
+}

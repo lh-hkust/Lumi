@@ -118,6 +118,12 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
         library_root,
     )?;
     let options_source = crate::core::acquisition::SettingsOptionsSource::new(settings);
+    // T 2.1: the task-model store (task/run/run_item) — its own
+    // connection on the same database file (WAL; the same mode the
+    // library and settings stores use).
+    let tasks = Arc::new(crate::core::acquisition::TaskModelStore::new(
+        crate::storage::database::Database::open(&db_path)?,
+    ));
 
     let mut registry = crate::platform::AdapterRegistry::new();
     registry.register(Box::new(crate::platform::douyin::DouyinAdapter::new()));
@@ -137,6 +143,7 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
         Arc::new(downloader),
         Arc::new(library),
         Arc::new(options_source),
+        tasks,
     ));
     spawn_progress_forwarder(handle.clone(), Arc::clone(&engine));
     app.manage(engine);

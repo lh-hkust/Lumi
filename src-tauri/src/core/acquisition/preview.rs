@@ -232,6 +232,9 @@ mod tests {
             Arc::new(downloader),
             Arc::new(library),
             Arc::new(crate::core::acquisition::SettingsOptionsSource::new(store)),
+            Arc::new(crate::core::acquisition::TaskModelStore::new(
+                crate::storage::database::Database::open_in_memory().expect("db"),
+            )),
         ))
     }
 
