@@ -1,6 +1,6 @@
 [package]
 name = "lumicatch"
-version = "0.1.0"
+version = "0.2.0"
 description = "LumiCatch (拾光) — desktop collector for social platform works"
 authors = ["LumiCatch contributors"]
 edition = "2021"

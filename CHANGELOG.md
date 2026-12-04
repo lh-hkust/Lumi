@@ -6,8 +6,32 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased] / [未发布]
 
-- Nothing yet — M1 download engine is the next phase.
-- 暂无——下一阶段为 M1 下载引擎。
+- Nothing yet — M2 batch and incremental is the next phase.
+- 暂无——下一阶段为 M2 批量与增量。
+
+## [0.2.0] - 2026-12-04
+
+Second milestone (M1 "paste-and-collect"): the single-work download pipeline is live end-to-end — paste a douyin share link, press Enter, and the watermark-free file lands on disk with SQLite + Manifest dual writes, while paid/DRM content is refused and the UI never blocks.
+
+第二个里程碑（M1「粘贴即收藏」）：单作品下载管线端到端打通——粘贴抖音分享链接、回车，无水印文件落盘并 SQLite + Manifest 双写；付费/DRM 内容拒绝；UI 全程不阻塞。
+
+### Added / 新增
+
+- **Platform plugin mechanism / 平台插件机制**（T 1.1, FR-PL-06）：`PlatformAdapter` async trait + `AdapterRegistry` (the single file a new platform onboarding touches) + platform-agnostic contract types (`TargetKind` 7 kinds, `ParsedTarget`, `WorkMeta` with per-media `watermarked` marks and the audit-only `raw_json: AuditPayload`, `PageBatch`/`PageCursor`, `AdapterError` 9 ACL variants with stable `errors.<code>` i18n keys, `CapabilityFlags`, `AdapterSession` with redacted Debug); 21-test mock-adapter contract suite — four core contexts (scheduler / acquisition / library / account) + app/ui zero change. 平台插件机制：trait + 注册表 + 平台无关契约类型 + mock 适配器契约测试套件；四核心上下文零改动。
+- **Sign engine / 签名引擎**（T 1.2, FR-PL-01 支撑项）：douyin's four signature algorithms (websign / XBogus / XGorgon / ABogus) + ms_token, ported to Rust natively from the MIT reference (jiji262/douyin-downloader); 39 golden vectors byte-exact (independently re-verified); salt externalized to `sign_config.toml` (swap without recompile); `SignConfig` lookup chain with explicit errors. 四套签名 + ms_token Rust 原生移植；39 条 golden 向量逐字节一致；盐值外部化配置文件。
+- **Douyin URL parser / 抖音 URL 解析器**（T 1.3, FR-DL-01 识别）：table-driven recognition of six link shapes (short link 302 expansion / video / gallery / profile / collection / music) in ≤1s on the synchronous fast path; short-link failure enums (NotARedirect / MissingLocation / RedirectLoop); collection/music links return a distinct `DeferredTarget` (recognized but deferred to the batch version). 表驱动识别六类链接；短链展开四类失败枚举；合集/音乐页区分度延迟结果。
+- **Douyin metadata collector / 抖音元数据采集**（T 1.4, FR-DL-10/11）：dual-chain metadata collection (Web first, App/X-Gorgon fallback); `charge_info.is_charge_content` → `PaidContent` rejection; `video.is_need_set_cookie` → `DrmContent` rejection (AGENTS.md red line); unwatermarked `play_addr` preferred; raw JSON audit retention (redacted). 双链路元数据采集；付费/DRM 检测即拒绝；无水印优先；原始 JSON 审计留存。
+- **Streaming downloader / 流式下载器**（T 1.5, FR-DL-01 下载）：reqwest streaming with 256KB chunks, Range resume, connect timeout 15s, read-gap watchdog 60s, throughput floor 20KB/s (PCDN slow-node abandonment), `.part` → atomic rename; FB-01 throttled byte progress; 21 offline integration tests + 22 unit tests. 流式下载器：分块/续传/超时/吞吐地板/原子重命名/进度节流。
+- **Naming template engine / 命名模板引擎**（T 1.6, FR-LB-02）：pure-function naming engine — LIB-DIR-01 ten-variable whitelist, LIB-DIR-02 sanitization (illegal chars / Windows reserved names / UTF-8-safe truncation keeping the work_id tail), LIB-DIR-03 path determinism (UTC+8 fixed date, no clock/random); 13,000-assertion property test with a fixed seed. 命名模板引擎：十变量白名单/清洗/截断/路径确定性；13,000 断言属性测试。
+- **Three-layer library storage / 三层存储**（T 1.7, FR-LB-01/03）：`register_work` with INV-LIB-05 order (verify → transactional SQLite registration → append-only Manifest projection); INV-LIB-01 uniqueness (composite key + ON CONFLICT); five-window crash-injection matrix (no half-registration); 8-way concurrent single registration; `rebuild_manifest` recovery; register/rebuild full mutual exclusion (deterministic lock-coverage witness); Windows `longPathAware` manifest enabled. 三层存储双写：INV-LIB-05 顺序不变式/唯一性/崩溃注入矩阵/并发登记/恢复重建/长路径清单。
+- **Single-work pipeline / 单作品执行管线**（T 1.8, FR-DL-01/08/09）：`DownloadOptions` value object (frozen at run creation per UL #10); pipeline orchestration (parse → collect → paid/DRM refusal → download → register); quality selection (highest default, fallback records actual tier across all three layers via 003 migration); content-switch matrix; watermark facts persisted on the default path (lead ruling path A); 16 bilingual `errors.*` i18n keys; thin IPC commands. 选项快照/管线编排/画质选择/内容开关/水印事实三层落库/错误 i18n。
+- **J1 smart-bar UI & WebView login / 智能条 UI 与 WebView 登录**（T 1.9, J1 + FR-AC-01）：library page as the home — global Ctrl+V paste, inline preview card (cover/title/author/type badge), options drawer, in-progress byte progress, done toast ("已收藏 · 打开文件夹"); E1 inline error (no modal), E2 paid mark + disabled button; WebView login window with native `cookies_for_url` (no Playwright/sidecar), AES-256-GCM per-record encryption (OS credential vault master key + HKDF), redacted Debug, `aborted` state with no ghost account; vitest 17 journey-state scenarios; L4 screenshots archived. J1 全旅程 UI；WebView 原生 Cookie 读取；AES-GCM 加密入库；17 场景前端测试；L4 截图归档。
+
+### Notes / 说明
+
+- 328 Rust tests + 17 frontend tests; acceptance evidence (L4 screenshots) archived in the external spec project `phases/evidence/m1/`. Rust 测试 328 项 + 前端测试 17 项；L4 截图归档于外部规格项目。
+- L5 real-link smoke test is a manual milestone-end step (not in CI). L5 真实链路冒烟为里程碑末手动步骤（不进 CI）。
+- Three lead rulings recorded in the codebase: DRM marker = `is_need_set_cookie` rejection (AGENTS.md red line over reference behavior); real msToken fetch deferred (fallback shape + session cookie first); `answered-empty` → `TargetNotFound`. 三项主控裁决已记录：DRM 标记拒绝/真实 msToken 缓做/空答映射。
 
 ## [0.1.0] - 2026-12-03
 

@@ -21,9 +21,9 @@
 
 ## 当前状态 / Current Status
 
-**v0.1.0（M0 基础设施）已交付**：应用壳可启动、系统托盘常驻、关闭到托盘、单实例锁定、中英双语即时切换、设置页（语言/主题/日志）、按日脱敏日志、设计系统三层（App\* 原语）、`./scripts/check.sh` 全量本地门禁。下载/签名/收藏库等业务能力自 M1（v0.2.0）起交付——上表"核心特性"为目标态全景。变更明细见 [CHANGELOG.md](CHANGELOG.md)。
+**v0.2.0（M1 下载引擎）已交付**：粘贴抖音分享链接 → 回车 → 无水印文件落盘 + SQLite/Manifest 双写，全程 UI 不阻塞；付费/DRM 内容检测即拒绝。签名引擎四套算法 Rust 原生（golden 向量逐字节一致）、平台插件机制（trait + 注册表 + 契约测试）、三层存储（崩溃不留半登记）、WebView 登录（Cookie AES-GCM 加密入库）。L5 真机冒烟为手动步骤。变更明细见 [CHANGELOG.md](CHANGELOG.md)。
 
-**v0.1.0 (M0 foundations) delivered**: runnable shell, system tray with close-to-tray, single instance, instant zh/en switching, settings page, redacted daily logs, the three-layer design system, and the full local `./scripts/check.sh` gate. Download / signing / library features arrive from M1 (v0.2.0) — the "core features" above describe the end state. See [CHANGELOG.md](CHANGELOG.md).
+**v0.2.0 (M1 download engine) delivered**: paste a douyin share link → Enter → watermark-free file on disk with SQLite/Manifest dual writes, UI never blocks; paid/DRM content refused. Sign engine (four algorithms Rust-native, golden vectors byte-exact), platform plugin mechanism (trait + registry + contract tests), three-layer storage (crash-safe), WebView login (Cookie AES-GCM encrypted). L5 real-link smoke is a manual step. See [CHANGELOG.md](CHANGELOG.md).
 
 ## 三条上手路径
 
