@@ -21,9 +21,9 @@
 
 ## 当前状态 / Current Status
 
-**v0.2.0（M1 下载引擎）已交付**：粘贴抖音分享链接 → 回车 → 无水印文件落盘 + SQLite/Manifest 双写，全程 UI 不阻塞；付费/DRM 内容检测即拒绝。签名引擎四套算法 Rust 原生（golden 向量逐字节一致）、平台插件机制（trait + 注册表 + 契约测试）、三层存储（崩溃不留半登记）、WebView 登录（Cookie AES-GCM 加密入库）。L5 真机冒烟为手动步骤。变更明细见 [CHANGELOG.md](CHANGELOG.md)。
+**v0.3.0（M2 批量与增量）已交付**：粘贴作者链接 → 选模式（作品/点赞/收藏夹，不可见置灰）→ 创建归档任务——可追踪的批量作业带翻页退避、平台熔断、崩溃恢复与增量判重（重复执行零重复文件）；任务中心呈现进度/重试/取消/限流倒计时；收藏库可浏览、筛选与搜索（1000 条 <100ms）。全部引擎语义离线可测（497 Rust + 107 前端测试）；L5 真实冒烟验证应用侧全链路（平台侧免 Cookie 列表被拒，登录态为下一阶段交付）。变更明细见 [CHANGELOG.md](CHANGELOG.md)。
 
-**v0.2.0 (M1 download engine) delivered**: paste a douyin share link → Enter → watermark-free file on disk with SQLite/Manifest dual writes, UI never blocks; paid/DRM content refused. Sign engine (four algorithms Rust-native, golden vectors byte-exact), platform plugin mechanism (trait + registry + contract tests), three-layer storage (crash-safe), WebView login (Cookie AES-GCM encrypted). L5 real-link smoke is a manual step. See [CHANGELOG.md](CHANGELOG.md).
+**v0.3.0 (M2 batch and incremental) delivered**: paste an author link → pick a mode (posts/likes/collections, invisible ones greyed) → create the archive task — tracked batch runs with paged backoff, platform circuit breaking, crash recovery, and incremental dedup (repeated executions leave zero duplicate files); the task center shows progress/retry/cancel/the rate-limit countdown; the library is browsable, filterable, and searchable (1000 entries under 100ms). All engine semantics offline-testable (497 Rust + 107 frontend tests); the L5 real smoke verified the app-side chain end-to-end (the platform refuses cookie-less listings — login state is next phase's deliverable). See [CHANGELOG.md](CHANGELOG.md).
 
 ## 三条上手路径
 
