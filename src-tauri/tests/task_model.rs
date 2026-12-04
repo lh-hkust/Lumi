@@ -40,6 +40,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use lumicatch_lib::core::acquisition::task::{
     judge_terminal, ItemState, RunState, SpawnOutcome, TaskModelError, TaskModelStore, TaskState,
+    TriggerKind,
 };
 use lumicatch_lib::core::acquisition::{DownloadOptions, OptionsSource, WorkEngine};
 use lumicatch_lib::platform::{
@@ -830,7 +831,8 @@ async fn j1_paste_persists_task_run_item() {
     );
     let task = harness.store.task(run.task_id).unwrap();
     assert_eq!(task.source_url, "tpipe://work/w-001");
-    assert_eq!(task.trigger.code(), "manual");
+    assert_eq!(task.trigger, TriggerKind::Manual);
+    assert_eq!(task.trigger.kind_code(), "manual");
     assert_eq!(task.state, TaskState::Active);
     assert_eq!(task.options, DownloadOptions::default());
 

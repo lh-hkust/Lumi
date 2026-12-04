@@ -57,7 +57,8 @@ use crate::core::acquisition::state::{RunId, WorkEngine};
 use crate::platform::contract::{ParsedTarget, TargetKind, WorkId};
 
 use super::model::{
-    judge_terminal, ItemId, ItemState, RunState, TaskId, TaskModelError, MAX_ITEM_RETRIES,
+    judge_terminal, ItemId, ItemState, RunState, TaskId, TaskModelError, TriggerKind,
+    MAX_ITEM_RETRIES,
 };
 use super::recovery::{sweep_interrupted_runs, sweep_orphan_part_files, SweepReport};
 use super::store::{ItemRecord, RunRecord, TaskModelStore, TaskRecord};
@@ -427,6 +428,33 @@ impl WorkEngine {
         blocking(move || store.insert_manual_task(&url, &options, display_name.as_deref()))
             .await
             .map_err(PipelineError::from)
+    }
+
+    /// Persists a new **scheduled** task (T 3.6, FR-SC-02/03): the same
+    /// intent row as [`Self::create_manual_task`] plus the trigger's
+    /// kind and parameters. TSK-01 is enforced at the store boundary —
+    /// an interval below 1 hour answers
+    /// [`TaskModelError::InvalidTrigger`] (the 模型层 half of the
+    /// double restriction; T 3.8's UI applies the same floor). The
+    /// scheduler picks the task up on its next evaluation (or a
+    /// [`crate::core::scheduler::SchedulerHandle::kick`]).
+    pub async fn create_scheduled_task(
+        &self,
+        url: &str,
+        options: &DownloadOptions,
+        display_name: Option<&str>,
+        trigger: &TriggerKind,
+    ) -> Result<TaskId, PipelineError> {
+        let store = Arc::clone(&self.tasks);
+        let url = url.to_owned();
+        let options = options.clone();
+        let display_name = display_name.map(str::to_owned);
+        let trigger = *trigger;
+        blocking(move || {
+            store.insert_scheduled_task(&url, &options, display_name.as_deref(), &trigger)
+        })
+        .await
+        .map_err(PipelineError::from)
     }
 
     /// Persists a manual *listing* task (T 2.2, J2 step 4) with its

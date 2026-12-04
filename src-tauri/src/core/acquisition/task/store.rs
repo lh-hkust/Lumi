@@ -28,8 +28,8 @@ use crate::platform::contract::{ParsedTarget, TargetKind, TargetRef};
 use crate::storage::database::{Database, DbError};
 
 use super::model::{
-    apply_item_transition, apply_run_transition, apply_task_transition, ItemId, ItemState,
-    ResolvedTarget, RunId, RunState, TaskId, TaskModelError, TaskState, TriggerKind,
+    apply_item_transition, apply_run_transition, apply_task_transition, validate_interval, ItemId,
+    ItemState, ResolvedTarget, RunId, RunState, TaskId, TaskModelError, TaskState, TriggerKind,
     MAX_ITEM_RETRIES,
 };
 
@@ -80,12 +80,20 @@ pub struct TaskRecord {
     pub display_name: Option<String>,
     /// The frozen options snapshot (UL #10).
     pub options: DownloadOptions,
-    /// The trigger (UL #7): `manual` in T 2.1.
+    /// The trigger (UL #7): `manual`, or one of the T 3.6 scheduled
+    /// kinds with its parameters (from `trigger_kind` + `schedule_json`).
     pub trigger: TriggerKind,
     /// The task's state (`active`/`disabled`).
     pub state: TaskState,
     /// Creation time (RFC 3339, UTC).
     pub created_at: String,
+    /// The scheduler's next-run projection (T 3.6, RFC 3339 UTC):
+    /// when the scheduler next expects to fire the task. `NULL` for
+    /// manual or disabled tasks (TSK-04) and while a merged trigger
+    /// waits on the previous run's terminal (TSK-03). A projection the
+    /// scheduler re-derives every evaluation — never an input to the
+    /// firing decision.
+    pub next_run_at: Option<String>,
 }
 
 /// One `run` row.
@@ -167,6 +175,12 @@ impl TaskModelStore {
 
     // -- task ----------------------------------------------------------------
 
+    /// The task column list every task query selects (the 004 shape
+    /// plus the display name and the T 3.6 next-run projection).
+    const TASK_COLUMNS: &'static str = "id, source_url, target_kind, platform, target_work_id,
+                            target_author_id, display_name, options_json, trigger_kind,
+                            schedule_json, state, created_at, next_run_at";
+
     /// Inserts a manual task (UL #6: the persistent intent) with its
     /// frozen options snapshot, the raw source input, and the display
     /// name seeded at creation (T 2.7, 挂账 1 — the J1 flow passes the
@@ -195,57 +209,129 @@ impl TaskModelStore {
         })
     }
 
+    /// Inserts a **scheduled** task (T 3.6, FR-SC-02/03): the same row
+    /// shape as [`Self::insert_manual_task`] plus the trigger's kind
+    /// code and its `schedule_json` parameters. TSK-01 is enforced
+    /// here — the 模型层 half of the double restriction (the T 3.8 UI
+    /// applies the same floor before the value ever reaches storage;
+    /// a 30-minute interval is rejected with
+    /// [`TaskModelError::InvalidTrigger`]). `next_run_at` starts NULL;
+    /// the scheduler's first evaluation computes and persists it.
+    pub fn insert_scheduled_task(
+        &self,
+        source_url: &str,
+        options: &DownloadOptions,
+        display_name: Option<&str>,
+        trigger: &TriggerKind,
+    ) -> Result<TaskId, TaskModelError> {
+        if let TriggerKind::Interval { seconds } = *trigger {
+            validate_interval(seconds)?;
+        }
+        let options_json =
+            serde_json::to_string(options).map_err(|error| TaskModelError::CorruptRow {
+                detail: format!("the options snapshot failed to serialize: {error}"),
+            })?;
+        let schedule_json = trigger.schedule_json();
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "INSERT INTO task (source_url, options_json, trigger_kind, schedule_json, state,
+                                   display_name)
+                 VALUES (?1, ?2, ?3, ?4, 'active', ?5)",
+                params![
+                    source_url,
+                    options_json,
+                    trigger.kind_code(),
+                    schedule_json,
+                    display_name
+                ],
+            )
+            .map_err(db)?;
+            Ok(conn.last_insert_rowid())
+        })
+    }
+
     /// Loads one task; `TaskNotFound` when the id is unknown.
     pub fn task(&self, task_id: TaskId) -> Result<TaskRecord, TaskModelError> {
         self.db.with_conn(|conn| {
             let row = conn
                 .query_row(
-                    "SELECT id, source_url, target_kind, platform, target_work_id,
-                            target_author_id, display_name, options_json, trigger_kind, state,
-                            created_at
-                     FROM task WHERE id = ?1",
+                    &format!("SELECT {} FROM task WHERE id = ?1", Self::TASK_COLUMNS),
                     params![task_id],
-                    |row| {
-                        Ok((
-                            row.get::<_, TaskId>("id")?,
-                            row.get::<_, String>("source_url")?,
-                            row.get::<_, Option<String>>("target_kind")?,
-                            row.get::<_, Option<String>>("platform")?,
-                            row.get::<_, Option<String>>("target_work_id")?,
-                            row.get::<_, Option<String>>("target_author_id")?,
-                            row.get::<_, Option<String>>("display_name")?,
-                            row.get::<_, String>("options_json")?,
-                            row.get::<_, String>("trigger_kind")?,
-                            row.get::<_, String>("state")?,
-                            row.get::<_, String>("created_at")?,
-                        ))
-                    },
+                    task_columns_of_row,
                 )
                 .optional()
                 .map_err(db)?;
-            let (
-                id,
-                source_url,
-                kind,
-                platform,
-                work_id,
-                author_id,
-                display_name,
-                options_json,
-                trigger_code,
-                state_code,
-                created_at,
-            ) = row.ok_or(TaskModelError::TaskNotFound { task_id })?;
-            Ok(TaskRecord {
-                id,
-                source_url,
-                target: resolved_target(kind, platform, work_id, author_id),
-                display_name,
-                options: parse_options(&options_json)?,
-                trigger: parse_trigger(&trigger_code)?,
-                state: parse_task_state(&state_code)?,
-                created_at,
-            })
+            row.ok_or(TaskModelError::TaskNotFound { task_id })
+                .and_then(decode_task_row)
+        })
+    }
+
+    /// Every task the scheduler owns (T 3.6): all rows whose trigger is
+    /// `interval` or `idle`, **both states included** — the scheduler
+    /// needs the disabled ones too, to drop their pending merges and
+    /// clear the next-run projection (TSK-04: 禁用不触发不补跑). Strict
+    /// per row: a corrupt trigger surfaces as the typed error (one bad
+    /// row is a database problem to fix, not a scheduling decision to
+    /// guess).
+    pub fn scheduled_tasks(&self) -> Result<Vec<TaskRecord>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(&format!(
+                    "SELECT {} FROM task
+                     WHERE trigger_kind IN ('interval', 'idle') ORDER BY id",
+                    Self::TASK_COLUMNS
+                ))
+                .map_err(db)?;
+            let rows = statement
+                .query_map([], task_columns_of_row)
+                .map_err(db)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db)?;
+            rows.into_iter().map(decode_task_row).collect()
+        })
+    }
+
+    /// The task's newest run (highest id) — the scheduler's view of
+    /// "上一次 Run": its state decides the coalesce regime (TSK-02/03)
+    /// and its `started_at` is the interval anchor (FR-SC-02: 起算点为
+    /// 上次 Run 开始时间). `Ok(None)` for a task that has never run.
+    pub fn latest_run_of_task(&self, task_id: TaskId) -> Result<Option<RunRecord>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let row = conn
+                .query_row(
+                    &format!(
+                        "SELECT {} FROM run WHERE task_id = ?1 ORDER BY id DESC LIMIT 1",
+                        Self::RUN_COLUMNS
+                    ),
+                    params![task_id],
+                    run_columns_of_row,
+                )
+                .optional()
+                .map_err(db)?;
+            row.map(decode_run_row).transpose()
+        })
+    }
+
+    /// Persists the scheduler's next-run projection (T 3.6: RFC 3339
+    /// UTC or NULL — see [`TaskRecord::next_run_at`]). The scheduler
+    /// writes only this task-table column; run rows stay the engine's
+    /// alone (调度器不直接写 run 行).
+    pub fn set_next_run_at(
+        &self,
+        task_id: TaskId,
+        next_run_at: Option<&str>,
+    ) -> Result<(), TaskModelError> {
+        self.db.with_conn(|conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE task SET next_run_at = ?2 WHERE id = ?1",
+                    params![task_id, next_run_at],
+                )
+                .map_err(db)?;
+            if changed == 0 {
+                return Err(TaskModelError::TaskNotFound { task_id });
+            }
+            Ok(())
         })
     }
 
@@ -1219,9 +1305,79 @@ fn parse_options(json: &str) -> Result<DownloadOptions, TaskModelError> {
     })
 }
 
-fn parse_trigger(code: &str) -> Result<TriggerKind, TaskModelError> {
-    TriggerKind::from_code(code).ok_or_else(|| TaskModelError::CorruptRow {
-        detail: format!("unknown trigger kind {code:?}"),
+/// The raw task columns as strings; state and trigger parsing happens
+/// in [`decode_task_row`] so strict-parse failures surface as typed
+/// errors.
+type TaskRow = (
+    TaskId,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    Option<String>,
+);
+
+/// Reads the task column list ([`TaskModelStore::TASK_COLUMNS`] plus
+/// the schedule params the trigger parse needs).
+fn task_columns_of_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRow> {
+    Ok((
+        row.get("id")?,
+        row.get("source_url")?,
+        row.get("target_kind")?,
+        row.get("platform")?,
+        row.get("target_work_id")?,
+        row.get("target_author_id")?,
+        row.get("display_name")?,
+        row.get("options_json")?,
+        row.get("trigger_kind")?,
+        row.get("schedule_json")?,
+        row.get("state")?,
+        row.get("created_at")?,
+        row.get("next_run_at")?,
+    ))
+}
+
+/// Strict-decodes one task row: the trigger from its kind code plus
+/// schedule params, the next-run projection as the raw stamp string.
+fn decode_task_row(row: TaskRow) -> Result<TaskRecord, TaskModelError> {
+    let (
+        id,
+        source_url,
+        kind,
+        platform,
+        work_id,
+        author_id,
+        display_name,
+        options_json,
+        trigger_code,
+        schedule_json,
+        state_code,
+        created_at,
+        next_run_at,
+    ) = row;
+    let trigger =
+        TriggerKind::parse(&trigger_code, schedule_json.as_deref()).map_err(|detail| {
+            TaskModelError::CorruptRow {
+                detail: format!("the task row's trigger is unreadable: {detail}"),
+            }
+        })?;
+    Ok(TaskRecord {
+        id,
+        source_url,
+        target: resolved_target(kind, platform, work_id, author_id),
+        display_name,
+        options: parse_options(&options_json)?,
+        trigger,
+        state: parse_task_state(&state_code)?,
+        created_at,
+        next_run_at,
     })
 }
 

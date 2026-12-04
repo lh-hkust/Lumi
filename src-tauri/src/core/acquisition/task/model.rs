@@ -107,29 +107,136 @@ pub const TASK_TRANSITIONS: &[(TaskState, TaskState)] = &[
     (TaskState::Disabled, TaskState::Active),
 ];
 
-/// How a task is triggered (UL #7). T 2.1 lands `Manual` only — Phase 3
-/// adds `Interval`/`Idle` on the reserved `schedule_json` column; this
-/// enum deliberately does not guess their shape.
+/// How a task is triggered (UL #7, task-model §4.1): `Manual`
+/// (user-executed, one-shot) or one of the two scheduled kinds the
+/// T 3.6 core lands — `Interval` (TSK-01, fixed interval from the last
+/// run's **start**) and `Idle` (min_gap, fires only inside an idle
+/// window — the window judgment itself is T 3.7's injectable source).
+///
+/// The kind's discriminator lives in the `task` table's `trigger_kind`
+/// column (`manual` / `interval` / `idle`); the parameters ride the
+/// reserved `schedule_json` column as a small JSON object
+/// (`{"interval_secs": …}` / `{"min_gap_secs": …}`, NULL for manual).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TriggerKind {
     /// User-executed, one-shot (FR-SC-01: 每次执行产生新 Run).
     Manual,
+    /// Fixed-interval scheduling (FR-SC-02): fire when the last run's
+    /// start is `seconds` old. TSK-01 floors the value at
+    /// [`MIN_INTERVAL_SECS`] (1 hour) — enforced by
+    /// [`validate_interval`] at every construction and parse boundary.
+    Interval {
+        /// The interval, in seconds (TSK-01: ≥ 3600).
+        seconds: u64,
+    },
+    /// Idle-window scheduling (FR-SC-03): fire when the host is idle
+    /// **and** the last run's start is `min_gap_secs` old. The idle
+    /// judgment is an injectable predicate at the scheduler (T 3.6
+    /// ships the always-true stand-in; T 3.7 injects the real
+    /// key/mouse + CPU sampler).
+    Idle {
+        /// The minimum gap since the last run's start, in seconds
+        /// (default [`DEFAULT_IDLE_MIN_GAP_SECS`] = 4h).
+        min_gap_secs: u64,
+    },
+}
+
+/// TSK-01's floor: the smallest legal `Interval` (UI 与校验双重限制 —
+/// this constant is the 校验 half's authority; the UI half is T 3.8's).
+pub const MIN_INTERVAL_SECS: u64 = 3600;
+
+/// FR-SC-03 / task-model §4.1: the `Idle` trigger's default min gap
+/// (4 hours) — the value a schedule-less `idle` row parses to and the
+/// one the T 3.8 preset writes unless the user customizes.
+pub const DEFAULT_IDLE_MIN_GAP_SECS: u64 = 4 * 3600;
+
+/// The TSK-01 validation verdict: the requested interval is below the
+/// 1-hour minimum. Carries the rejected value so the caller (the store
+/// now, the T 3.8 UI later) can render the minimum-interval reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the interval {seconds}s is below the 1-hour minimum (TSK-01: {MIN_INTERVAL_SECS}s)")]
+pub struct InvalidInterval {
+    /// The rejected interval, in seconds.
+    pub seconds: u64,
+}
+
+/// TSK-01's single validation authority (模型层 half of the double
+/// restriction; T 3.8's UI applies the same floor before the value ever
+/// reaches storage). Every `Interval` construction path — the store's
+/// insert, the row parse, the future UI — consults this one function.
+pub fn validate_interval(seconds: u64) -> Result<(), InvalidInterval> {
+    if seconds >= MIN_INTERVAL_SECS {
+        Ok(())
+    } else {
+        Err(InvalidInterval { seconds })
+    }
 }
 
 impl TriggerKind {
-    /// The stable storage code.
-    pub fn code(self) -> &'static str {
+    /// The kind's storage code (the `trigger_kind` column's value).
+    pub fn kind_code(self) -> &'static str {
         match self {
             TriggerKind::Manual => "manual",
+            TriggerKind::Interval { .. } => "interval",
+            TriggerKind::Idle { .. } => "idle",
         }
     }
 
-    /// Strict parse; anything else (a Phase 3 value read by this build)
-    /// is a corrupt row for T 2.1's purposes.
-    pub fn from_code(code: &str) -> Option<Self> {
-        match code {
-            "manual" => Some(TriggerKind::Manual),
-            _ => None,
+    /// The parameters payload for the `schedule_json` column; `None`
+    /// for `Manual` (the column stays NULL, exactly the 004 migration's
+    /// reservation).
+    pub fn schedule_json(self) -> Option<String> {
+        match self {
+            TriggerKind::Manual => None,
+            TriggerKind::Interval { seconds } => {
+                Some(serde_json::json!({ "interval_secs": seconds }).to_string())
+            }
+            TriggerKind::Idle { min_gap_secs } => {
+                Some(serde_json::json!({ "min_gap_secs": min_gap_secs }).to_string())
+            }
+        }
+    }
+
+    /// Strict parse of a stored row: the kind code plus its schedule
+    /// params. Unknown codes, missing/unreadable params, and a TSK-01
+    /// violation (a below-minimum interval reaching the row by some
+    /// path that skipped [`validate_interval`]) are all errors — a
+    /// corrupt row is surfaced, never silently defaulted. The one
+    /// tolerance: an `idle` row without params parses to the default
+    /// min gap (the spec's own default).
+    pub fn parse(kind_code: &str, schedule_json: Option<&str>) -> Result<Self, String> {
+        match kind_code {
+            "manual" => Ok(TriggerKind::Manual),
+            "interval" => {
+                let json = schedule_json
+                    .ok_or_else(|| "an interval trigger without schedule params".to_owned())?;
+                #[derive(serde::Deserialize)]
+                struct Params {
+                    interval_secs: u64,
+                }
+                let params: Params = serde_json::from_str(json)
+                    .map_err(|error| format!("unreadable interval params: {error}"))?;
+                validate_interval(params.interval_secs).map_err(|error| error.to_string())?;
+                Ok(TriggerKind::Interval {
+                    seconds: params.interval_secs,
+                })
+            }
+            "idle" => {
+                let min_gap_secs = match schedule_json {
+                    None => DEFAULT_IDLE_MIN_GAP_SECS,
+                    Some(json) => {
+                        #[derive(serde::Deserialize)]
+                        struct Params {
+                            min_gap_secs: u64,
+                        }
+                        serde_json::from_str::<Params>(json)
+                            .map_err(|error| format!("unreadable idle params: {error}"))?
+                            .min_gap_secs
+                    }
+                };
+                Ok(TriggerKind::Idle { min_gap_secs })
+            }
+            other => Err(format!("unknown trigger kind {other:?}")),
         }
     }
 }
@@ -484,6 +591,12 @@ pub enum TaskModelError {
         detail: String,
     },
 
+    /// TSK-01: an interval trigger below the 1-hour minimum was refused
+    /// at a construction boundary (the store's insert now; the T 3.8 UI
+    /// later). The model's [`validate_interval`] is the authority.
+    #[error(transparent)]
+    InvalidTrigger(#[from] InvalidInterval),
+
     /// A blocking storage task did not complete (panicked or was
     /// cancelled) — surfaced instead of a mystery hang, mirroring the
     /// pipeline's own `DiskError::Task`.
@@ -672,11 +785,76 @@ mod tests {
         assert_eq!(RunState::from_code("paused"), None);
         assert_eq!(ItemState::from_code("canceled"), None);
         assert_eq!(TaskState::from_code("paused"), None);
+    }
+
+    /// The trigger kinds round-trip through their storage shape
+    /// (kind code + schedule_json), and every parse boundary is strict
+    /// (T 3.6: 模型层枚举 + task 表 schedule_json 序列化).
+    #[test]
+    fn trigger_kinds_round_trip_through_the_row_shape() {
+        let triggers = [
+            TriggerKind::Manual,
+            TriggerKind::Interval {
+                seconds: MIN_INTERVAL_SECS,
+            },
+            TriggerKind::Interval { seconds: 24 * 3600 },
+            TriggerKind::Idle {
+                min_gap_secs: DEFAULT_IDLE_MIN_GAP_SECS,
+            },
+            TriggerKind::Idle { min_gap_secs: 600 },
+        ];
+        for trigger in triggers {
+            let json = trigger.schedule_json();
+            let parsed =
+                TriggerKind::parse(trigger.kind_code(), json.as_deref()).expect("round-trips");
+            assert_eq!(parsed, trigger);
+        }
+        // Manual rows carry no params (the 004 reservation: NULL).
+        assert_eq!(TriggerKind::Manual.schedule_json(), None);
+        // The idle default: a params-less idle row parses to 4h.
         assert_eq!(
-            TriggerKind::from_code("interval"),
-            None,
-            "Phase 3's trigger kinds are not this build's vocabulary"
+            TriggerKind::parse("idle", None).expect("the default parses"),
+            TriggerKind::Idle {
+                min_gap_secs: DEFAULT_IDLE_MIN_GAP_SECS
+            }
         );
+    }
+
+    /// The parse boundary is strict: unknown kinds, missing or unreadable
+    /// params, and a TSK-01 violation stored in the row are all errors —
+    /// never a silent default.
+    #[test]
+    fn trigger_parse_rejects_corrupt_rows() {
+        assert!(TriggerKind::parse("cron", None).is_err());
+        assert!(TriggerKind::parse("interval", None).is_err());
+        assert!(TriggerKind::parse("interval", Some("not json")).is_err());
+        assert!(TriggerKind::parse("interval", Some(r#"{"min_gap_secs":4}"#)).is_err());
+        assert!(TriggerKind::parse("idle", Some("nope")).is_err());
+        // A below-minimum interval that somehow reached the row.
+        let below = TriggerKind::parse("interval", Some(r#"{"interval_secs":1800}"#));
+        assert!(below
+            .expect_err("TSK-01 holds at the parse boundary too")
+            .contains("1-hour minimum"));
+    }
+
+    /// TSK-01's floor (the validation function the store and the future
+    /// T 3.8 UI share): below 1h rejected carrying the value, 1h and
+    /// above legal, no upper bound.
+    #[test]
+    fn interval_validation_enforces_the_one_hour_minimum() {
+        for rejected in [0, 1, 1800, 3599] {
+            let error = validate_interval(rejected).expect_err("below the floor");
+            assert_eq!(error.seconds, rejected);
+            assert!(
+                TaskModelError::from(error)
+                    .to_string()
+                    .contains("1-hour minimum"),
+                "the message names the TSK-01 floor"
+            );
+        }
+        for legal in [MIN_INTERVAL_SECS, 3601, 6 * 3600, 24 * 3600, u64::MAX] {
+            validate_interval(legal).expect("at or above the floor");
+        }
     }
 
     /// The terminal judgment partitions every item-terminal combination

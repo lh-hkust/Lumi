@@ -98,6 +98,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "task_display_name",
         sql: include_str!("migrations/006_task_display_name.sql"),
     },
+    Migration {
+        version: 7,
+        name: "task_schedule_next_run",
+        sql: include_str!("migrations/007_task_schedule_next_run.sql"),
+    },
 ];
 
 /// Errors surfaced by the SQLite storage layer.

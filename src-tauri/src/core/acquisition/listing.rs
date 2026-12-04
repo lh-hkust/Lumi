@@ -120,7 +120,7 @@ use serde::Serialize;
 use crate::core::acquisition::error::PipelineError;
 use crate::core::acquisition::pipeline::{list_mode_of, SingleWorkPipeline};
 use crate::core::acquisition::state::{RunId, WorkEngine, WorkOutcome, WorkStatus};
-use crate::core::acquisition::throttle::{Access, BREAKER_COOLDOWN};
+use crate::core::acquisition::throttle::Access;
 use crate::platform::contract::{
     AdapterError, AuthorProfile, ListRequest, PageBatch, PageCursor, ParsedTarget, TargetKind,
     TargetRef,
@@ -750,9 +750,13 @@ enum PageFetchError {
 /// A retryable failure records one 退避 on the platform's entry — the
 /// TSK-11 ladder answers the wait (the server's `retry_after` hint
 /// still outranks it, T 2.2's rule kept verbatim) — and three
-/// consecutive ones open the circuit. A successful fetch resets the
-/// platform's ladder and closes its circuit (an open circuit past its
-/// cooldown is a half-open probe: its success closes it).
+/// consecutive ones open the circuit. **Every allowed fetch records
+/// exactly one outcome** (the single-flight probe's contract): a
+/// successful fetch resets the ladder and closes (an open circuit past
+/// its cooldown is a half-open probe: its success closes it); the
+/// final failure — a terminal error or an exhausted budget — records
+/// too: the terminal answer closes (the platform reached us, 不是风控)
+/// and the budget's last retryable failure counts its 退避.
 ///
 /// While a backoff is waited out, the hub publishes a
 /// `backing_off{platform, remaining_secs}` snapshot — the J2-E payload
@@ -795,8 +799,8 @@ async fn fetch_page(
                     tracing::warn!(
                         run_id,
                         platform,
-                        cooldown = ?BREAKER_COOLDOWN,
-                        "the platform's circuit opened (TSK-12: three consecutive backoffs)"
+                        "the platform's circuit opened (TSK-12: three consecutive backoffs; \
+                         the cooldown is the platform's scheduler-bound or default window)"
                     );
                 }
                 // J2-E: the run's progress face carries the remaining
@@ -820,7 +824,47 @@ async fn fetch_page(
                     return Err(PageFetchError::Cancelled);
                 }
             }
-            Err(error) => return Err(PageFetchError::Blocked(error.code().to_owned())),
+            Err(error) => {
+                // T 3.6 交叉审查 (MAJOR-1): the final failure records its
+                // outcome too — the half-open probe's single-flight
+                // bookkeeping must close whatever the answer was, or a
+                // terminal first answer wedges the slot (and the
+                // platform) until process restart. The reading, by
+                // bucket:
+                //
+                // * **terminal error** (login expiry, not-public, a
+                //   dead target — the ERR-02 bucket): the platform
+                //   REACHED us and answered definitively; that is not
+                //   a risk-control signal, so the circuit closes and
+                //   the ladder resets (record_success). The run still
+                //   blocks run-level with the terminal code — the
+                //   answer's own handling is unchanged.
+                // * **exhausted budget** (retryable, but the page's
+                //   retry budget is spent): the failure is a real
+                //   退避 like the ones before it — recording it keeps
+                //   the consecutive accounting honest (three
+                //   consecutive backoffs still open the circuit, even
+                //   when the third one exhausted a run's own budget:
+                //   防风控优先于完成率).
+                if error.is_retryable() {
+                    let hint = match &error {
+                        AdapterError::RateLimited { retry_after, .. } => *retry_after,
+                        _ => None,
+                    };
+                    let directive = pipeline.throttle.record_failure(platform, hint);
+                    if directive.opened {
+                        tracing::warn!(
+                            run_id,
+                            platform,
+                            "the platform's circuit opened on the page budget's final backoff \
+                             (TSK-12: consecutive accounting includes the unretried last failure)"
+                        );
+                    }
+                } else {
+                    pipeline.throttle.record_success(platform);
+                }
+                return Err(PageFetchError::Blocked(error.code().to_owned()));
+            }
         }
     }
 }

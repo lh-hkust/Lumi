@@ -71,7 +71,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use lumicatch_lib::core::acquisition::task::{ItemState, RunState, SpawnOutcome, TaskModelStore};
-use lumicatch_lib::core::acquisition::throttle::BREAKER_COOLDOWN;
+use lumicatch_lib::core::acquisition::throttle::{Access, BREAKER_COOLDOWN};
 use lumicatch_lib::core::acquisition::{
     DownloadOptions, ListingFilters, OptionsSource, WorkEngine,
 };
@@ -138,6 +138,11 @@ enum ListingStep {
     /// that answers the same cursor forever — never exhausted, the
     /// step re-arms itself).
     Endless,
+    /// Hold the page fetch until the gate fires, then answer an empty
+    /// batch (T 3.6 挂账 2's single-flight probe fixture: the fetch is
+    /// parked *inside* the adapter so the circuit's probe slot is
+    /// observably held while a second run consults the breaker).
+    Gated(Arc<Notify>),
 }
 
 /// The page-fetch log's entry: which listing, with which cursor.
@@ -411,8 +416,13 @@ impl PlatformAdapter for ListingMockAdapter {
             key.clone(),
             cursor.as_ref().map(|cursor| cursor.as_str().to_owned()),
         ));
-        let mut programs = self.programs.lock().expect("program table lock");
-        let step = programs.get_mut(&key).and_then(|steps| steps.pop_front());
+        // The lock scopes to the pop only — the Gated step parks inside
+        // the adapter's await, and a guard held across it would make
+        // the future !Send (and block every other programmed walk).
+        let step = {
+            let mut programs = self.programs.lock().expect("program table lock");
+            programs.get_mut(&key).and_then(|steps| steps.pop_front())
+        };
         match step {
             Some(ListingStep::Page { works, next }) => Ok(PageBatch {
                 items: works
@@ -447,11 +457,20 @@ impl PlatformAdapter for ListingMockAdapter {
             Some(ListingStep::LoginExpired) => Err(AdapterError::LoginExpired {
                 platform: self.platform,
             }),
+            Some(ListingStep::Gated(gate)) => {
+                gate.notified().await;
+                Ok(PageBatch {
+                    items: Vec::new(),
+                    next_cursor: None,
+                })
+            }
             Some(step @ ListingStep::Endless) => {
                 // The misbehaving adapter: the same answer forever. The
                 // step re-arms itself so the walk only stops at the
                 // engine's page guard (T 2.3's fixture).
-                programs
+                self.programs
+                    .lock()
+                    .expect("program table lock")
                     .get_mut(&key)
                     .expect("the program table still holds the entry")
                     .push_front(step);
@@ -2348,6 +2367,243 @@ async fn tsk12_circuit_recovers_after_the_cooldown() {
     let run_3 = spawn(&harness, task_3).await;
     let after = await_run_state(&harness, run_3, RunState::Succeeded).await;
     assert_eq!(after.stats.succeeded, 1);
+}
+
+/// 挂账 2 (单飞探针, 调度器语境下的收敛): after the cooldown elapses,
+/// the half-open window admits exactly ONE recovery probe — run A's
+/// fetch claims the slot and parks inside the adapter (the gated
+/// page); run B, starting while the probe is out, is refused
+/// **engine-locally** with the `rate_limited` presentation and never
+/// contacts the platform. The probe's success closes the circuit and
+/// run A completes; a later run pages normally again.
+#[tokio::test(start_paused = true)]
+async fn tsk12_half_open_admits_exactly_one_recovery_probe() {
+    let harness = harness("breaker-single-flight").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![
+            ListingStep::RateLimited(None),
+            ListingStep::RateLimited(None),
+            ListingStep::RateLimited(None),
+        ],
+    );
+    let task_1 = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_1 = spawn(&harness, task_1).await;
+    await_run_state(&harness, run_1, RunState::Failed).await;
+
+    // The cooldown elapses on the simulated clock; run A's probe page
+    // is gated so the probe slot is observably held.
+    tokio::time::sleep(BREAKER_COOLDOWN + Duration::from_secs(1)).await;
+    let probe_key = ListingKey::Author("author-2".into(), TargetKind::AuthorPosts);
+    let gate = Arc::new(Notify::new());
+    harness.adapter.program(
+        probe_key.clone(),
+        vec![ListingStep::Gated(Arc::clone(&gate))],
+    );
+    let task_a = list_task(&harness, "tpipe://author/author-2/posts").await;
+    let run_a = spawn(&harness, task_a).await;
+
+    // Wait until run A's fetch is parked inside the adapter (the probe
+    // is claimed; the fetch log proves the call arrived).
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while harness.adapter.fetch_count(&probe_key) < 1 {
+        assert!(Instant::now() < deadline, "the probe fetch never arrived");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Run B on the same platform, while the probe is in flight:
+    // refused fast, its own listing never fetched (多 Run 并发探针收敛
+    // 为单飞 — the burst cannot fan out through the half-open window).
+    harness.adapter.program(
+        ListingKey::Author("author-3".into(), TargetKind::AuthorPosts),
+        vec![ListingStep::Page {
+            works: vec![("w-b".into(), 1_733_241_600)],
+            next: None,
+        }],
+    );
+    let task_b = list_task(&harness, "tpipe://author/author-3/posts").await;
+    let run_b = spawn(&harness, task_b).await;
+    let refused = await_run_state(&harness, run_b, RunState::Failed).await;
+    assert_eq!(
+        refused.failure_code.as_deref(),
+        Some("rate_limited"),
+        "the concurrent run fails fast while the single probe is out"
+    );
+    assert_eq!(
+        harness.adapter.fetch_count(&ListingKey::Author(
+            "author-3".into(),
+            TargetKind::AuthorPosts
+        )),
+        0,
+        "暂停该平台所有拉取 extends to the probe window: no second fetch"
+    );
+
+    // The probe's outcome releases the slot: its success closes the
+    // circuit and run A completes (an empty page judges vacuously).
+    gate.notify_waiters();
+    let probe = await_run_state(&harness, run_a, RunState::Succeeded).await;
+    assert_eq!(probe.stats.total_items, 0);
+
+    // The closed circuit pages normally again.
+    harness.adapter.program(
+        probe_key,
+        vec![ListingStep::Page {
+            works: vec![("w-after".into(), 1_733_241_600)],
+            next: None,
+        }],
+    );
+    let task_3 = list_task(&harness, "tpipe://author/author-2/posts").await;
+    let run_3 = spawn(&harness, task_3).await;
+    let after = await_run_state(&harness, run_3, RunState::Succeeded).await;
+    assert_eq!(after.stats.succeeded, 1);
+}
+
+/// T 3.6 交叉审查 MAJOR-1 回归: the half-open probe's first answer
+/// being a **terminal** error (login expiry — the most realistic
+/// long-cooldown answer; any ERR-02 bucket error behaves the same)
+/// releases the single-flight slot and closes the circuit: the run
+/// blocks run-level with the terminal code (NOT the circuit's
+/// `rate_limited` refusal), and the very next run on the same platform
+/// fetches normally — the platform is alive, not wedged until restart.
+#[tokio::test(start_paused = true)]
+async fn half_open_probe_terminal_answer_releases_the_slot() {
+    let harness = harness("breaker-terminal-answer").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![
+            ListingStep::RateLimited(None),
+            ListingStep::RateLimited(None),
+            ListingStep::RateLimited(None),
+        ],
+    );
+    let task_1 = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_1 = spawn(&harness, task_1).await;
+    await_run_state(&harness, run_1, RunState::Failed).await;
+
+    // The cooldown elapses; the probe's first (and only) answer is a
+    // terminal error — the platform answered, it is not rate-limiting.
+    tokio::time::sleep(BREAKER_COOLDOWN + Duration::from_secs(1)).await;
+    let probe_key = ListingKey::Author("author-2".into(), TargetKind::AuthorPosts);
+    harness
+        .adapter
+        .program(probe_key.clone(), vec![ListingStep::LoginExpired]);
+    let task_a = list_task(&harness, "tpipe://author/author-2/posts").await;
+    let run_a = spawn(&harness, task_a).await;
+    let blocked = await_run_state(&harness, run_a, RunState::Failed).await;
+    assert_eq!(
+        blocked.failure_code.as_deref(),
+        Some("login_expired"),
+        "the terminal answer blocks the run with its own code, not the circuit's"
+    );
+
+    // The slot released and the circuit closed: the breaker admits the
+    // platform again, and a fresh run fetches normally end to end.
+    assert_eq!(
+        harness.engine.breakers().check("tpipe"),
+        Access::Allowed,
+        "the terminal answer closed the circuit (the platform reached us)"
+    );
+    harness.adapter.program(
+        probe_key,
+        vec![ListingStep::Page {
+            works: vec![("w-recovered".into(), 1_733_241_600)],
+            next: None,
+        }],
+    );
+    let task_b = list_task(&harness, "tpipe://author/author-2/posts").await;
+    let run_b = spawn(&harness, task_b).await;
+    let recovered = await_run_state(&harness, run_b, RunState::Succeeded).await;
+    assert_eq!(recovered.stats.succeeded, 1);
+}
+
+/// 挂账 4 (页预算终失败分支的交错 fixture): the page budget's **final**
+/// failure — the fourth attempt past three retries — blocks the run
+/// with the raw retryable code (`network`), NOT the circuit's
+/// `rate_limited` refusal. Reaching it needs the interleaved fixture:
+/// a successful fetch from *another run on the same platform* resets
+/// the consecutive-backoff counter mid-sequence (f1 → reset → f2 → f3
+/// → final), so the circuit never trips and the budget itself is the
+/// thing that finally blocks. Without the reset, three consecutive
+/// backoffs open the circuit and the fourth attempt is refused
+/// locally (the `rate_limited` shape the exhaustion test already pins)
+/// — the raw-code branch stays dark.
+#[tokio::test(start_paused = true)]
+async fn page_budget_final_failure_blocks_with_the_raw_code_when_interleaved() {
+    let harness = harness("budget-interleaved").await;
+    let failing = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        failing.clone(),
+        vec![
+            ListingStep::Network,
+            ListingStep::Network,
+            ListingStep::Network,
+            ListingStep::Network,
+        ],
+    );
+    // The healthy sibling run on the SAME platform: one empty page (a
+    // vacuous success whose fetch records the platform reset).
+    harness.adapter.program(
+        ListingKey::Author("author-2".into(), TargetKind::AuthorPosts),
+        vec![ListingStep::Page {
+            works: vec![],
+            next: None,
+        }],
+    );
+
+    // Run A starts failing; the first J2-E backing-off snapshot proves
+    // failure #1 is recorded and its 1s ladder wait has begun — the
+    // window the sibling's success must land in.
+    let mut snapshots = harness.engine.subscribe();
+    let task_a = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_a = spawn(&harness, task_a).await;
+    loop {
+        let snapshot = snapshots
+            .recv()
+            .await
+            .expect("the progress channel stays open");
+        if snapshot.run_id == run_a
+            && matches!(
+                snapshot.status,
+                lumicatch_lib::core::acquisition::WorkStatus::BackingOff { .. }
+            )
+        {
+            break;
+        }
+    }
+
+    // Run B lands its success during run A's backoff wait (the mock
+    // page answers instantly; A's next attempt is a full simulated
+    // second away — auto-advance holds it back until B's work is done).
+    let task_b = list_task(&harness, "tpipe://author/author-2/posts").await;
+    let run_b = spawn(&harness, task_b).await;
+    await_run_state(&harness, run_b, RunState::Succeeded).await;
+
+    // Run A burns its whole budget: the fourth failure is the final
+    // one — no retry left — and the run blocks run-level with the raw
+    // network code (the circuit never refused any of the four fetches:
+    // the interleaved reset kept it closed through the whole walk).
+    let terminal = await_run_state(&harness, run_a, RunState::Failed).await;
+    assert_eq!(
+        terminal.failure_code.as_deref(),
+        Some("network"),
+        "the budget-exhausted final failure carries the raw code (not the circuit refusal)"
+    );
+    assert_eq!(
+        harness.adapter.fetch_count(&failing),
+        4,
+        "all four attempts reached the platform (nothing was refused locally)"
+    );
+    // T 3.6 交叉审查 MAJOR-1's sibling rule: the final arm records the
+    // unretried last 退避, so the consecutive accounting (f2, f3, f4)
+    // opens the circuit at the walk's very end — honest, and the
+    // platform-level backstop the next run consults.
+    assert_eq!(
+        harness.engine.breakers().check("tpipe"),
+        Access::Refused,
+        "the budget's final backoff counts toward the circuit (TSK-12 consecutive accounting)"
+    );
 }
 
 /// The page guard's dedicated code (T 2.2's review finding, landed with

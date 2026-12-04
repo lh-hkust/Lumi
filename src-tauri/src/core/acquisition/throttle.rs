@@ -15,9 +15,10 @@
 //!   `Semaphore::add_permits` (waking parked executors at once);
 //!   shrinking calls `Semaphore::forget_permits` for the permits that
 //!   are free and reclaims the rest from *finishing* runs (a run's
-//!   [`GatePermit`] drop hands the permit to the reclaimer instead of
-//!   back to the semaphore) — in-flight runs are never killed, new runs
-//!   queue at the new limit from the next instant.
+//!   [`GatePermit`] drop hands the permit to the reclaimer inside the
+//!   gate's state lock — the T 2.3 review's TOCTOU sealed) — in-flight
+//!   runs are never killed, new runs queue at the new limit from the
+//!   next instant.
 //! * [`backoff_wait`] — the TSK-11 ladder: a platform's *n*-th
 //!   consecutive retryable failure waits `1s→2s→5s→…` capped at 10
 //!   minutes. The "…" is read as the 1-2-5 decade series (1, 2, 5,
@@ -31,10 +32,16 @@
 //! * [`PlatformBreakers`] — the TSK-12 circuit per platform: three
 //!   consecutive backoffs open the circuit (fetches refuse fast, runs
 //!   block run-level with the `rate_limited` presentation code), the
-//!   cooldown elapses into half-open, and one probe decides — success
-//!   closes and resets, a retryable failure re-opens with a fresh
-//!   cooldown. Other platforms never consult the tripped entry (隔离:
-//!   熔断只影响单平台).
+//!   cooldown elapses into half-open, and **one single-flight probe
+//!   decides** — the first check past the deadline claims the recovery
+//!   slot, concurrent checks are refused until the probe's outcome
+//!   lands (success closes and resets, a retryable failure re-opens
+//!   with a fresh cooldown). Other platforms never consult the tripped
+//!   entry (隔离: 熔断只影响单平台). The cooldown itself is
+//!   scheduler-bound since T 3.6 (挂账 1): a platform with an active
+//!   scheduled task rests for one scheduling period of its most
+//!   frequent such task, manual-only platforms keep the fixed
+//!   [`BREAKER_COOLDOWN`] window (see its docs).
 //!
 //! # Scope boundaries (documented per the task's 边界清单)
 //!
@@ -225,15 +232,29 @@ impl Drop for GatePermit {
         let Some(permit) = self.permit.take() else {
             return;
         };
+        // The permit is returned (or forgotten) *inside* the state lock:
+        // a concurrent `resize`'s `forget_permits` accounting can never
+        // land between this decision and the actual return. The T 2.3
+        // review's TOCTOU (挂账 3): when the permit returned after the
+        // lock was released, a shrink running in that window counted
+        // the still-held permit as in-circulation, then the late return
+        // woke a new executor anyway — over-admitting the gate by one
+        // run. Returning under the lock makes the reclaim decision and
+        // the semaphore's own state one atomic step.
         let mut state = self.gate.state.lock().expect("gate state lock");
         if state.reclaim > 0 {
             // A shrink is waiting on this slot: the permit leaves
             // circulation (forgotten) rather than waking a new run.
             state.reclaim -= 1;
             permit.forget();
+        } else {
+            // Held while the lock is taken: the return and the resize
+            // accountings serialize. Dropping the permit here wakes the
+            // next parked executor (scheduling it — no lock is taken on
+            // the wake path), so holding the gate lock across it is
+            // safe.
+            drop(permit);
         }
-        // Else: dropping `permit` here returns it to the semaphore and
-        // wakes the next parked executor.
     }
 }
 
@@ -279,16 +300,27 @@ pub const BACKOFF_CAP: Duration = Duration::from_secs(600);
 /// 退避后熔断).
 pub const BREAKER_THRESHOLD: u32 = 3;
 
-/// How long an open circuit stays open before the recovery probe
-/// (TSK-12: 下一个调度周期自动恢复 — Phase 3 ties recovery to the
-/// scheduler's cycle; until then the cooldown is a fixed window).
-/// ASSUMPTION: the window equals TSK-11's 10-minute ceiling — the spec's
-/// own time horizon for "this platform is seriously limiting us", short
-/// enough to re-probe within a session, long enough to actually rest.
+/// The **fallback** open-circuit cooldown for platforms carrying no
+/// scheduler binding (TSK-12: 下一个调度周期自动恢复).
+///
+/// T 3.6 (挂账 1) landed the binding the spec names: the scheduler
+/// publishes a per-platform override through
+/// [`PlatformBreakers::set_cooldown_overrides`] equal to **one
+/// scheduling period** of the platform's most frequent *active*
+/// scheduled task (an `Interval` task's interval, an `Idle` task's
+/// min_gap) — the circuit then rests for at most one scheduling cycle
+/// before its half-open probe, which is the "next scheduling period
+/// recovery" reading. Platforms with only manual tasks have no
+/// scheduling period to bind, so this fixed window remains their
+/// correct reading — the M2-era one (TSK-11's 10-minute horizon, short
+/// enough to re-probe within a session, long enough to actually rest).
+/// The binding is read at **trip time**: an override published after a
+/// circuit opened does not retroactively move that circuit's deadline.
 pub const BREAKER_COOLDOWN: Duration = Duration::from_secs(600);
 
-/// One platform's circuit state (the pure half — every method takes the
-/// clock as a parameter, so the table-driven tests need no clock).
+/// One platform's circuit state (the pure half — every method takes
+/// the clock and the cooldown as parameters, so the table-driven tests
+/// need no clock).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CircuitState {
     /// Fetches allowed; the consecutive-backoff counter is live.
@@ -298,16 +330,44 @@ enum CircuitState {
         /// The instant recovery probing becomes allowed.
         until: Instant,
     },
-    /// The cooldown elapsed; a probe is allowed. Entered from `Open`
-    /// on the first `check` past the deadline (定时 close 的探针窗口).
-    /// Success closes, a retryable failure re-opens.
-    HalfOpen,
+    /// The cooldown elapsed; the recovery probe window. **Single-flight
+    /// (T 2.3 挂账 2, tightened with T 3.6)**: exactly one probe may be
+    /// in flight — the first `check` past the deadline claims the slot,
+    /// and every other concurrent check is `Refused` until the probe's
+    /// outcome lands (`record_success` closes, a retryable
+    /// `record_failure` re-opens with a fresh cooldown). In the
+    /// scheduler's world several runs can fetch the same platform at
+    /// once, and an unbounded probe window would fan the recovery into
+    /// a burst — the single flight converges them to one probe, the
+    /// rest failing fast with the same `rate_limited` presentation an
+    /// open circuit uses.
+    ///
+    /// The probe slot is held until an outcome is recorded — and the
+    /// engine's contract is now enforced at every recording site
+    /// (T 3.6 交叉审查 MAJOR-1): the listing walk's final arm records
+    /// too, so a probe whose first answer is a *terminal* error (login
+    /// expiry, a dead target — the platform answered, 不是风控) closes
+    /// the circuit through `record_success`, and an exhausted-budget
+    /// failure records its last 退避. The one accepted residual: an
+    /// adapter that **panics** mid-probe wedges the slot until process
+    /// restart — a panic is a contract violation to fix, not a state
+    /// to design around, and the breaker state is process-memory (a
+    /// restart starts every circuit closed). A probe-claim deadline is
+    /// the future hardening pass if a real adapter ever needs it.
+    HalfOpen {
+        /// Whether the recovery probe is currently in flight.
+        probe_in_flight: bool,
+    },
 }
 
 /// Whether a fetch may go out right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Access {
-    /// The fetch may proceed (and its outcome must be recorded).
+    /// The fetch may proceed (and exactly one outcome must be
+    /// recorded for it — `record_success` or `record_failure`; the
+    /// listing walk also routes a *terminal* answer through
+    /// `record_success`, which closes a half-open probe: the platform
+    /// reached us, 不是风控).
     Allowed,
     /// The platform's circuit is open — the caller fails fast without
     /// contacting the platform (TSK-12: 暂停该平台所有拉取).
@@ -344,29 +404,53 @@ impl Default for PlatformCircuit {
 
 impl PlatformCircuit {
     /// The gate check before every page fetch. `Open` past its deadline
-    /// becomes `HalfOpen` and allows the probe.
+    /// becomes `HalfOpen` and the transitioning check itself claims the
+    /// recovery probe (single-flight: concurrent checks are refused
+    /// until this probe's outcome is recorded).
     fn check(&mut self, now: Instant) -> Access {
         match self.state {
             CircuitState::Closed => Access::Allowed,
             CircuitState::Open { until } if now < until => Access::Refused,
             CircuitState::Open { .. } => {
-                self.state = CircuitState::HalfOpen;
+                self.state = CircuitState::HalfOpen {
+                    probe_in_flight: true,
+                };
                 Access::Allowed
             }
-            CircuitState::HalfOpen => Access::Allowed,
+            CircuitState::HalfOpen { probe_in_flight } => {
+                if probe_in_flight {
+                    // 挂账 2: the recovery probe is already out — this
+                    // concurrent caller fails fast instead of joining
+                    // the probe burst.
+                    Access::Refused
+                } else {
+                    self.state = CircuitState::HalfOpen {
+                        probe_in_flight: true,
+                    };
+                    Access::Allowed
+                }
+            }
         }
     }
 
     /// A fetch succeeded: the ladder resets and the circuit closes
-    /// (from any state — a half-open probe that succeeds closes it).
+    /// (from any state — a half-open probe that succeeds closes it,
+    /// releasing the single-flight slot).
     fn record_success(&mut self) {
         self.consecutive_backoffs = 0;
         self.state = CircuitState::Closed;
     }
 
     /// A fetch failed retryably: the ladder advances (one more 退避),
-    /// and the failure counts toward (or re-arms) the circuit.
-    fn record_failure(&mut self, now: Instant, hint: Option<Duration>) -> BackoffDirective {
+    /// and the failure counts toward (or re-arms) the circuit. The
+    /// cooldown the caller passes is the platform's effective one —
+    /// the scheduler's binding when published, else the default.
+    fn record_failure(
+        &mut self,
+        now: Instant,
+        hint: Option<Duration>,
+        cooldown: Duration,
+    ) -> BackoffDirective {
         self.consecutive_backoffs = self.consecutive_backoffs.saturating_add(1);
         let wait = hint.unwrap_or_else(|| backoff_wait(self.consecutive_backoffs));
         let opened = match self.state {
@@ -374,16 +458,17 @@ impl PlatformCircuit {
                 let trips = self.consecutive_backoffs >= BREAKER_THRESHOLD;
                 if trips {
                     self.state = CircuitState::Open {
-                        until: now + BREAKER_COOLDOWN,
+                        until: now + cooldown,
                     };
                 }
                 trips
             }
             // A failed half-open probe re-opens the circuit with a
-            // fresh cooldown (下周期再试).
-            CircuitState::HalfOpen => {
+            // fresh cooldown (下周期再试) — the single-flight slot is
+            // implicitly released by leaving HalfOpen.
+            CircuitState::HalfOpen { .. } => {
                 self.state = CircuitState::Open {
-                    until: now + BREAKER_COOLDOWN,
+                    until: now + cooldown,
                 };
                 true
             }
@@ -395,6 +480,23 @@ impl PlatformCircuit {
     }
 }
 
+/// One platform's breaker entry: its circuit plus the cooldown the
+/// scheduler bound to it (挂账 1 — the T 3.6 binding of TSK-12's
+/// "下一个调度周期" to the platform's shortest active scheduled trigger
+/// period; `None` keeps the default [`BREAKER_COOLDOWN`] window).
+#[derive(Debug, Clone, Default)]
+struct PlatformEntry {
+    circuit: PlatformCircuit,
+    cooldown: Option<Duration>,
+}
+
+impl PlatformEntry {
+    /// The cooldown a trip on this platform rests for.
+    fn effective_cooldown(&self) -> Duration {
+        self.cooldown.unwrap_or(BREAKER_COOLDOWN)
+    }
+}
+
 /// The engine's per-platform breaker map (TSK-12): every listing walk
 /// consults and reports through this one shared table — the state is
 /// engine-global, so a circuit tripped by one run pauses the platform
@@ -402,9 +504,14 @@ impl PlatformCircuit {
 /// consulted (其他平台不受影响). All methods take the platform key (the
 /// adapter registry's stable id string) and lock a short uncontended
 /// `std` mutex; nothing awaits while held.
+///
+/// T 3.6 (挂账 1): the scheduler publishes per-platform cooldown
+/// bindings through [`Self::set_cooldown_overrides`] on every
+/// evaluation pass — see [`BREAKER_COOLDOWN`]'s docs for the binding
+/// rationale.
 #[derive(Default)]
 pub struct PlatformBreakers {
-    entries: Mutex<HashMap<String, PlatformCircuit>>,
+    entries: Mutex<HashMap<String, PlatformEntry>>,
 }
 
 impl PlatformBreakers {
@@ -414,34 +521,67 @@ impl PlatformBreakers {
         entries
             .entry(platform.to_owned())
             .or_default()
+            .circuit
             .check(Instant::now())
     }
 
     /// Records one successful fetch on `platform` (ladder reset,
-    /// circuit closed).
+    /// circuit closed — and the half-open single-flight slot released).
     pub fn record_success(&self, platform: &str) {
         let mut entries = self.entries.lock().expect("breaker table lock");
         entries
             .entry(platform.to_owned())
             .or_default()
+            .circuit
             .record_success();
     }
 
     /// Records one retryable failure on `platform`, returning the wait
     /// directive for the retrying caller (hint or ladder step) and
-    /// whether the circuit opened.
+    /// whether the circuit opened. A trip rests for the platform's
+    /// effective cooldown — the scheduler's binding when one is
+    /// published, else the default window.
     pub fn record_failure(&self, platform: &str, hint: Option<Duration>) -> BackoffDirective {
         let mut entries = self.entries.lock().expect("breaker table lock");
-        entries
-            .entry(platform.to_owned())
-            .or_default()
-            .record_failure(Instant::now(), hint)
+        let entry = entries.entry(platform.to_owned()).or_default();
+        let cooldown = entry.effective_cooldown();
+        entry.circuit.record_failure(Instant::now(), hint, cooldown)
+    }
+
+    /// Replaces the whole set of scheduler-bound cooldowns (挂账 1):
+    /// every platform in `bindings` rests one scheduling period when it
+    /// trips; every platform absent from the map reverts to the default
+    /// window. Published wholesale so a disabled or edited scheduled
+    /// task self-heals the binding on the scheduler's next pass — the
+    /// map is a projection of the active scheduled tasks, never
+    /// accumulated state. Existing circuits keep their states; the
+    /// binding applies to trips from now on.
+    pub fn set_cooldown_overrides(&self, bindings: HashMap<String, Duration>) {
+        let mut entries = self.entries.lock().expect("breaker table lock");
+        for entry in entries.values_mut() {
+            entry.cooldown = None;
+        }
+        for (platform, cooldown) in bindings {
+            entries.entry(platform).or_default().cooldown = Some(cooldown);
+        }
+    }
+
+    /// The scheduler-bound cooldown for one platform, when a binding is
+    /// published (inspection for the scheduler's tests and the future
+    /// T 3.8 surfaces).
+    pub fn cooldown_override(&self, platform: &str) -> Option<Duration> {
+        self.entries
+            .lock()
+            .expect("breaker table lock")
+            .get(platform)
+            .and_then(|entry| entry.cooldown)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     // -- the gate (TSK-05) ---------------------------------------------------
@@ -646,7 +786,7 @@ mod tests {
 
         // Closed + failure below the threshold → closed, one more step.
         let mut circuit = PlatformCircuit::default();
-        let directive = circuit.record_failure(now, None);
+        let directive = circuit.record_failure(now, None, BREAKER_COOLDOWN);
         assert_eq!(directive.wait, Duration::from_secs(1));
         assert!(!directive.opened);
         assert_eq!(circuit.state, CircuitState::Closed);
@@ -657,7 +797,7 @@ mod tests {
         // failure that trips the breaker and prescribes the third
         // ladder wait.
         let mut circuit = failed_circuit(BREAKER_THRESHOLD - 1, now);
-        let directive = circuit.record_failure(now, None);
+        let directive = circuit.record_failure(now, None, BREAKER_COOLDOWN);
         assert!(directive.opened);
         assert_eq!(directive.wait, Duration::from_secs(5));
         assert_eq!(
@@ -680,22 +820,38 @@ mod tests {
             }
         );
 
-        // Open + check past the deadline → half-open, allowed.
+        // Open + check past the deadline → half-open, allowed — and the
+        // transitioning check itself claims the single-flight probe.
         assert_eq!(circuit.check(cooldown_center), Access::Allowed);
-        assert_eq!(circuit.state, CircuitState::HalfOpen);
+        assert_eq!(
+            circuit.state,
+            CircuitState::HalfOpen {
+                probe_in_flight: true
+            }
+        );
 
-        // Half-open + check → allowed (the standing probe window).
-        assert_eq!(circuit.check(cooldown_center), Access::Allowed);
-        assert_eq!(circuit.state, CircuitState::HalfOpen);
+        // Half-open + a concurrent check while the probe is out →
+        // refused (挂账 2: the probe window is single-flight; the
+        // recovery burst converges to one probe).
+        assert_eq!(circuit.check(cooldown_center), Access::Refused);
+        assert_eq!(
+            circuit.state,
+            CircuitState::HalfOpen {
+                probe_in_flight: true
+            }
+        );
 
-        // Half-open + success → closed and reset (自动恢复).
+        // Half-open + success (the probe's outcome) → closed and reset
+        // (自动恢复) — the single-flight slot is released with it.
         circuit.record_success();
         assert_eq!(circuit, PlatformCircuit::default());
+        assert_eq!(circuit.check(cooldown_center), Access::Allowed);
 
-        // Half-open + a retryable failure → re-opened with a fresh
-        // cooldown (and the ladder advanced past the threshold).
+        // Half-open + a retryable failure (the probe failed) → re-opened
+        // with a fresh cooldown (and the ladder advanced past the
+        // threshold).
         let mut circuit = half_open_circuit(now);
-        let directive = circuit.record_failure(cooldown_center, None);
+        let directive = circuit.record_failure(cooldown_center, None, BREAKER_COOLDOWN);
         assert!(directive.opened);
         assert_eq!(
             circuit.state,
@@ -720,14 +876,14 @@ mod tests {
         let now = tokio::time::Instant::now();
         let hint = Duration::from_millis(120);
         let mut circuit = PlatformCircuit::default();
-        let directive = circuit.record_failure(now, Some(hint));
+        let directive = circuit.record_failure(now, Some(hint), BREAKER_COOLDOWN);
         assert_eq!(directive.wait, hint);
 
         // A hint beyond the ladder cap is honored uncapped (documented:
         // the 10-minute ceiling bounds the ladder, not the server).
         let huge = Duration::from_secs(3_600);
         let mut circuit = PlatformCircuit::default();
-        let directive = circuit.record_failure(now, Some(huge));
+        let directive = circuit.record_failure(now, Some(huge), BREAKER_COOLDOWN);
         assert_eq!(directive.wait, huge);
     }
 
@@ -740,8 +896,8 @@ mod tests {
         let mut circuit = PlatformCircuit::default();
         for _ in 0..10 {
             // Two backoffs, then a success resets the ladder.
-            circuit.record_failure(now, None);
-            circuit.record_failure(now, None);
+            circuit.record_failure(now, None, BREAKER_COOLDOWN);
+            circuit.record_failure(now, None, BREAKER_COOLDOWN);
             assert_eq!(circuit.state, CircuitState::Closed);
             circuit.record_success();
         }
@@ -783,13 +939,177 @@ mod tests {
         assert_eq!(breakers.check("douyin"), Access::Allowed);
     }
 
+    /// 挂账 2 (调度器语境下单飞): while a platform's recovery probe is
+    /// in flight, every other concurrent check on the map is refused —
+    /// the probe's outcome releases the slot and the next check is
+    /// allowed again. The failed-probe twin: the re-opened circuit's
+    /// next window is single-flight too.
+    #[tokio::test(start_paused = true)]
+    async fn breaker_half_open_probe_is_single_flight() {
+        let breakers = PlatformBreakers::default();
+        for _ in 0..BREAKER_THRESHOLD {
+            breakers.record_failure("douyin", None);
+        }
+        // The cooldown elapses on the simulated clock.
+        tokio::time::advance(BREAKER_COOLDOWN + Duration::from_secs(1)).await;
+
+        // The first check past the deadline claims the probe; every
+        // concurrent one fails fast with the open circuit's refusal.
+        assert_eq!(breakers.check("douyin"), Access::Allowed);
+        for _ in 0..5 {
+            assert_eq!(
+                breakers.check("douyin"),
+                Access::Refused,
+                "concurrent probes converge to the single in-flight one"
+            );
+        }
+        // The probe's outcome releases the slot.
+        breakers.record_success("douyin");
+        assert_eq!(breakers.check("douyin"), Access::Allowed);
+
+        // The failed probe re-opens with a fresh cooldown; that window
+        // is single-flight as well.
+        for _ in 0..BREAKER_THRESHOLD {
+            breakers.record_failure("douyin", None);
+        }
+        tokio::time::advance(BREAKER_COOLDOWN + Duration::from_secs(1)).await;
+        assert_eq!(breakers.check("douyin"), Access::Allowed);
+        assert_eq!(breakers.check("douyin"), Access::Refused);
+        breakers.record_failure("douyin", None);
+        tokio::time::advance(BREAKER_COOLDOWN + Duration::from_secs(1)).await;
+        assert_eq!(breakers.check("douyin"), Access::Allowed);
+        assert_eq!(breakers.check("douyin"), Access::Refused);
+    }
+
+    /// 挂账 1 (下一个调度周期自动恢复): the scheduler's published binding
+    /// restyles the cooldown — a bound platform is still open past the
+    /// default window and probes only at its bound period; an unbound
+    /// platform keeps the default. Publishing wholesale means a later,
+    /// smaller map reverts platforms to the default.
+    #[tokio::test(start_paused = true)]
+    async fn breaker_cooldown_binds_to_the_scheduler_period() {
+        let breakers = PlatformBreakers::default();
+        let bound = Duration::from_secs(7200);
+        let mut bindings = std::collections::HashMap::new();
+        bindings.insert("douyin".to_owned(), bound);
+        breakers.set_cooldown_overrides(bindings);
+
+        // Trip the bound platform and an unbound one.
+        for _ in 0..BREAKER_THRESHOLD {
+            breakers.record_failure("douyin", None);
+            breakers.record_failure("tiktok", None);
+        }
+        assert_eq!(breakers.cooldown_override("douyin"), Some(bound));
+        assert_eq!(breakers.cooldown_override("tiktok"), None);
+
+        // The default window elapses: tiktok probes, douyin does not
+        // (the scheduler-bound rest is one scheduling period).
+        tokio::time::advance(BREAKER_COOLDOWN + Duration::from_secs(1)).await;
+        assert_eq!(breakers.check("tiktok"), Access::Allowed);
+        assert_eq!(breakers.check("douyin"), Access::Refused);
+
+        // The bound period elapses: douyin probes (and the probe
+        // succeeds → closed).
+        tokio::time::advance(bound - BREAKER_COOLDOWN).await;
+        assert_eq!(breakers.check("douyin"), Access::Allowed);
+        breakers.record_success("douyin");
+        assert_eq!(breakers.check("douyin"), Access::Allowed);
+
+        // Wholesale replacement: an empty binding reverts douyin to the
+        // default window (the disabled-task self-heal).
+        breakers.set_cooldown_overrides(std::collections::HashMap::new());
+        assert_eq!(breakers.cooldown_override("douyin"), None);
+        for _ in 0..BREAKER_THRESHOLD {
+            breakers.record_failure("douyin", None);
+        }
+        tokio::time::advance(BREAKER_COOLDOWN + Duration::from_secs(1)).await;
+        assert_eq!(
+            breakers.check("douyin"),
+            Access::Allowed,
+            "the reverted platform probes at the default window again"
+        );
+    }
+
+    /// 挂账 3 (GatePermit::drop 与 resize 的 TOCTOU): under concurrent
+    /// acquire/drop churn with a resizer toggling the limit, the gate
+    /// never admits more holders than the running limit allows — the
+    /// permit return happens inside the state lock, so a resize's
+    /// `forget_permits` accounting can never straddle the drop's
+    /// decision and its actual return (the over-admission the review
+    /// found). The end state pins the accounting exactly: every permit
+    /// settled, the semaphore holds the final limit.
+    ///
+    /// A multi-thread runtime is required: the race window is inside
+    /// `Drop`'s synchronous tail, unreachable by other tasks on a
+    /// single-threaded runtime.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn gate_never_over_admits_under_concurrent_drop_and_resize() {
+        use std::sync::atomic::AtomicUsize;
+
+        let gate = Arc::new(ConcurrencyGate::new(2));
+        let holders = Arc::new(AtomicUsize::new(0));
+        let max_seen = Arc::new(AtomicUsize::new(0));
+
+        let workers = {
+            let gate = Arc::clone(&gate);
+            let holders = Arc::clone(&holders);
+            let max_seen = Arc::clone(&max_seen);
+            (0..6u32).map(move |_| {
+                let gate = Arc::clone(&gate);
+                let holders = Arc::clone(&holders);
+                let max_seen = Arc::clone(&max_seen);
+                tokio::spawn(async move {
+                    for _ in 0..400 {
+                        let permit = gate.acquire().await;
+                        let now = holders.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_seen.fetch_max(now, Ordering::SeqCst);
+                        // A yield widens the interleavings the resizer
+                        // can land in — the churn the race lived in.
+                        tokio::task::yield_now().await;
+                        holders.fetch_sub(1, Ordering::SeqCst);
+                        drop(permit);
+                    }
+                })
+            })
+        };
+
+        // The resizer: toggle 1 ↔ 2 for the duration of the churn, then
+        // settle at 2 so the end-state assertion reads a known limit.
+        {
+            let gate = Arc::clone(&gate);
+            tokio::spawn(async move {
+                for limit in (0..200).flat_map(|_| [1, 2]) {
+                    gate.resize(limit);
+                    tokio::task::yield_now().await;
+                }
+                gate.resize(2);
+            })
+            .await
+            .expect("the resizer joins");
+        }
+        for worker in workers {
+            worker.await.expect("the worker joins");
+        }
+
+        assert!(
+            max_seen.load(Ordering::SeqCst) <= 2,
+            "the gate over-admitted: {} concurrent holders on a limit-2 gate",
+            max_seen.load(Ordering::SeqCst)
+        );
+        // Quiescent accounting: all permits returned, nothing lost or
+        // leaked — the semaphore holds exactly the final limit.
+        assert_eq!(gate.limit(), 2);
+        assert_eq!(gate.semaphore.available_permits(), 2);
+        assert_eq!(holders.load(Ordering::SeqCst), 0);
+    }
+
     /// Fixtures for the table test: a closed circuit with `count`
     /// consecutive backoffs already recorded, and its open/half-open
     /// successors at the base instant.
     fn failed_circuit(count: u32, now: Instant) -> PlatformCircuit {
         let mut circuit = PlatformCircuit::default();
         for _ in 0..count {
-            circuit.record_failure(now, None);
+            circuit.record_failure(now, None, BREAKER_COOLDOWN);
         }
         circuit
     }

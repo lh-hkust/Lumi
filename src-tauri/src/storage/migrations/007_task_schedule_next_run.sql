@@ -1,0 +1,25 @@
+-- 007_task_schedule_next_run — the scheduler's next-run projection (T 3.6).
+--
+-- The `task` row gains the scheduling state the T 3.6 core computes and
+-- persists: `next_run_at` is when the scheduler next expects to fire the
+-- task (RFC 3339 UTC, the same stamp shape the run rows use). It is the
+-- T 3.8 plan page's data face and the T 3.7 catch-up scan's input
+-- (TSK-06 reads `next_run_at < now`); the scheduler itself re-derives the
+-- value on every evaluation, so the column is a projection, never an
+-- input to the firing decision.
+--
+-- NULL means "no known future run": a manual task, a disabled task
+-- (TSK-04 drops its triggers), or a coalescing task whose makeup waits
+-- on the previous run's terminal (TSK-03 — the T 3.8 surface renders
+-- 上轮进行中，本次已合并 from exactly this NULL).
+--
+-- No index: the scheduler scans the scheduled tasks each evaluation and
+-- the table holds user-scale counts (dozens); T 3.7's catch-up scan can
+-- add one if the read pattern ever needs it.
+--
+-- Trigger parameters (interval_secs / min_gap_secs) ride the reserved
+-- schedule_json column from 004 — no schema change for them here.
+--
+-- Pure SQL only: no BEGIN/COMMIT and no PRAGMA statements (the migration
+-- runner owns the transaction).
+ALTER TABLE task ADD COLUMN next_run_at TEXT;

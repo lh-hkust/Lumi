@@ -568,6 +568,14 @@ impl WorkEngine {
         self.gate.limit()
     }
 
+    /// The engine's per-platform breaker table (T 3.6): the scheduler
+    /// publishes its cooldown bindings here — the wiring point for
+    /// 挂账 1's "下一个调度周期自动恢复" (the open-circuit rest window
+    /// bound to the platform's shortest active scheduled trigger).
+    pub fn breakers(&self) -> &Arc<PlatformBreakers> {
+        &self.throttle
+    }
+
     /// Subscribes to every run's progress snapshots (the channel the
     /// IPC layer forwards as `run_progress` events).
     pub fn subscribe(&self) -> broadcast::Receiver<WorkRunSnapshot> {

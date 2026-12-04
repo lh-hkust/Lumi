@@ -190,8 +190,12 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
 
     // T 2.7: the seed lane's handle on the task store — cloned before
     // the engine assembly moves the original (the seed call below sits
-    // after the crash sweep).
+    // after the crash sweep). T 3.6: the scheduler's handle, cloned the
+    // same way (the scheduler reads the task table and writes only the
+    // `next_run_at` projection; every run it starts goes through the
+    // engine's `spawn_run`).
     let tasks_for_seed = Arc::clone(&tasks);
+    let tasks_for_scheduler = Arc::clone(&tasks);
     let engine = Arc::new(crate::core::acquisition::WorkEngine::new(
         Arc::new(registry),
         Arc::new(downloader),
@@ -255,7 +259,30 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
 
     spawn_progress_forwarder(handle.clone(), Arc::clone(&engine));
     spawn_entry_forwarder(handle.clone(), Arc::clone(&engine));
+    let engine_for_scheduler = Arc::clone(&engine);
     app.manage(engine);
+
+    // T 3.6 (FR-SC-02/03/05): the scheduler loop — Interval and Idle
+    // triggers with the TSK-03 merge and TSK-04 drop. Started *after*
+    // the crash sweep and the engine assembly: the sweep has closed
+    // every non-terminal run (a fresh trigger cannot coalesce onto a
+    // zombie, TSK-02), and the engine is reachable for its `spawn_run`
+    // calls. The clock is the real tokio/anchor pair; the idle
+    // predicate is the always-true stand-in (恒真 = 非闲时约束) until
+    // T 3.7 injects the real key/mouse + CPU sampler; the breaker
+    // table rides along so every evaluation pass publishes 挂账 1's
+    // cooldown bindings (one scheduling period per platform).
+    // Managed so the T 3.8 task-edit surfaces can `kick` it for
+    // FR-SC-07-A1's immediate next_run_at recompute.
+    let scheduler = crate::core::scheduler::Scheduler::new(
+        Arc::clone(&engine_for_scheduler),
+        tasks_for_scheduler,
+        Arc::new(crate::core::scheduler::TokioScheduleClock::new()),
+        Arc::new(crate::core::scheduler::AlwaysIdle),
+        Some(Arc::clone(engine_for_scheduler.breakers())),
+        crate::core::scheduler::SchedulerConfig::default(),
+    );
+    app.manage(crate::core::scheduler::Scheduler::start(scheduler));
     Ok(())
 }
 

@@ -103,7 +103,10 @@ rustls = { version = "~0.23", default-features = false, features = ["ring"] }
 #   - "sync"    → mpsc progress channel (FB-01 throttled events).
 # tokio itself is already in the dependency tree through tauri, so this
 # only turns feature flags on — no new crates enter the lock.
-tokio = { version = "~1.53", features = ["fs", "io-util", "time", "sync"] }
+# "macros" joined with T 3.6: the scheduler loop races its deadline
+# sleep against the kick notification (`tokio::select!`). tokio-macros
+# is already in the lock, so no new crates enter the tree.
+tokio = { version = "~1.53", features = ["fs", "io-util", "time", "sync", "macros"] }
 
 # Derive-only helper for the storage error enum: user-readable Display
 # messages with the underlying rusqlite failure kept in the `source` chain.
@@ -222,8 +225,14 @@ tauri = { version = "~2.11", features = ["test"] }
 #   - "time"            → trickle/hang injection sleeps;
 #   - "test-util"       → the paused clock for deterministic watchdog /
 #     progress-throttle unit tests (`#[tokio::test(start_paused = true)]`).
+# T 3.6 adds "rt-multi-thread" for the throttle gate's TOCTOU regression
+# test: the race window sits inside GatePermit::drop's synchronous tail,
+# which tasks on a single-threaded runtime can never interleave with.
+# Already resolved in the lock through tauri's own tokio usage, so this
+# entry turns a feature flag on without adding crates.
 tokio = { version = "~1.53", features = [
     "rt",
+    "rt-multi-thread",
     "macros",
     "net",
     "io-util",
