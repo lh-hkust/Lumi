@@ -154,6 +154,39 @@
       "title": "Your library is empty",
       "guidance": "Paste a work link to start collecting. Douyin share links are supported: v.douyin.com short links and www.douyin.com/video/ work links."
     },
+    "browse": {
+      "title": "Library browse",
+      "search_placeholder": "Search title / author / description…",
+      "filter_all": "All",
+      "filter_platform": "Platform",
+      "filter_author": "Author",
+      "filter_mode": "Mode",
+      "filter_type": "Type",
+      "mode_post": "Posts",
+      "mode_like": "Likes",
+      "mode_collect": "Collections",
+      "view_grid": "Grid view",
+      "view_list": "List view",
+      "count": "{{total}} works",
+      "loading_more": "Loading…",
+      "load_failed": "Could not read the library. Please retry.",
+      "retry": "Retry",
+      "no_results": {
+        "title": "No matching works",
+        "clear": "Clear filters"
+      },
+      "empty": {
+        "restore": "Restore from an existing library folder",
+        "restore_hint": "Import & restore arrives in a later version"
+      },
+      "skeleton_label": "Loading the library",
+      "platform": {
+        "douyin": "Douyin",
+        "tiktok": "TikTok",
+        "wechat": "Channels",
+        "fixture": "fixture"
+      }
+    },
     "toast": {
       "collected": "Collected · {{title}}",
       "open_folder": "Open folder",

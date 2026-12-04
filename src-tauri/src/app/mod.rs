@@ -54,6 +54,9 @@ pub fn run() {
             crate::ui::acquisition::reveal_path,
             #[cfg(debug_assertions)]
             crate::ui::acquisition::dev_inject_smart_bar_url,
+            crate::ui::library::query_library,
+            crate::ui::library::library_facets,
+            crate::ui::library::read_library_file,
             crate::ui::account::open_login_window,
             crate::ui::account::list_accounts
         ])
@@ -113,10 +116,14 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
 
     let settings = crate::storage::settings::SettingsStore::open(&db_path)?;
     let library_root = crate::storage::library::resolve_library_root(&settings, &default_root)?;
-    let library = crate::storage::library::LibraryStore::new(
+    let library = Arc::new(crate::storage::library::LibraryStore::new(
         crate::storage::database::Database::open(&db_path)?,
         library_root,
-    )?;
+    )?);
+    // T 2.8: the browse/search commands share the engine's store — the
+    // same `Arc<LibraryStore>`, so registrations and queries observe one
+    // SQLite truth (WAL, concurrent connections being the mode here).
+    app.manage(Arc::clone(&library));
     let options_source = crate::core::acquisition::SettingsOptionsSource::new(settings);
     // T 2.1: the task-model store (task/run/run_item) — its own
     // connection on the same database file (WAL; the same mode the
@@ -138,14 +145,33 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
     }
     let downloader = crate::storage::download::StreamingDownloader::new(Default::default())?;
 
+    // T 2.8's dev library seed (LUMICATCH_DEV_LIBRARY_SEED=<n>, fixture
+    // lane on): deterministic browse data for the L4 screenshots. Runs
+    // synchronously here on purpose — setup completes before the webview
+    // loads, so the first mount's query already sees the seeded library
+    // (no race for the screenshot drive). Dev-only; a no-op when the
+    // library already holds the requested count.
+    if fixture::enabled() {
+        if let Ok(requested) = std::env::var("LUMICATCH_DEV_LIBRARY_SEED") {
+            if let Ok(count) = requested.trim().parse::<usize>() {
+                let seeder = Arc::clone(&library);
+                tauri::async_runtime::block_on(async move {
+                    tokio::task::spawn_blocking(move || fixture::seed_library(&seeder, count)).await
+                })
+                .expect("the dev seed task joins");
+            }
+        }
+    }
+
     let engine = Arc::new(crate::core::acquisition::WorkEngine::new(
         Arc::new(registry),
         Arc::new(downloader),
-        Arc::new(library),
+        library,
         Arc::new(options_source),
         tasks,
     ));
     spawn_progress_forwarder(handle.clone(), Arc::clone(&engine));
+    spawn_entry_forwarder(handle.clone(), Arc::clone(&engine));
     app.manage(engine);
     Ok(())
 }
@@ -251,6 +277,36 @@ fn spawn_progress_forwarder<R: Runtime>(
             match snapshots.recv().await {
                 Ok(snapshot) => {
                     let _ = app.emit("run_progress", &snapshot);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+/// Relays the engine's created-library-entry announcements into
+/// `library_entry_created` Tauri events (the feedback spec §5 domain
+/// event name; T 2.8 — Phase 1 defined no such event, so this bridge is
+/// where it is born: the pipeline announces on the engine's channel at
+/// the registration point, this forwarder is the single hop to the UI).
+///
+/// Broadcast semantics mirror the progress relay: a consumer falling
+/// behind skips the missed announcements (the UI's listener re-queries
+/// SQLite through the browse API on the next one, so a gap self-heals);
+/// only the channel's close ends the relay. No second throttle here —
+/// the events are already one-per-created-entry, and the consumer's
+/// 节流批量刷新 is the batching the spec's row names.
+fn spawn_entry_forwarder<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    engine: Arc<crate::core::acquisition::WorkEngine>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut entries = engine.subscribe_library_entries();
+        loop {
+            match entries.recv().await {
+                Ok(payload) => {
+                    let _ = app.emit("library_entry_created", &payload);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

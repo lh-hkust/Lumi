@@ -629,6 +629,54 @@ async fn full_chain_lands_all_three_layers() {
     }
 }
 
+/// T 2.8: the registration point announces `library_entry_created` on
+/// the engine's channel — exactly one announcement for a created entry,
+/// and none for the idempotent re-run (`Skipped` means no new card
+/// exists to announce). The app wiring relays this channel into the
+/// Tauri event of the same name; this pins the payload at the source.
+#[tokio::test]
+async fn library_entry_created_is_announced_once_per_created_registration() {
+    let harness = harness("t28-entry-event", w001_routes()).await;
+    let mut snapshots = harness.engine.subscribe();
+    let mut entries = harness.engine.subscribe_library_entries();
+
+    let run_id = harness
+        .engine
+        .start_single_work("pipe://work/w-001", None)
+        .await
+        .expect("the run starts");
+    let (terminal, _seen) = run_to_terminal(&mut snapshots, run_id).await;
+    assert_eq!(
+        terminal.outcome.expect("done carries the outcome").register,
+        "created"
+    );
+
+    // The announcement precedes the terminal snapshot (it fires inside
+    // execute, before hub.finish) — so it is already queued here.
+    let announced = tokio::time::timeout(Duration::from_secs(2), entries.recv())
+        .await
+        .expect("the announcement arrives")
+        .expect("the channel is open");
+    assert_eq!(announced.platform, "pipe");
+    assert_eq!(announced.work_id, "w-001");
+
+    // The idempotent repeat: `Skipped`, and no second announcement.
+    let mut snapshots = harness.engine.subscribe();
+    let run_id = harness
+        .engine
+        .start_single_work("pipe://work/w-001", None)
+        .await
+        .expect("the repeat run starts");
+    let (terminal, _seen) = run_to_terminal(&mut snapshots, run_id).await;
+    assert_eq!(
+        terminal.outcome.expect("done carries the outcome").register,
+        "skipped"
+    );
+    if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(300), entries.recv()).await {
+        panic!("a skipped re-registration must not announce");
+    }
+}
+
 /// FR-DL-01-A1 (pipeline level): the douyin short-link fixture resolves
 /// through the registry + the pipeline entry within the 1s budget —
 /// kind and work id recorded on the run — over the same local 302 mock

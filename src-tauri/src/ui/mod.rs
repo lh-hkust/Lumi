@@ -11,10 +11,12 @@
 //! queries — `acquisition`); T 1.9 adds the smart-bar trio
 //! (`preview_work` / `preview_naming` / `reveal_path` — `acquisition`)
 //! and the account login pair (`open_login_window` / `list_accounts` —
-//! `account`).
+//! `account`); T 2.8 adds the library browse trio (`query_library` /
+//! `library_facets` / `read_library_file` — `library`).
 
 pub mod account;
 pub mod acquisition;
+pub mod library;
 pub mod logging;
 pub mod settings;
 pub mod tray;

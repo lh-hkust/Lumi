@@ -52,6 +52,13 @@ const MAX_RETAINED_RUNS: usize = 32;
 /// design (see the module docs).
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
+/// The created-entry announcements' channel capacity. Registration is a
+/// low-rate stream (one event per actually-created entry, batch runs
+/// included), so a shallow channel suffices; a lagging consumer's
+/// correct behavior is to skip and re-query SQLite anyway (see the
+/// engine wiring's forwarder).
+const ENTRY_CHANNEL_CAPACITY: usize = 64;
+
 // ---------------------------------------------------------------------------
 // Status and snapshots
 // ---------------------------------------------------------------------------
@@ -201,6 +208,28 @@ impl WorkRun {
 }
 
 // ---------------------------------------------------------------------------
+// The library-entry announcement (T 2.8)
+// ---------------------------------------------------------------------------
+
+/// The `library_entry_created` domain event's payload (feedback §5's
+/// 收藏库新卡片 row): the identity of one newly registered library
+/// entry, announced at the registration point — the moment the three
+/// storage layers agree (INV-LIB-05 step 5's commit).
+///
+/// The payload is the identity, not the entry: the UI's listener
+/// re-queries SQLite through the browse API (节流批量刷新 — the refresh is
+/// batched and throttled on the consumer side), so a missed announcement
+/// self-heals on the next one. `Skipped`/`Conflict` outcomes announce
+/// nothing — no new card exists for them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LibraryEntryCreated {
+    /// The created entry's platform — identity half of INV-LIB-01.
+    pub platform: String,
+    /// The created entry's work id.
+    pub work_id: String,
+}
+
+// ---------------------------------------------------------------------------
 // The run table + event hub
 // ---------------------------------------------------------------------------
 
@@ -210,6 +239,8 @@ impl WorkRun {
 pub(crate) struct RunHub {
     inner: Mutex<RunTable>,
     events: broadcast::Sender<WorkRunSnapshot>,
+    /// The `library_entry_created` announcements (T 2.8).
+    entries: broadcast::Sender<LibraryEntryCreated>,
 }
 
 struct RunTable {
@@ -222,18 +253,33 @@ impl RunHub {
     /// An empty hub.
     pub(crate) fn new() -> Self {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
+        let (entries, _) = broadcast::channel(ENTRY_CHANNEL_CAPACITY);
         Self {
             inner: Mutex::new(RunTable {
                 runs: HashMap::new(),
                 order: VecDeque::new(),
             }),
             events,
+            entries,
         }
     }
 
     /// Subscribes to every state snapshot (progress events).
     pub fn subscribe(&self) -> broadcast::Receiver<WorkRunSnapshot> {
         self.events.subscribe()
+    }
+
+    /// Subscribes to every created-library-entry announcement (the
+    /// `library_entry_created` domain event, T 2.8) — the channel the
+    /// app wiring forwards into the Tauri event of the same name.
+    pub fn subscribe_entries(&self) -> broadcast::Receiver<LibraryEntryCreated> {
+        self.entries.subscribe()
+    }
+
+    /// Announces one created library entry — sent by the pipeline at
+    /// the registration point, only on a `Created` outcome.
+    pub(crate) fn announce_entry(&self, payload: LibraryEntryCreated) {
+        let _ = self.entries.send(payload);
     }
 
     /// One run's snapshot; `None` for an unknown (or evicted) id.
@@ -395,6 +441,13 @@ impl WorkEngine {
     /// IPC layer forwards as `run_progress` events).
     pub fn subscribe(&self) -> broadcast::Receiver<WorkRunSnapshot> {
         self.hub.subscribe()
+    }
+
+    /// Subscribes to the created-library-entry announcements (the
+    /// channel the app wiring forwards as `library_entry_created`
+    /// Tauri events — T 2.8's library auto-refresh feed).
+    pub fn subscribe_library_entries(&self) -> broadcast::Receiver<LibraryEntryCreated> {
+        self.hub.subscribe_entries()
     }
 
     /// The configured library root — the base the IPC layer resolves

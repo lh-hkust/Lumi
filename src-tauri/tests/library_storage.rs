@@ -92,6 +92,7 @@ fn sample_input(files: Vec<RegisterFile>) -> RegisterInput {
         work_id: "7331203341890049058".to_string(),
         author_name: "创作者昵称".to_string(),
         author_id: Some("MS4wLjABAAAA".to_string()),
+        title: Some("作品标题".to_string()),
         description: Some("作品描述 😀".to_string()),
         published_at: Some(1_707_292_800),
         media_type: WorkKind::Video,

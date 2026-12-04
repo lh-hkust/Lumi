@@ -74,7 +74,9 @@ use tokio::sync::mpsc;
 
 use crate::core::acquisition::error::{DiskError, PipelineError};
 use crate::core::acquisition::options::{DownloadOptions, QualityChoice};
-use crate::core::acquisition::state::{ParsedTargetDto, RunHub, RunId, WorkOutcome, WorkStatus};
+use crate::core::acquisition::state::{
+    LibraryEntryCreated, ParsedTargetDto, RunHub, RunId, WorkOutcome, WorkStatus,
+};
 use crate::core::acquisition::task::{ItemState, RunLedger};
 use crate::platform::contract::{
     MediaKind, MediaResource, TargetKind, TargetRef, WorkId, WorkMeta, WorkType,
@@ -439,6 +441,17 @@ impl SingleWorkPipeline {
         let register = self
             .register(&meta, files, plan.actual_quality.clone(), plan.watermarked)
             .await?;
+        if register == RegisterOutcome::Created {
+            // T 2.8: the `library_entry_created` domain event (feedback
+            // §5), announced at the registration point — the moment the
+            // three layers agree. Phase 1 defined no such event; this is
+            // the emit site the library browse's auto-refresh listens
+            // to. `Skipped`/`Conflict` announce nothing (no new card).
+            self.hub.announce_entry(LibraryEntryCreated {
+                platform: meta.platform.as_str().to_owned(),
+                work_id: meta.work_id.as_str().to_owned(),
+            });
+        }
         let outcome = WorkOutcome {
             register: register_code(register),
             actual_quality: plan.actual_quality.clone(),
@@ -855,6 +868,7 @@ fn register_input(
         work_id: meta.work_id.as_str().to_owned(),
         author_name: meta.author.nickname.clone(),
         author_id: Some(meta.author.author_id.as_str().to_owned()),
+        title: meta.title.clone(),
         description: meta.description.clone(),
         published_at: meta.published_at,
         media_type: work_kind(meta.work_type),

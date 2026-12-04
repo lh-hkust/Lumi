@@ -25,6 +25,8 @@ import { AppProgress } from "@/components/app/app-progress";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import { AppSwitch } from "@/components/app/app-switch";
 import { AppToast } from "@/components/app/app-toast";
+import { LibraryBrowser } from "@/components/library-browser";
+import { typeKey } from "@/lib/library";
 import {
   formatBytes,
   initialJourneyState,
@@ -48,12 +50,14 @@ import {
   type PreviewCard,
 } from "@/lib/acquisition";
 
-// The library page (T 1.9 / J1): the home page — the resident smart bar,
-// the inline preview card, the config drawer, the in-progress entries,
-// the completion toast, and the "recent additions" grid (M1: the runs
-// this session landed; the full library browse is Phase 2). The journey's
-// state transitions live in the pure reducer (`src/lib/journey-state.ts`)
-// — this page is the event wiring: IPC in, events out.
+// The library page (T 1.9 / J1 → T 2.8): the home page — the resident
+// smart bar, the inline preview card, the config drawer, the
+// in-progress entries, the completion toast (all J1, M1-accepted, kept
+// intact), plus the full library browse below (T 2.8: filters, search,
+// the dual view, the windowed 1000-entry grid — `LibraryBrowser`). The
+// journey's state transitions live in the pure reducer
+// (`src/lib/journey-state.ts`); the browse's in its own
+// (`src/lib/library-browse-state.ts`) — this page composes the two.
 
 /** The quality select's fixed choices (the engine accepts any label). */
 const QUALITY_VALUES = ["highest", "1080p", "720p", "540p"] as const;
@@ -88,17 +92,8 @@ function errorKey(code: string): (typeof ERROR_KEYS)[keyof typeof ERROR_KEYS] {
   return ERROR_KEYS[code as keyof typeof ERROR_KEYS] ?? "errors.network";
 }
 
-/** The work types → type-badge locale keys. */
-const TYPE_KEYS = {
-  video: "library.type.video",
-  image_gallery: "library.type.image_gallery",
-  image: "library.type.image",
-} as const;
-
-/** The locale key of a work-type badge. */
-function typeKey(workType: string): (typeof TYPE_KEYS)[keyof typeof TYPE_KEYS] {
-  return TYPE_KEYS[workType as keyof typeof TYPE_KEYS] ?? "library.type.video";
-}
+/** The work types → type-badge locale keys live in `src/lib/library.ts`
+ * (shared with the browse cards). */
 
 /** The non-terminal run phases → locale keys (downloading interpolates). */
 const PHASE_KEYS = {
@@ -312,12 +307,15 @@ export function LibraryPage() {
 
   const activeRows = state.runs.filter((run) => !isTerminalStatus(run.status));
   const failedRows = state.runs.filter((run) => run.status.phase === "failed");
-  const recentRuns = state.runs.filter((run) => run.status.phase === "done").reverse();
   const detailsRun = state.runs.find((run) => run.run_id === detailsRunId) ?? null;
 
   return (
-    <section className="flex flex-1 flex-col overflow-y-auto">
-      <div className="flex flex-col gap-4 p-6">
+    <section className="flex h-full flex-col">
+      {/* — the journey region (J1, M1-accepted, behavior unchanged) —
+          smart bar + preview card + drawer + run rows; bounded above so
+          the browse region keeps a working viewport (the drawer-open
+          extreme scrolls in place). — */}
+      <div className="flex max-h-[calc(100%-13rem)] shrink-0 flex-col gap-4 overflow-y-auto p-6 pb-2">
         {/* — the resident smart bar (IA §1) — */}
         <div className="flex flex-col gap-2">
           <div className="flex gap-2">
@@ -376,7 +374,7 @@ export function LibraryPage() {
         </div>
 
         {/* — the in-progress entries (the preview cards this page turned
-            into runs; the tasks page owns the full history in Phase 2) — */}
+            into runs; the tasks page owns the full history) — */}
         {activeRows.length > 0 || failedRows.length > 0 ? (
           <div className="flex flex-col gap-2">
             {activeRows.map((run) => (
@@ -387,21 +385,15 @@ export function LibraryPage() {
             ))}
           </div>
         ) : null}
+      </div>
 
-        {/* — the "recent additions" grid (M1: this session's landed
-            works; the persisted library browse is Phase 2) — */}
-        <div className="flex flex-col gap-3">
-          <h2 className="text-sm font-semibold tracking-wide">{t("library.recent")}</h2>
-          {recentRuns.length === 0 ? (
-            <EmptyLibrary />
-          ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-3">
-              {recentRuns.map((run) => (
-                <RecentCard key={run.run_id} run={run} onOpen={() => setDetailsRunId(run.run_id)} />
-              ))}
-            </div>
-          )}
-        </div>
+      {/* — the browse region (T 2.8, FR-LB-04/05): the persisted
+          library (filters + search + the dual view + the windowed
+          grid + the library_entry_created auto-refresh); default
+          order: most-recent-first (newest registration first). — */}
+      <div className="flex min-h-0 flex-1 flex-col gap-2 px-6 pb-6">
+        <h2 className="text-sm font-semibold tracking-wide">{t("library.recent")}</h2>
+        <LibraryBrowser />
       </div>
 
       {/* — the completion toasts (J1 step 3), corner stack — */}
@@ -638,53 +630,6 @@ function FailedRow({ run, onRetry }: { run: RunView; onRetry: () => void }) {
           {t("library.run.retry")}
         </AppButton>
       </div>
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
-// The recent grid + empty state
-// ---------------------------------------------------------------------------
-
-/** One landed work card in the "recent additions" grid. */
-function RecentCard({ run, onOpen }: { run: RunView; onOpen: () => void }) {
-  const { t } = useTranslation();
-  const card = run.card;
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className="bg-card text-card-foreground shadow-elevation-1 hover:bg-accent/50 flex flex-col gap-2 rounded-lg border p-2 text-left transition-colors"
-    >
-      {card?.cover_url ? (
-        <img
-          src={card.cover_url}
-          alt=""
-          className="bg-secondary aspect-square w-full rounded-md object-cover"
-          loading="lazy"
-        />
-      ) : (
-        <div className="bg-secondary aspect-square w-full rounded-md" aria-hidden="true" />
-      )}
-      <p className="line-clamp-2 text-sm leading-snug font-medium">{runDisplayName(run)}</p>
-      <div className="flex items-center justify-between gap-1">
-        <span className="text-muted-foreground truncate text-xs">
-          {card?.author_nickname ?? ""}
-        </span>
-        {card ? <AppBadge>{t(typeKey(card.work_type))}</AppBadge> : null}
-      </div>
-    </button>
-  );
-}
-
-/** The empty-library state (feedback §3): one guidance line + the
- * supported link formats — no illustration stacks. */
-function EmptyLibrary() {
-  const { t } = useTranslation();
-  return (
-    <div className="bg-secondary/40 flex flex-col items-start gap-1.5 rounded-lg border border-dashed p-6">
-      <p className="text-sm font-medium">{t("library.empty.title")}</p>
-      <p className="text-muted-foreground text-sm">{t("library.empty.guidance")}</p>
     </div>
   );
 }

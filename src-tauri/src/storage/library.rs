@@ -175,6 +175,13 @@ pub struct RegisterInput {
     /// The author's platform-side id (douyin: sec_uid); `None` when the
     /// platform reports no author id.
     pub author_id: Option<String>,
+    /// The work's display title (T 1.1 `WorkMeta.title`) — the field the
+    /// browse card renders and FR-LB-05's keyword search matches.
+    /// Additive in T 2.8 (migration 005): rows predating it hold `None`.
+    /// Refreshable metadata, deliberately outside
+    /// [`LibraryEntry::same_registration`] (a re-registration with a
+    /// refreshed title stays `Skipped`, same ruling as migration 003).
+    pub title: Option<String>,
     /// The work's description text.
     pub description: Option<String>,
     /// Unix-epoch seconds of publication; `None` when unknown. Drives
@@ -252,6 +259,11 @@ pub struct LibraryEntry {
     pub author_name: String,
     /// The author's platform-side id.
     pub author_id: Option<String>,
+    /// The work's display title (migration 005); `None` for rows that
+    /// predate the column — the browse fallback then renders the
+    /// description (or work id) and search simply matches the remaining
+    /// fields.
+    pub title: Option<String>,
     /// The work's description text.
     pub description: Option<String>,
     /// Unix-epoch seconds of publication.
@@ -426,6 +438,20 @@ pub enum LibraryError {
     /// poisoned.
     #[error("the manifest lock was poisoned by an earlier failure")]
     Poisoned,
+
+    /// A file read exceeded the thumbnail lane's size cap.
+    #[error(
+        "the file {path} is {size} bytes, over the {max}-byte read cap — it is not \\
+         thumbnail-sized material"
+    )]
+    FileTooLarge {
+        /// The offending file path.
+        path: PathBuf,
+        /// The size the disk reported.
+        size: u64,
+        /// The cap the reader enforces.
+        max: u64,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -612,6 +638,7 @@ impl LibraryStore {
             work_id: input.work_id.clone(),
             author_name: input.author_name.clone(),
             author_id: input.author_id.clone(),
+            title: input.title.clone(),
             description: input.description.clone(),
             published_at: input.published_at,
             media_type: input.media_type,
@@ -700,17 +727,18 @@ impl LibraryStore {
             let inserted = transaction
                 .execute(
                     "INSERT INTO library_entry (
-                             platform, work_id, author_name, author_id, description,
+                             platform, work_id, author_name, author_id, title, description,
                              published_at, media_type, raw_json, files, mode,
                              account_id, run_id, external, recorded_at,
                              actual_quality, watermarked
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0, ?13, ?14, ?15)
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?14, ?15, ?16)
                          ON CONFLICT (platform, work_id) DO NOTHING",
                     params![
                         entry.platform,
                         entry.work_id,
                         entry.author_name,
                         entry.author_id,
+                        entry.title,
                         entry.description,
                         entry.published_at,
                         entry.media_type.code(),
@@ -771,6 +799,108 @@ impl LibraryStore {
             rows.into_iter().map(EntryRow::decode).collect()
         })
     }
+
+    // -----------------------------------------------------------------------
+    // T 2.8 — the browse/search query surface (FR-LB-04/05)
+    // -----------------------------------------------------------------------
+
+    /// Queries the library for the browse page (FR-LB-04/05): the
+    /// platform / author / mode / work-type filters, the
+    /// title/author/description keyword search, and offset pagination —
+    /// all AND-composable (筛选与搜索可叠加). Every user-supplied value
+    /// travels as a bound parameter (parameterized SQL only, never
+    /// concatenated; see [`query_library`]).
+    ///
+    /// Order is "最近添加" — registration order, newest first
+    /// (`ORDER BY rowid DESC`): `rowid` is strictly increasing per
+    /// committed registration (see `list_entries`), so the newest entry
+    /// is always first and the order is stable across pages.
+    pub fn query_library(&self, query: &LibraryQuery) -> Result<LibraryPage, LibraryError> {
+        self.db.with_conn(|conn| query_library(conn, query))
+    }
+
+    /// The browse filter facets: the distinct platforms and authors the
+    /// dropdowns list (FR-LB-04's 平台/作者 filter inputs). Modes and work
+    /// types are the fixed code sets the UI renders statically.
+    pub fn library_facets(&self) -> Result<LibraryFacets, LibraryError> {
+        self.db.with_conn(library_facets)
+    }
+
+    /// Admits one root-relative path for reading (T 2.8's thumbnail
+    /// service): resolves it against the library root, canonicalizes
+    /// both, and enforces INV-LIB-02's inside-the-root rule — the same
+    /// boundary every path-facing surface enforces against untrusted
+    /// renderer input. The returned guard is the only way the caller can
+    /// read the admitted file ([`LibraryFileGuard::read_capped`]).
+    pub fn open_file_guard(&self, relative: &str) -> Result<LibraryFileGuard, LibraryError> {
+        let root = self
+            .library_root
+            .canonicalize()
+            .map_err(|source| LibraryError::FileStat {
+                path: self.library_root.clone(),
+                source,
+            })?;
+        let joined = root.join(relative.trim_start_matches(['/', '\\']));
+        let target = joined
+            .canonicalize()
+            .map_err(|source| match source.kind() {
+                io::ErrorKind::NotFound => LibraryError::FileMissing { path: joined },
+                _ => LibraryError::FileStat {
+                    path: joined,
+                    source,
+                },
+            })?;
+        if !target.starts_with(&root) {
+            return Err(LibraryError::FileOutsideRoot {
+                path: target,
+                root: self.library_root.clone(),
+            });
+        }
+        Ok(LibraryFileGuard { target })
+    }
+}
+
+/// A read the library admitted: one canonical path that resolved inside
+/// the library root, constructed only by
+/// [`LibraryStore::open_file_guard`]. Holds no data — the capping read
+/// happens on demand.
+#[derive(Debug)]
+pub struct LibraryFileGuard {
+    /// The canonical absolute path to read.
+    target: PathBuf,
+}
+
+impl LibraryFileGuard {
+    /// Reads the admitted file, refusing anything over `max_bytes` —
+    /// the thumbnail lane's cap; a mislabeled megabyte-scale request
+    /// answers a readable refusal instead of an inlined payload.
+    pub fn read_capped(&self, max_bytes: u64) -> Result<Vec<u8>, LibraryError> {
+        let metadata = fs::metadata(&self.target).map_err(|source| match source.kind() {
+            io::ErrorKind::NotFound => LibraryError::FileMissing {
+                path: self.target.clone(),
+            },
+            _ => LibraryError::FileStat {
+                path: self.target.clone(),
+                source,
+            },
+        })?;
+        if !metadata.is_file() {
+            return Err(LibraryError::FileMissing {
+                path: self.target.clone(),
+            });
+        }
+        if metadata.len() > max_bytes {
+            return Err(LibraryError::FileTooLarge {
+                path: self.target.clone(),
+                size: metadata.len(),
+                max: max_bytes,
+            });
+        }
+        fs::read(&self.target).map_err(|source| LibraryError::FileStat {
+            path: self.target.clone(),
+            source,
+        })
+    }
 }
 
 /// The result of [`LibraryStore::rebuild_manifest`].
@@ -784,15 +914,303 @@ pub struct RebuildReport {
 }
 
 // ---------------------------------------------------------------------------
+// T 2.8 — the browse/query DTOs (FR-LB-04/05)
+// ---------------------------------------------------------------------------
+
+/// One browse/query request. The filter fields hold the stored codes
+/// (`platform` free text, `author_id` as stored, `mode` one of
+/// `post`/`like`/collect`, `media_type` one of `video`/`image_gallery`/
+/// `image`) — an unknown code simply matches nothing, which is the
+/// correct answer for a filter the library cannot satisfy. `search` is
+/// the raw keyword; [`sanitize_query`] trims and blanks it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct LibraryQuery {
+    /// The platform filter (`douyin`, …); `None` = all platforms.
+    pub platform: Option<String>,
+    /// The author filter by stored author id; `None` = all authors.
+    pub author_id: Option<String>,
+    /// The ListMode filter's code (`post`/`like`/`collect`); `None` = all.
+    pub mode: Option<String>,
+    /// The work-type filter's code (`video`/`image_gallery`/`image`);
+    /// `None` = all.
+    pub media_type: Option<String>,
+    /// The keyword searched over title / author name / description;
+    /// `None` (or blank after trim) = no search.
+    pub search: Option<String>,
+    /// The page's zero-based row offset ( [`sanitize_query`] clamps it
+    /// at 0).
+    pub offset: i64,
+    /// The page size (clamped to 1..=[`LIBRARY_QUERY_MAX_LIMIT`] by
+    /// [`sanitize_query`]).
+    pub limit: i64,
+}
+
+/// The largest page one query may return — the lazy-load stride's cap.
+/// The windowed renderer only ever shows ~tens of rows; 200 rows a page
+/// keeps the DTO payload small while covering many screens of scroll.
+pub const LIBRARY_QUERY_MAX_LIMIT: i64 = 200;
+
+impl LibraryQuery {
+    /// The canonical sanitized copy: blank filters become `None`, the
+    /// keyword is trimmed, `offset` floors at 0, and `limit` clamps to
+    /// `1..=LIBRARY_QUERY_MAX_LIMIT`. Every query path
+    /// ([`LibraryStore::query_library`]) runs this first, so the bound
+    /// values are always the normalized ones.
+    pub fn sanitized(&self) -> Self {
+        let blank_to_none = |value: &Option<String>| match value {
+            Some(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
+            _ => None,
+        };
+        Self {
+            platform: blank_to_none(&self.platform),
+            author_id: blank_to_none(&self.author_id),
+            mode: blank_to_none(&self.mode),
+            media_type: blank_to_none(&self.media_type),
+            search: blank_to_none(&self.search),
+            offset: self.offset.max(0),
+            limit: self.limit.clamp(1, LIBRARY_QUERY_MAX_LIMIT),
+        }
+    }
+}
+
+/// One library entry's browse projection — everything the cards and list
+/// rows render, minus the audit-only `raw_json` (never leaves storage)
+/// and with the enums as their stable codes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LibraryEntryDto {
+    /// The platform identifier — identity half of INV-LIB-01.
+    pub platform: String,
+    /// The work's platform-side id — identity half of INV-LIB-01.
+    pub work_id: String,
+    /// The author's display name at collection time.
+    pub author_name: String,
+    /// The author's platform-side id.
+    pub author_id: Option<String>,
+    /// The work's display title (migration 005); `None` for pre-005 rows.
+    pub title: Option<String>,
+    /// The work's description text.
+    pub description: Option<String>,
+    /// Unix-epoch seconds of publication.
+    pub published_at: Option<i64>,
+    /// The content shape's stable code.
+    pub media_type: String,
+    /// The registration-source list mode's code.
+    pub mode: Option<String>,
+    /// Registration time (RFC3339 UTC) — byte-identical to the Manifest
+    /// line's `recorded_at`.
+    pub recorded_at: String,
+    /// The work's files, root-relative — the source the card's thumbnail
+    /// (a `_cover.jpg` / first image) resolves against the library root.
+    pub files: Vec<StoredFile>,
+}
+
+impl From<&LibraryEntry> for LibraryEntryDto {
+    fn from(entry: &LibraryEntry) -> Self {
+        Self {
+            platform: entry.platform.clone(),
+            work_id: entry.work_id.clone(),
+            author_name: entry.author_name.clone(),
+            author_id: entry.author_id.clone(),
+            title: entry.title.clone(),
+            description: entry.description.clone(),
+            published_at: entry.published_at,
+            media_type: entry.media_type.code().to_owned(),
+            mode: entry.mode.map(|mode| mode.code().to_owned()),
+            recorded_at: entry.recorded_at.clone(),
+            files: entry.files.clone(),
+        }
+    }
+}
+
+/// One query's answer: the requested page plus the **total match count**
+/// under the same filters/search (the browse result counter — FR-LB-04's
+/// 结果计数 runs off this, not the page length).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LibraryPage {
+    /// The page's entries, newest registration first.
+    pub entries: Vec<LibraryEntryDto>,
+    /// Every entry matching the filters/search, independent of paging.
+    pub total: i64,
+    /// The sanitized offset actually used (echoed for the caller's
+    /// next-page arithmetic).
+    pub offset: i64,
+    /// The sanitized limit actually used.
+    pub limit: i64,
+}
+
+/// The browse filter dropdowns' option lists (FR-LB-04's 平台/作者).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LibraryFacets {
+    /// Every platform with at least one entry, ascending.
+    pub platforms: Vec<String>,
+    /// Every author with at least one entry and a known author id,
+    /// ascending by display name.
+    pub authors: Vec<AuthorFacet>,
+}
+
+/// One selectable author in the author filter.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AuthorFacet {
+    /// The stored author id (the filter value — names can collide).
+    pub author_id: String,
+    /// The author's display name (the filter label).
+    pub author_name: String,
+}
+
+/// One bound value of a composed browse query — the parameterized-SQL
+/// carrier (no user text ever reaches the SQL text itself).
+#[derive(Debug, Clone)]
+enum SqlValue {
+    /// A text parameter.
+    Text(String),
+    /// An integer parameter.
+    Int(i64),
+}
+
+impl rusqlite::ToSql for SqlValue {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        match self {
+            SqlValue::Text(text) => text.to_sql(),
+            SqlValue::Int(value) => value.to_sql(),
+        }
+    }
+}
+
+/// Builds the WHERE clause of a browse query: the fixed filter fragments
+/// AND-composed, with every value pushed as a bound [`SqlValue`]. An
+/// empty plan yields an empty clause (the bare `rowid DESC` listing).
+fn build_where(query: &LibraryQuery) -> (String, Vec<SqlValue>) {
+    let mut clauses: Vec<&'static str> = Vec::new();
+    let mut values: Vec<SqlValue> = Vec::new();
+    if let Some(platform) = &query.platform {
+        clauses.push("platform = ?");
+        values.push(SqlValue::Text(platform.clone()));
+    }
+    if let Some(author_id) = &query.author_id {
+        clauses.push("author_id = ?");
+        values.push(SqlValue::Text(author_id.clone()));
+    }
+    if let Some(mode) = &query.mode {
+        clauses.push("mode = ?");
+        values.push(SqlValue::Text(mode.clone()));
+    }
+    if let Some(media_type) = &query.media_type {
+        clauses.push("media_type = ?");
+        values.push(SqlValue::Text(media_type.clone()));
+    }
+    if let Some(keyword) = &query.search {
+        // FR-LB-05's field set: 标题/作者昵称/描述 (title / author_name /
+        // description) — one keyword matched against all three.
+        clauses.push("(title LIKE ? ESCAPE '\\' OR author_name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')");
+        let pattern = SqlValue::Text(format!("%{}%", escape_like(keyword)));
+        values.push(pattern.clone());
+        values.push(pattern.clone());
+        values.push(pattern);
+    }
+    let sql = if clauses.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", clauses.join(" AND "))
+    };
+    (sql, values)
+}
+
+/// Escapes a LIKE pattern's metacharacters (`\`, `%`, `_`) so the
+/// keyword matches itself literally under `ESCAPE '\'` — searching
+/// "100%" must not match everything.
+fn escape_like(keyword: &str) -> String {
+    let mut escaped = String::with_capacity(keyword.len());
+    for character in keyword.chars() {
+        if matches!(character, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+/// Runs one browse query (see [`LibraryStore::query_library`]). The
+/// count and the page share the same WHERE plan and bound values, so
+/// the reported total is exactly the filters/search's match count.
+fn query_library(conn: &Connection, query: &LibraryQuery) -> Result<LibraryPage, LibraryError> {
+    let query = query.sanitized();
+    let (where_sql, values) = build_where(&query);
+
+    let total: i64 = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM library_entry{where_sql}"),
+            rusqlite::params_from_iter(values.iter()),
+            |row| row.get(0),
+        )
+        .map_err(DbError::Query)?;
+
+    let mut page_values = values;
+    page_values.push(SqlValue::Int(query.limit));
+    page_values.push(SqlValue::Int(query.offset));
+    let listing = format!("{ENTRY_COLUMNS_SQL}{where_sql} ORDER BY rowid DESC LIMIT ? OFFSET ?");
+    let entries: Vec<LibraryEntryDto> = conn
+        .prepare(&listing)
+        .map_err(DbError::Query)?
+        .query_map(
+            rusqlite::params_from_iter(page_values.iter()),
+            EntryRow::from_row,
+        )
+        .map_err(DbError::Query)?
+        .collect::<rusqlite::Result<Vec<EntryRow>>>()
+        .map_err(DbError::Query)?
+        .into_iter()
+        .map(|row| row.decode().map(|entry| LibraryEntryDto::from(&entry)))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(LibraryPage {
+        entries,
+        total,
+        offset: query.offset,
+        limit: query.limit,
+    })
+}
+
+/// Reads the filter facets (see [`LibraryStore::library_facets`]).
+fn library_facets(conn: &Connection) -> Result<LibraryFacets, LibraryError> {
+    let mut statement = conn
+        .prepare("SELECT DISTINCT platform FROM library_entry ORDER BY platform")
+        .map_err(DbError::Query)?;
+    let platforms = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(DbError::Query)?
+        .collect::<rusqlite::Result<Vec<String>>>()
+        .map_err(DbError::Query)?;
+
+    let mut statement = conn
+        .prepare(
+            "SELECT DISTINCT author_id, author_name FROM library_entry \
+             WHERE author_id IS NOT NULL ORDER BY author_name, author_id",
+        )
+        .map_err(DbError::Query)?;
+    let authors = statement
+        .query_map([], |row| {
+            Ok(AuthorFacet {
+                author_id: row.get(0)?,
+                author_name: row.get(1)?,
+            })
+        })
+        .map_err(DbError::Query)?
+        .collect::<rusqlite::Result<Vec<AuthorFacet>>>()
+        .map_err(DbError::Query)?;
+
+    Ok(LibraryFacets { platforms, authors })
+}
+
+// ---------------------------------------------------------------------------
 // Row mapping
 // ---------------------------------------------------------------------------
 
-/// The shared column list of `library_entry`: the one-row lookup and
-/// the ordered listing both compose on it (the lookup appends its
-/// `WHERE`, the listing its `ORDER BY rowid` — the registration order;
-/// see `list_entries`).
+/// The shared column list of `library_entry`: the one-row lookup, the
+/// ordered listing, and the T 2.8 browse query all compose on it (the
+/// lookup appends its `WHERE`, the listings their `ORDER BY` — see
+/// `list_entries` / `query_library`).
 const ENTRY_COLUMNS_SQL: &str =
-    "SELECT platform, work_id, author_name, author_id, description, published_at, \
+    "SELECT platform, work_id, author_name, author_id, title, description, published_at, \
      media_type, raw_json, files, mode, account_id, run_id, external, recorded_at, \
      actual_quality, watermarked FROM library_entry";
 
@@ -803,6 +1221,7 @@ struct EntryRow {
     work_id: String,
     author_name: String,
     author_id: Option<String>,
+    title: Option<String>,
     description: Option<String>,
     published_at: Option<i64>,
     media_type: String,
@@ -818,25 +1237,26 @@ struct EntryRow {
 }
 
 impl EntryRow {
-    /// Reads one row of either query composed on [`ENTRY_COLUMNS_SQL`].
+    /// Reads one row of any query composed on [`ENTRY_COLUMNS_SQL`].
     fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
         Ok(Self {
             platform: row.get(0)?,
             work_id: row.get(1)?,
             author_name: row.get(2)?,
             author_id: row.get(3)?,
-            description: row.get(4)?,
-            published_at: row.get(5)?,
-            media_type: row.get(6)?,
-            raw_json: row.get(7)?,
-            files: row.get(8)?,
-            mode: row.get(9)?,
-            account_id: row.get(10)?,
-            run_id: row.get(11)?,
-            external: row.get(12)?,
-            recorded_at: row.get(13)?,
-            actual_quality: row.get(14)?,
-            watermarked: row.get(15)?,
+            title: row.get(4)?,
+            description: row.get(5)?,
+            published_at: row.get(6)?,
+            media_type: row.get(7)?,
+            raw_json: row.get(8)?,
+            files: row.get(9)?,
+            mode: row.get(10)?,
+            account_id: row.get(11)?,
+            run_id: row.get(12)?,
+            external: row.get(13)?,
+            recorded_at: row.get(14)?,
+            actual_quality: row.get(15)?,
+            watermarked: row.get(16)?,
         })
     }
 
@@ -869,6 +1289,7 @@ impl EntryRow {
             work_id: self.work_id,
             author_name: self.author_name,
             author_id: self.author_id,
+            title: self.title,
             description: self.description,
             published_at: self.published_at,
             media_type,
@@ -1057,6 +1478,7 @@ mod tests {
             work_id: "7331203341890049058".to_string(),
             author_name: "创作者昵称".to_string(),
             author_id: Some("MS4wLjABAAAA".to_string()),
+            title: Some("作品标题".to_string()),
             description: Some("作品描述".to_string()),
             published_at: Some(1_707_292_800),
             media_type: WorkKind::Video,
@@ -1101,6 +1523,7 @@ mod tests {
             .expect("the entry is registered");
         assert_eq!(entry.author_name, "创作者昵称");
         assert_eq!(entry.author_id.as_deref(), Some("MS4wLjABAAAA"));
+        assert_eq!(entry.title.as_deref(), Some("作品标题"));
         assert_eq!(entry.media_type, WorkKind::Video);
         assert_eq!(entry.mode, Some(ListMode::Post));
         assert!(!entry.external);

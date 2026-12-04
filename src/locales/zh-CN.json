@@ -133,6 +133,39 @@
       "title": "收藏库还是空的",
       "guidance": "粘贴一个作品链接开始收藏。支持抖音分享链接：v.douyin.com 短链与 www.douyin.com/video/ 作品链接。"
     },
+    "browse": {
+      "title": "收藏库浏览",
+      "search_placeholder": "搜索标题 / 作者 / 描述…",
+      "filter_all": "全部",
+      "filter_platform": "平台",
+      "filter_author": "作者",
+      "filter_mode": "模式",
+      "filter_type": "类型",
+      "mode_post": "作品",
+      "mode_like": "点赞",
+      "mode_collect": "收藏夹",
+      "view_grid": "网格视图",
+      "view_list": "列表视图",
+      "count": "共 {{total}} 个作品",
+      "loading_more": "加载中…",
+      "load_failed": "收藏库读取失败，请重试",
+      "retry": "重试",
+      "no_results": {
+        "title": "没有匹配的作品",
+        "clear": "清除筛选"
+      },
+      "empty": {
+        "restore": "从已有收藏目录恢复",
+        "restore_hint": "导入恢复将在后续版本提供"
+      },
+      "skeleton_label": "正在加载收藏库",
+      "platform": {
+        "douyin": "抖音",
+        "tiktok": "TikTok",
+        "wechat": "视频号",
+        "fixture": "fixture"
+      }
+    },
     "toast": {
       "collected": "已收藏 · {{title}}",
       "open_folder": "打开文件夹",
