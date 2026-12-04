@@ -44,6 +44,8 @@ pub fn run() {
             crate::ui::settings::set_setting,
             crate::ui::settings::get_setting_i64,
             crate::ui::settings::set_setting_i64,
+            crate::ui::settings::set_concurrency_limit,
+            crate::ui::settings::get_concurrency_limit,
             crate::ui::logging::get_log_directory,
             crate::ui::tray::refresh_tray_menu,
             crate::ui::acquisition::start_single_work,
@@ -122,6 +124,11 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
 
     let settings = crate::storage::settings::SettingsStore::open(&db_path)?;
     let library_root = crate::storage::library::resolve_library_root(&settings, &default_root)?;
+    // T 2.3 (TSK-05): the persisted concurrency limit, read before the
+    // settings handle moves into the options source — applied below,
+    // after the engine is assembled and before it is managed (no run
+    // can race the first adjustment).
+    let stored_concurrency = crate::core::acquisition::throttle::persisted_limit(&settings);
     let library = Arc::new(crate::storage::library::LibraryStore::new(
         crate::storage::database::Database::open(&db_path)?,
         library_root,
@@ -176,6 +183,20 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
         Arc::new(options_source),
         tasks,
     ));
+
+    // T 2.3 (TSK-05): apply the persisted concurrency limit before the
+    // engine becomes reachable — no run can race the first adjustment.
+    // A missing key keeps the default (3); a damaged or out-of-range
+    // row is tolerated the same way (the engine's own range authority
+    // is the only gate; the settings UI writes validated values).
+    if let Some(limit) = stored_concurrency {
+        if let Err(error) = engine.set_concurrency(limit) {
+            tracing::warn!(
+                %error,
+                "the stored concurrency limit was rejected; the default stands"
+            );
+        }
+    }
 
     // T 2.4 (TSK-17 崩溃恢复): the startup sweep runs *before* the engine
     // is managed — no IPC surface exists yet, so no zombie run can be

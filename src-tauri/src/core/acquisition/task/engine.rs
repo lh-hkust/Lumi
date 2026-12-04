@@ -37,6 +37,15 @@
 //! the item-level retry resumes via `Range` (TSK-18, landed with T 2.4)
 //! and a crashed process loses to the startup sweep (TSK-17,
 //! [`WorkEngine::recover_interrupted_state`]).
+//!
+//! T 2.3 adds the outer bound: every executor (fresh runs and item
+//! retries alike) parks on the engine's global concurrency gate
+//! (`throttle::ConcurrencyGate`, TSK-05, default 3, runtime-adjustable
+//! via [`WorkEngine::set_concurrency`]) before its first state
+//! transition — a queued run is one waiting for a slot. The engine also
+//! owns the per-platform breaker map (`throttle::PlatformBreakers`,
+//! TSK-11/12) the listing walk consults; see `throttle`'s module docs
+//! for the ladder, the circuit, and the `rate_limited` presentation.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -687,6 +696,15 @@ impl WorkEngine {
     /// Spawns a run's executor: the single-work pipeline driven by the
     /// run's ledger, with the run's cancellation flag. The flag is
     /// dropped from the engine's table when the executor finishes.
+    ///
+    /// T 2.3 (TSK-05): the executor parks on the global concurrency
+    /// gate **before** the pipeline marks the run `running` — the
+    /// `queued` state finally means "waiting for the gate" (§3.2's
+    /// 获得并发闸门 edge becomes a real wait). The permit is held for
+    /// the whole execution body; cancelling a gate-queued run is
+    /// refused by the state machine (`queued → cancelled` is not a
+    /// legal edge — the spec's own table), so a queued run always
+    /// reaches `running` first and cancels there.
     fn spawn_run_executor(
         &self,
         task_id: TaskId,
@@ -700,6 +718,7 @@ impl WorkEngine {
             registry: Arc::clone(&self.registry),
             downloader: Arc::clone(&self.downloader),
             library: Arc::clone(&self.library),
+            throttle: Arc::clone(&self.throttle),
             options,
             ledger: RunLedger::new(Arc::clone(&self.tasks), task_id, run_id),
             cancel,
@@ -711,7 +730,9 @@ impl WorkEngine {
             mode: crate::core::acquisition::pipeline::list_mode_of(TargetKind::SingleWork),
         };
         let flags = Arc::clone(&self.cancels);
+        let gate = Arc::clone(&self.gate);
         tokio::spawn(async move {
+            let _gate_permit = gate.acquire().await;
             pipeline.run(run_id, url).await;
             if let Ok(mut flags) = flags.lock() {
                 flags.remove(&run_id);
@@ -724,6 +745,12 @@ impl WorkEngine {
     /// backjumped to `fetching_meta`). The pipeline carries the task's
     /// mode (T 2.2): a likes-listing item retried in place re-lands in
     /// the `like/` mode layer, exactly where its first attempt wrote.
+    ///
+    /// T 2.3 (TSK-05): the retry executor parks on the gate like any
+    /// executor — the run row is already `running` (the reopen ran
+    /// before the spawn), so the gate here bounds *executing bodies*,
+    /// not row states: a re-execution competes for a slot like a fresh
+    /// run's, and no amount of concurrent retries can exceed the gate.
     #[allow(clippy::too_many_arguments)]
     fn spawn_retry_executor(
         &self,
@@ -741,13 +768,16 @@ impl WorkEngine {
             registry: Arc::clone(&self.registry),
             downloader: Arc::clone(&self.downloader),
             library: Arc::clone(&self.library),
+            throttle: Arc::clone(&self.throttle),
             options,
             ledger: RunLedger::with_item(Arc::clone(&self.tasks), task_id, run_id, item_id),
             cancel,
             mode: crate::core::acquisition::pipeline::list_mode_of(kind),
         };
         let flags = Arc::clone(&self.cancels);
+        let gate = Arc::clone(&self.gate);
         tokio::spawn(async move {
+            let _gate_permit = gate.acquire().await;
             pipeline.run_retry(run_id, platform, work_id).await;
             if let Ok(mut flags) = flags.lock() {
                 flags.remove(&run_id);

@@ -78,6 +78,7 @@ use crate::core::acquisition::state::{
     LibraryEntryCreated, ParsedTargetDto, RunHub, RunId, WorkOutcome, WorkStatus,
 };
 use crate::core::acquisition::task::{ItemState, RunLedger};
+use crate::core::acquisition::throttle::PlatformBreakers;
 use crate::platform::contract::{
     MediaKind, MediaResource, ParsedTarget, TargetKind, TargetRef, WorkId, WorkMeta, WorkType,
 };
@@ -105,6 +106,12 @@ pub(crate) struct SingleWorkPipeline {
     pub(crate) downloader: Arc<StreamingDownloader>,
     /// The library store (T 1.7 registration).
     pub(crate) library: Arc<LibraryStore>,
+    /// The engine's per-platform breaker map (T 2.3, TSK-11/12): the
+    /// listing walk's page fetches consult it (ladder waits + circuit
+    /// refusal). Item executions carry it for construction uniformity
+    /// but do not consult it (the item path's recovery is the retry
+    /// primitive — see `throttle`'s module docs for the boundary).
+    pub(crate) throttle: Arc<PlatformBreakers>,
     /// The frozen options snapshot (配置快照, UL #10).
     pub(crate) options: DownloadOptions,
     /// The run's task-model ledger (T 2.1): the run/item row transitions

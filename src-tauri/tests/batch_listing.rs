@@ -3,7 +3,8 @@
 //! mock platform over the real engine — the delivery workflow's L2/L3
 //! lanes, fully offline.
 //!
-//! The mock (`tpipe://`) extends the task-model suite's pattern
+//! The mock (`tpipe://`, plus a second platform `qpipe://` for the
+//! T 2.3 isolation scenarios) extends the task-model suite's pattern
 //! (T 2.1) with **programmable listing sequences** — pages, injected
 //! 429s, final refusals, empty listings — and a **probe table** for the
 //! visibility contract. Item execution rides the real chain: loopback
@@ -12,8 +13,8 @@
 //! doc for the FR row it lands):
 //!
 //! * FR-DL-02-A1 — 3 页 fixture 且第 2 页返回 429 → 退避后全量完成且
-//!   条目零重复 (the M2 satisfaction: page-level simple wait-retry; the
-//!   full TSK-11 backoff lands T 2.3);
+//!   条目零重复 (T 2.3's backoff: the server hint outranks the ladder;
+//!   the walk completes past the refusal);
 //! * FR-DL-02-A2/A3's本任务侧断言 — the paging caliber (publish-time
 //!   descending, order preserved) the T 2.5 cursors build on;
 //! * FR-DL-03-A1 / FR-DL-04-A2 — 不公开 fixture → probe 返回
@@ -28,6 +29,13 @@
 //!   page N's items settled) and the 数量上限's lazy stop;
 //! * the mode layers (post/like/collect) the naming tree lands each
 //!   caliber's works in.
+//!
+//! T 2.3's own section (below) pins the risk-control surfaces over the
+//! same harness: the TSK-11 ladder's wait sequence and the J2-E
+//! `backing_off` payload, the TSK-12 circuit's single-platform pause
+//! and cooldown recovery, and the TSK-05 gate's concurrency injection
+//! (超闸门任务排队 + 运行时调整即时生效) — all through the real engine,
+//! the simulated clock where time matters.
 
 // The shared helper module serves the downloader suite's full surface;
 // this suite uses a subset of it.
@@ -43,6 +51,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use lumicatch_lib::core::acquisition::task::{ItemState, RunState, SpawnOutcome, TaskModelStore};
+use lumicatch_lib::core::acquisition::throttle::BREAKER_COOLDOWN;
 use lumicatch_lib::core::acquisition::{
     DownloadOptions, ListingFilters, OptionsSource, WorkEngine,
 };
@@ -60,8 +69,11 @@ use tokio::sync::Notify;
 // The programmable mock platform
 // ---------------------------------------------------------------------------
 
-/// The mock platform's id.
+/// The mock platforms' ids (T 2.3 adds the second platform the breaker
+/// isolation scenarios need: `tpipe` trips its circuit, `qpipe` must
+/// keep working).
 const PLATFORM_TPIPE: PlatformId = PlatformId::new("tpipe");
+const PLATFORM_QPIPE: PlatformId = PlatformId::new("qpipe");
 
 /// What the adapter does with one work id (item execution).
 #[derive(Clone)]
@@ -93,6 +105,11 @@ enum ListingStep {
     NotPublic,
     /// The listing requires a session (final).
     LoginExpired,
+    /// A page that always answers an empty batch with a continuation
+    /// cursor (T 2.3's page-guard fixture: the misbehaving adapter
+    /// that answers the same cursor forever — never exhausted, the
+    /// step re-arms itself).
+    Endless,
 }
 
 /// The page-fetch log's entry: which listing, with which cursor.
@@ -120,8 +137,12 @@ enum ListingKey {
 
 /// The mock adapter: per-work behaviors, per-listing step programs, a
 /// probe table, and a page-fetch log — all behind shared tables the
-/// tests flip at will.
+/// tests flip at will. One instance per platform (the URL grammar is
+/// `"<platform>://…"`, so the platform id is the scheme).
 struct ListingMockAdapter {
+    platform: PlatformId,
+    /// This platform's URL-scheme prefix (`"<platform>://"`).
+    prefix: String,
     base: String,
     behaviors: Arc<Mutex<HashMap<String, WorkBehavior>>>,
     programs: Arc<Mutex<HashMap<ListingKey, VecDeque<ListingStep>>>>,
@@ -133,8 +154,10 @@ struct ListingMockAdapter {
 
 impl ListingMockAdapter {
     /// The adapter over the mock HTTP server's base URL.
-    fn new(base: String) -> Self {
+    fn new(platform: PlatformId, base: String) -> Self {
         Self {
+            platform,
+            prefix: format!("{platform}://"),
             base,
             behaviors: Arc::new(Mutex::new(HashMap::new())),
             programs: Arc::new(Mutex::new(HashMap::new())),
@@ -189,7 +212,7 @@ impl ListingMockAdapter {
     /// the time-range fixtures).
     fn meta(&self, work_id: &str, published_at: i64) -> WorkMeta {
         WorkMeta {
-            platform: PLATFORM_TPIPE,
+            platform: self.platform,
             work_id: WorkId::new(work_id),
             work_type: WorkType::Video,
             author: AuthorMeta {
@@ -236,7 +259,7 @@ impl ListingMockAdapter {
 #[async_trait]
 impl PlatformAdapter for ListingMockAdapter {
     fn platform(&self) -> PlatformId {
-        PLATFORM_TPIPE
+        self.platform
     }
 
     fn capabilities(&self) -> &CapabilityFlags {
@@ -244,19 +267,19 @@ impl PlatformAdapter for ListingMockAdapter {
     }
 
     fn can_parse(&self, url: &str) -> bool {
-        url.starts_with("tpipe://")
+        url.starts_with(&self.prefix)
     }
 
     async fn parse_url(&self, url: &str) -> Result<ParsedTarget, AdapterError> {
         let rest = url
-            .strip_prefix("tpipe://")
+            .strip_prefix(&self.prefix)
             .ok_or_else(|| AdapterError::UnsupportedLink {
                 url: url.to_owned(),
             })?;
         // 单作品
         if let Some(id) = rest.strip_prefix("work/") {
             return Ok(ParsedTarget {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
                 kind: TargetKind::SingleWork,
                 reference: TargetRef::Work {
                     work_id: WorkId::new(id),
@@ -266,7 +289,7 @@ impl PlatformAdapter for ListingMockAdapter {
         // 合集/音乐页 variants (T 2.2).
         if let Some(id) = rest.strip_prefix("collection/") {
             return Ok(ParsedTarget {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
                 kind: TargetKind::AuthorPosts,
                 reference: TargetRef::Listing {
                     variant: ListingVariant::Collection,
@@ -276,7 +299,7 @@ impl PlatformAdapter for ListingMockAdapter {
         }
         if let Some(id) = rest.strip_prefix("music/") {
             return Ok(ParsedTarget {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
                 kind: TargetKind::AuthorPosts,
                 reference: TargetRef::Listing {
                     variant: ListingVariant::MusicPage,
@@ -301,7 +324,7 @@ impl PlatformAdapter for ListingMockAdapter {
                 None => (rest, TargetKind::AuthorPosts),
             };
             return Ok(ParsedTarget {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
                 kind,
                 reference: TargetRef::Author {
                     author_id: AuthorId::new(author),
@@ -328,11 +351,11 @@ impl PlatformAdapter for ListingMockAdapter {
         match behavior {
             WorkBehavior::Serve => Ok(self.meta(work_id.as_str(), 1_733_241_600)),
             WorkBehavior::Paid => Err(AdapterError::PaidContent {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
                 work_id: work_id.clone(),
             }),
             WorkBehavior::Network => Err(AdapterError::Network {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
                 detail: "injected network failure".to_owned(),
             }),
             WorkBehavior::Gate(gate) => {
@@ -353,12 +376,8 @@ impl PlatformAdapter for ListingMockAdapter {
             key.clone(),
             cursor.as_ref().map(|cursor| cursor.as_str().to_owned()),
         ));
-        let step = self
-            .programs
-            .lock()
-            .expect("program table lock")
-            .get_mut(&key)
-            .and_then(|steps| steps.pop_front());
+        let mut programs = self.programs.lock().expect("program table lock");
+        let step = programs.get_mut(&key).and_then(|steps| steps.pop_front());
         match step {
             Some(ListingStep::Page { works, next }) => Ok(PageBatch {
                 items: works
@@ -368,20 +387,33 @@ impl PlatformAdapter for ListingMockAdapter {
                 next_cursor: next.map(PageCursor::new),
             }),
             Some(ListingStep::RateLimited(retry_after)) => Err(AdapterError::RateLimited {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
                 retry_after,
             }),
             Some(ListingStep::Network) => Err(AdapterError::Network {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
                 detail: "injected listing transport failure".to_owned(),
             }),
             Some(ListingStep::NotPublic) => Err(AdapterError::TargetNotPublic {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
                 kind: target.kind,
             }),
             Some(ListingStep::LoginExpired) => Err(AdapterError::LoginExpired {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
             }),
+            Some(step @ ListingStep::Endless) => {
+                // The misbehaving adapter: the same answer forever. The
+                // step re-arms itself so the walk only stops at the
+                // engine's page guard (T 2.3's fixture).
+                programs
+                    .get_mut(&key)
+                    .expect("the program table still holds the entry")
+                    .push_front(step);
+                Ok(PageBatch {
+                    items: Vec::new(),
+                    next_cursor: Some(PageCursor::new("more")),
+                })
+            }
             // An unprogrammed or exhausted listing is its end (empty
             // page, no cursor) — the visible-but-empty answer.
             None => Ok(PageBatch {
@@ -408,11 +440,11 @@ impl PlatformAdapter for ListingMockAdapter {
         match answer {
             ProbeAnswer::Public => Ok(()),
             ProbeAnswer::NotPublic => Err(AdapterError::TargetNotPublic {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
                 kind: target.kind,
             }),
             ProbeAnswer::LoginRequired => Err(AdapterError::LoginExpired {
-                platform: PLATFORM_TPIPE,
+                platform: self.platform,
             }),
         }
     }
@@ -464,12 +496,32 @@ struct Harness {
     store: Arc<TaskModelStore>,
     registry: Arc<AdapterRegistry>,
     adapter: Arc<ListingMockAdapter>,
+    /// The second platform's mock (T 2.3): same harness shape, its own
+    /// tables — the breaker-isolation scenarios run tpipe into its
+    /// circuit and assert qpipe keeps working.
+    second: Arc<ListingMockAdapter>,
     root: PathBuf,
     _server: common::MockHttpServer,
     _tmp: TempDir,
 }
 
-/// Builds the real engine over the mock platform, the loopback
+/// One registered mock sharing `source`'s tables — the registry needs
+/// an owned `Box<dyn PlatformAdapter>` while the test asserts through
+/// the shared `Arc`.
+fn registered_clone(source: &ListingMockAdapter) -> ListingMockAdapter {
+    ListingMockAdapter {
+        platform: source.platform,
+        prefix: source.prefix.clone(),
+        base: source.base.clone(),
+        behaviors: Arc::clone(&source.behaviors),
+        programs: Arc::clone(&source.programs),
+        probes: Arc::clone(&source.probes),
+        fetches: Arc::clone(&source.fetches),
+        capabilities: source.capabilities,
+    }
+}
+
+/// Builds the real engine over the mock platforms, the loopback
 /// downloader, a real library store, and the in-memory task store.
 async fn harness(label: &str) -> Harness {
     let server = common::MockHttpServer::start(vec![common::MockRoute {
@@ -479,16 +531,11 @@ async fn harness(label: &str) -> Harness {
         },
     }])
     .await;
-    let adapter = Arc::new(ListingMockAdapter::new(server.url("")));
+    let adapter = Arc::new(ListingMockAdapter::new(PLATFORM_TPIPE, server.url("")));
+    let second = Arc::new(ListingMockAdapter::new(PLATFORM_QPIPE, server.url("")));
     let mut registry = AdapterRegistry::new();
-    registry.register(Box::new(ListingMockAdapter {
-        base: adapter.base.clone(),
-        behaviors: Arc::clone(&adapter.behaviors),
-        programs: Arc::clone(&adapter.programs),
-        probes: Arc::clone(&adapter.probes),
-        fetches: Arc::clone(&adapter.fetches),
-        capabilities: adapter.capabilities,
-    }));
+    registry.register(Box::new(registered_clone(&adapter)));
+    registry.register(Box::new(registered_clone(&second)));
     let registry = Arc::new(registry);
     let downloader =
         StreamingDownloader::with_client(common::loopback_client(), DownloaderConfig::default());
@@ -515,6 +562,7 @@ async fn harness(label: &str) -> Harness {
         store,
         registry,
         adapter,
+        second,
         root: tmp.path.clone(),
         _server: server,
         _tmp: tmp,
@@ -616,11 +664,12 @@ fn filters(max_works: Option<u32>, since: Option<i64>, until: Option<i64>) -> Li
 // ---------------------------------------------------------------------------
 
 /// The A1 fixture: three pages, the second answering 429 once. The
-/// page-level simple wait-retry (the M2 satisfaction — T 2.3 layers the
-/// full TSK-11 backoff on the same retry point) walks past the refusal,
-/// the run completes with every work downloaded, and **no work appears
-/// twice**: the retry re-requests the same cursor and discovery is
-/// idempotent — six items, six unique ids, zero duplicates.
+/// page-level backoff (T 2.3's TSK-11 ladder — the server's hint
+/// outranks it, so this hinted refusal waits the hint) walks past the
+/// refusal, the run completes with every work downloaded, and **no
+/// work appears twice**: the retry re-requests the same cursor and
+/// discovery is idempotent — six items, six unique ids, zero
+/// duplicates.
 #[tokio::test]
 async fn fr_dl_02_a1_rate_limited_page_retries_to_full_completion() {
     let harness = harness("a1").await;
@@ -1268,17 +1317,22 @@ async fn mode_layers_match_the_listing_caliber() {
 // ---------------------------------------------------------------------------
 
 /// A persistently rate-limited listing exhausts the page-level budget
-/// (3 retries, mirroring the item budget) and blocks the run run-level
-/// with `rate_limited` — the M2 shape T 2.3's full TSK-11/12 ladder
-/// builds on.
-#[tokio::test]
+/// through T 2.3's circuit: the third consecutive backoff opens the
+/// platform's breaker (TSK-12), so the fourth attempt is refused
+/// *locally* — the adapter is never contacted again — and the run
+/// blocks run-level with the `rate_limited` presentation code. The
+/// backoff waits ride the same retry point the M2 budget did (the
+/// hint when the platform sends one, else the TSK-11 ladder — here
+/// 1ms hint / 2s ladder / 5s ladder, all simulated-clock instant).
+#[tokio::test(start_paused = true)]
 async fn rate_limited_budget_exhaustion_blocks_the_run() {
     let harness = harness("budget").await;
     harness.adapter.program(
         ListingKey::Author("author-1".into(), TargetKind::AuthorPosts),
         vec![
             // Both retryable failure kinds — the 429 with a hint, and a
-            // transport failure (the fixed-wait branch) — mixed.
+            // transport failure (the ladder branch) — mixed: each is one
+            // 退避 on the platform's entry.
             ListingStep::RateLimited(Some(Duration::from_millis(1))),
             ListingStep::Network,
             ListingStep::RateLimited(None),
@@ -1292,12 +1346,13 @@ async fn rate_limited_budget_exhaustion_blocks_the_run() {
     let terminal = await_run_state(&harness, run_id, RunState::Failed).await;
     assert_eq!(terminal.failure_code.as_deref(), Some("rate_limited"));
     assert_eq!(terminal.stats.total_items, 0);
-    // The budget: the first attempt plus three retries — the fourth
-    // refusal blocks.
+    // T 2.3: the third consecutive backoff opened the platform's
+    // circuit — the fourth attempt (still inside the page budget) is
+    // refused by the engine without a network round-trip.
     assert_eq!(
         harness.adapter.fetch_count(&key),
-        4,
-        "1 first attempt + 3 wait-retries"
+        3,
+        "the circuit refuses the fourth attempt locally (TSK-12 暂停该平台拉取)"
     );
 }
 
@@ -1716,4 +1771,391 @@ async fn j1_single_work_entry_still_refuses_listing_links() {
     let terminal = await_run_state(&harness, run_id, RunState::Failed).await;
     assert_eq!(terminal.failure_code.as_deref(), Some("deferred_target"));
     assert_eq!(terminal.stats.total_items, 0, "no batch was started");
+}
+
+// ---------------------------------------------------------------------------
+// T 2.3 — the concurrency gate (TSK-05), backoff ladder (TSK-11), and
+// platform circuit breaker (TSK-12) over the real engine
+// ---------------------------------------------------------------------------
+
+/// TSK-05's range authority through the engine surface (1–8 legal, both
+/// bounds in, 0/9 rejected) and the spec's default: a fresh engine runs
+/// the gate at 3, and a move the engine accepts is the value it reports.
+#[tokio::test]
+async fn engine_concurrency_default_and_range() {
+    let harness = harness("gate-range").await;
+    assert_eq!(
+        harness.engine.concurrency(),
+        3,
+        "TSK-05: the gate defaults to 3"
+    );
+    for legal in [1, 8, 4] {
+        harness
+            .engine
+            .set_concurrency(legal)
+            .expect("the legal limit moves");
+        assert_eq!(harness.engine.concurrency(), legal);
+    }
+    for rejected in [0, 9] {
+        let error = harness
+            .engine
+            .set_concurrency(rejected)
+            .expect_err("outside 1..=8");
+        assert_eq!(error.requested, rejected);
+    }
+    // A rejected move leaves the standing limit untouched.
+    assert_eq!(harness.engine.concurrency(), 4);
+}
+
+/// Starts one gated single-work run (the concurrency-injection pin):
+/// the work's metadata fetch parks on `gate` until released, so the
+/// run holds its concurrency-gate slot indefinitely.
+async fn gated_single_work(harness: &Harness, work_id: &str, gate: &Arc<Notify>) -> u64 {
+    harness
+        .adapter
+        .set(work_id, WorkBehavior::Gate(Arc::clone(gate)));
+    harness
+        .engine
+        .start_single_work(&format!("tpipe://work/{work_id}"), None)
+        .await
+        .expect("the gated run starts")
+}
+
+/// How many of the given runs currently sit in the state.
+fn runs_in_state(harness: &Harness, run_ids: &[u64], state: RunState) -> usize {
+    run_ids
+        .iter()
+        .filter(|id| harness.store.run(**id).is_ok_and(|run| run.state == state))
+        .count()
+}
+
+/// Waits (bounded, real time — these tests hold runs on mock gates, not
+/// timers) until the run rows show `running` running and `queued`
+/// queued.
+async fn await_gate_shape(
+    harness: &Harness,
+    run_ids: &[u64],
+    running: usize,
+    queued: usize,
+    label: &str,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let now_running = runs_in_state(harness, run_ids, RunState::Running);
+        let now_queued = runs_in_state(harness, run_ids, RunState::Queued);
+        if now_running == running && now_queued == queued {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the gate never reached {running} running / {queued} queued ({label}); \
+             currently {now_running} running / {now_queued} queued"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// The concurrency-injection core (TSK-05, 并发注入): with the gate at 2,
+/// three concurrent runs show exactly 2 `running` and the third parked
+/// `queued` — the §3.2 `获得并发闸门` edge is a real wait. Releasing one
+/// holder admits the queued run; every run completes.
+#[tokio::test]
+async fn gate_bounds_concurrent_runs_and_queues_the_overflow() {
+    let harness = harness("gate-overflow").await;
+    harness
+        .engine
+        .set_concurrency(2)
+        .expect("pin the gate at 2");
+
+    let gate_a = Arc::new(Notify::new());
+    let gate_b = Arc::new(Notify::new());
+    let gate_c = Arc::new(Notify::new());
+    let run_a = gated_single_work(&harness, "w-hold-a", &gate_a).await;
+    let run_b = gated_single_work(&harness, "w-hold-b", &gate_b).await;
+    let run_c = gated_single_work(&harness, "w-hold-c", &gate_c).await;
+    let run_ids = [run_a, run_b, run_c];
+
+    // 2 running, 1 queued — the third never started executing.
+    await_gate_shape(&harness, &run_ids, 2, 1, "full gate").await;
+
+    // Release one holder: the queued run is admitted.
+    gate_a.notify_one();
+    await_run_state(&harness, run_a, RunState::Succeeded).await;
+    await_gate_shape(&harness, &run_ids, 2, 0, "after the first release").await;
+
+    // Release the rest: every run completes.
+    gate_b.notify_one();
+    gate_c.notify_one();
+    for run_id in run_ids {
+        await_run_state(&harness, run_id, RunState::Succeeded).await;
+    }
+}
+
+/// A gate move takes effect immediately (闸门调整即时生效不重启): growth
+/// admits the queued run the moment `set_concurrency` returns (no slot
+/// was released); a following shrink re-bounds the gate — the queued
+/// newcomer stays queued until BOTH in-flight runs finish (the reclaim
+/// consumes the first release), then proceeds.
+#[tokio::test]
+async fn gate_moves_take_effect_immediately() {
+    let harness = harness("gate-move").await;
+    harness
+        .engine
+        .set_concurrency(1)
+        .expect("pin the gate at 1");
+
+    let gate_a = Arc::new(Notify::new());
+    let gate_b = Arc::new(Notify::new());
+    let gate_c = Arc::new(Notify::new());
+    let run_a = gated_single_work(&harness, "w-move-a", &gate_a).await;
+    let run_b = gated_single_work(&harness, "w-move-b", &gate_b).await;
+    await_gate_shape(&harness, &[run_a, run_b], 1, 1, "the full 1-gate").await;
+
+    // Growth: run B is admitted immediately — nothing was released, the
+    // resize alone let it through.
+    harness.engine.set_concurrency(2).expect("grow to 2");
+    await_gate_shape(&harness, &[run_a, run_b], 2, 0, "grown gate").await;
+
+    // Shrink back to 1 with both slots held; a third run queues.
+    harness.engine.set_concurrency(1).expect("shrink to 1");
+    let run_c = gated_single_work(&harness, "w-move-c", &gate_c).await;
+    await_gate_shape(&harness, &[run_a, run_b, run_c], 2, 1, "post-shrink").await;
+
+    // Releasing A feeds the shrink's reclaimer — C must stay queued
+    // (bounded negative window, real time).
+    gate_a.notify_one();
+    await_run_state(&harness, run_a, RunState::Succeeded).await;
+    let deadline = Instant::now() + Duration::from_millis(300);
+    while Instant::now() < deadline {
+        assert_eq!(
+            runs_in_state(&harness, &[run_c], RunState::Queued),
+            1,
+            "the reclaimed slot does not admit a new run (limit 1, B still in flight)"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Releasing B returns the slot: C proceeds and every run completes.
+    gate_b.notify_one();
+    gate_c.notify_one();
+    for run_id in [run_b, run_c] {
+        await_run_state(&harness, run_id, RunState::Succeeded).await;
+    }
+}
+
+/// TSK-11's ladder through the real walk (simulated clock): two
+/// consecutive hint-less 429s back off 1s then 2s — each wait published
+/// as the J2-E `backing_off{platform, remaining_secs}` payload on the
+/// `run_progress` channel — and the third attempt succeeds, resetting
+/// the platform's gauge so the run completes fully (退避后全量完成).
+#[tokio::test(start_paused = true)]
+async fn tsk11_ladder_waits_publish_the_j2e_backing_off_payload() {
+    let harness = harness("ladder").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![
+            ListingStep::RateLimited(None),
+            ListingStep::RateLimited(None),
+            ListingStep::Page {
+                works: vec![
+                    ("w-001".into(), 1_733_241_600),
+                    ("w-002".into(), 1_733_241_500),
+                ],
+                next: None,
+            },
+        ],
+    );
+    let mut snapshots = harness.engine.subscribe();
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_id = spawn(&harness, task_id).await;
+
+    let terminal = await_run_state(&harness, run_id, RunState::Succeeded).await;
+    assert_eq!(terminal.stats.succeeded, 2, "退避后全量完成");
+    assert_eq!(
+        harness.adapter.fetch_count(&key),
+        3,
+        "the two refusals plus the successful third attempt"
+    );
+
+    // The J2-E payload: one backing_off snapshot per wait, each carrying
+    // the platform and the remaining seconds (the ladder's steps 1 and
+    // 2 — the data face T 2.7 renders as 平台限流，自动退避中…预计 mm:ss).
+    let mut waits = Vec::new();
+    while let Ok(snapshot) = snapshots.try_recv() {
+        if snapshot.run_id != run_id {
+            continue;
+        }
+        if let lumicatch_lib::core::acquisition::WorkStatus::BackingOff {
+            platform,
+            remaining_secs,
+        } = snapshot.status
+        {
+            assert_eq!(platform, "tpipe");
+            waits.push(remaining_secs);
+        }
+    }
+    assert_eq!(waits, vec![1, 2], "the TSK-11 ladder: 1s then 2s");
+}
+
+/// TSK-12's single-platform pause (熔断只影响单平台): run 1's three
+/// consecutive backoffs open tpipe's circuit; a second tpipe run is
+/// then blocked `rate_limited` **without a single page fetch** (the
+/// refusal is engine-local), while a qpipe run on the same engine
+/// completes normally — the tripped entry is never consulted for it.
+#[tokio::test(start_paused = true)]
+async fn tsk12_open_circuit_pauses_only_the_tripped_platform() {
+    let harness = harness("breaker-isolate").await;
+    let tripped_key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        tripped_key.clone(),
+        vec![
+            ListingStep::RateLimited(None),
+            ListingStep::RateLimited(None),
+            ListingStep::RateLimited(None),
+        ],
+    );
+    // The second tpipe run's listing: programmed to succeed — proving
+    // the block happens before any fetch.
+    harness.adapter.program(
+        ListingKey::Author("author-2".into(), TargetKind::AuthorPosts),
+        vec![ListingStep::Page {
+            works: vec![("w-never".into(), 1_733_241_600)],
+            next: None,
+        }],
+    );
+    // The qpipe run's listing: a healthy page.
+    harness.second.program(
+        ListingKey::Author("author-9".into(), TargetKind::AuthorPosts),
+        vec![ListingStep::Page {
+            works: vec![("w-q-001".into(), 1_733_241_600)],
+            next: None,
+        }],
+    );
+
+    // Run 1 trips the circuit: the third consecutive backoff opens it.
+    let task_1 = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_1 = spawn(&harness, task_1).await;
+    let blocked = await_run_state(&harness, run_1, RunState::Failed).await;
+    assert_eq!(blocked.failure_code.as_deref(), Some("rate_limited"));
+    assert_eq!(
+        harness.adapter.fetch_count(&tripped_key),
+        3,
+        "the three refusals that tripped the circuit (the fourth attempt was refused locally)"
+    );
+
+    // Run 2 on the SAME platform: blocked fast, never fetched.
+    let task_2 = list_task(&harness, "tpipe://author/author-2/posts").await;
+    let run_2 = spawn(&harness, task_2).await;
+    let fast_fail = await_run_state(&harness, run_2, RunState::Failed).await;
+    assert_eq!(
+        fast_fail.failure_code.as_deref(),
+        Some("rate_limited"),
+        "Run 标记 rate_limited (the TSK-12 presentation)"
+    );
+    assert_eq!(
+        harness.adapter.fetch_count(&ListingKey::Author(
+            "author-2".into(),
+            TargetKind::AuthorPosts
+        )),
+        0,
+        "暂停该平台所有拉取: the open circuit refused the fetch engine-locally"
+    );
+
+    // The qpipe run on the same engine completes — unaffected.
+    let task_q = list_task(&harness, "qpipe://author/author-9/posts").await;
+    let run_q = spawn(&harness, task_q).await;
+    let healthy = await_run_state(&harness, run_q, RunState::Succeeded).await;
+    assert_eq!(healthy.stats.succeeded, 1, "其他平台不受影响");
+    assert_eq!(
+        harness.second.fetch_count(&ListingKey::Author(
+            "author-9".into(),
+            TargetKind::AuthorPosts
+        )),
+        1
+    );
+}
+
+/// TSK-12's auto-recovery (下周期自动恢复): after the cooldown elapses
+/// (simulated clock — the M2 stand-in for the scheduler's next cycle),
+/// the paused platform's circuit half-opens, the recovery probe is
+/// allowed, and its success closes the circuit — a fresh run on the
+/// platform completes normally again.
+#[tokio::test(start_paused = true)]
+async fn tsk12_circuit_recovers_after_the_cooldown() {
+    let harness = harness("breaker-recover").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness.adapter.program(
+        key.clone(),
+        vec![
+            ListingStep::RateLimited(None),
+            ListingStep::RateLimited(None),
+            ListingStep::RateLimited(None),
+        ],
+    );
+    let task_1 = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_1 = spawn(&harness, task_1).await;
+    await_run_state(&harness, run_1, RunState::Failed).await;
+
+    // The cooldown elapses on the simulated clock (a fresh run inside
+    // the window would still be refused — the same fast-fail as the
+    // isolation scenario; the window here simply passes).
+    tokio::time::sleep(BREAKER_COOLDOWN + Duration::from_secs(1)).await;
+
+    // The platform recovered: the next run probes (half-open), succeeds,
+    // and the run completes — 自动恢复, no user action.
+    harness.adapter.program(
+        key.clone(),
+        vec![ListingStep::Page {
+            works: vec![("w-recovered".into(), 1_733_241_600)],
+            next: None,
+        }],
+    );
+    let task_2 = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_2 = spawn(&harness, task_2).await;
+    let recovered = await_run_state(&harness, run_2, RunState::Succeeded).await;
+    assert_eq!(recovered.stats.succeeded, 1);
+
+    // And the closed circuit stays closed: yet another run pages
+    // normally (no refusal residue from the old trip).
+    harness.adapter.program(
+        key,
+        vec![ListingStep::Page {
+            works: vec![("w-after".into(), 1_733_241_600)],
+            next: None,
+        }],
+    );
+    let task_3 = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_3 = spawn(&harness, task_3).await;
+    let after = await_run_state(&harness, run_3, RunState::Succeeded).await;
+    assert_eq!(after.stats.succeeded, 1);
+}
+
+/// The page guard's dedicated code (T 2.2's review finding, landed with
+/// T 2.3): a misbehaving adapter answering the same cursor forever hits
+/// the engine's page ceiling and blocks run-level with
+/// `page_limit_exceeded` — never the `network` code (an adapter
+/// contract violation is not a network fault).
+#[tokio::test(start_paused = true)]
+async fn page_guard_blocks_with_the_dedicated_code() {
+    let harness = harness("page-guard").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness
+        .adapter
+        .program(key.clone(), vec![ListingStep::Endless]);
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_id = spawn(&harness, task_id).await;
+
+    let terminal = await_run_state(&harness, run_id, RunState::Failed).await;
+    assert_eq!(
+        terminal.failure_code.as_deref(),
+        Some("page_limit_exceeded"),
+        "the adapter-contract violation carries its own code"
+    );
+    assert_eq!(terminal.stats.total_items, 0);
+    assert_eq!(
+        harness.adapter.fetch_count(&key),
+        10_000,
+        "the guard tripped exactly at the ceiling"
+    );
 }

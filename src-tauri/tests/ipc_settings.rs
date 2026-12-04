@@ -10,8 +10,20 @@
 //! comctl32 v6; `build.rs` embeds the Common-Controls manifest into test
 //! executables for exactly this reason.
 
+use lumicatch_lib::core::acquisition::task::TaskModelStore;
+use lumicatch_lib::core::acquisition::throttle::CONCURRENCY_SETTING_KEY;
+use lumicatch_lib::core::acquisition::OptionsSource;
+use lumicatch_lib::core::acquisition::WorkEngine;
+use lumicatch_lib::platform::AdapterRegistry;
+use lumicatch_lib::storage::database::{Database, DbError};
+use lumicatch_lib::storage::download::{DownloaderConfig, StreamingDownloader};
+use lumicatch_lib::storage::library::LibraryStore;
 use lumicatch_lib::storage::settings::SettingsStore;
-use lumicatch_lib::ui::settings::{get_setting, get_setting_i64, set_setting, set_setting_i64};
+use lumicatch_lib::ui::settings::{
+    get_concurrency_limit, get_setting, get_setting_i64, set_concurrency_limit, set_setting,
+    set_setting_i64,
+};
+use std::sync::Arc;
 use tauri::Manager;
 
 #[test]
@@ -220,4 +232,139 @@ impl Drop for Guard {
         let _ = std::fs::remove_file(wal);
         let _ = std::fs::remove_file(shm);
     }
+}
+
+// ---------------------------------------------------------------------------
+// T 2.3 — the concurrency commands (TSK-05: 设置页可调, 闸门调整即时生效)
+// ---------------------------------------------------------------------------
+
+/// A defaults source that always answers the default options — the
+/// engine needs one, this suite never samples it.
+struct FixedSource;
+
+impl OptionsSource for FixedSource {
+    fn defaults(&self) -> Result<lumicatch_lib::core::acquisition::DownloadOptions, DbError> {
+        Ok(lumicatch_lib::core::acquisition::DownloadOptions::default())
+    }
+}
+
+/// A minimal real engine over in-memory stores (no adapters registered
+/// — these commands never run a download), the shape the app wiring
+/// manages. The guard removes the engine's temp library root on drop.
+fn minimal_engine() -> (Arc<WorkEngine>, TempDirGuard) {
+    let downloader =
+        StreamingDownloader::with_client(loopback_client(), DownloaderConfig::default());
+    let library_dir = std::env::temp_dir().join(format!(
+        "lumicatch-ipc-engine-lib-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&library_dir).expect("the temp library dir creates");
+    let guard = TempDirGuard(library_dir.clone());
+    let library = LibraryStore::new(
+        Database::open_in_memory().expect("in-memory db"),
+        library_dir,
+    )
+    .expect("the library store opens");
+    let engine = Arc::new(WorkEngine::new(
+        Arc::new(AdapterRegistry::new()),
+        Arc::new(downloader),
+        Arc::new(library),
+        Arc::new(FixedSource),
+        Arc::new(TaskModelStore::new(
+            Database::open_in_memory().expect("in-memory db"),
+        )),
+    ));
+    (engine, guard)
+}
+
+/// The loopback-no-proxy client shape the other suites build (a client
+/// build needs the process-default rustls provider installed first —
+/// mirroring `tests/common`'s `ensure_tls_provider`).
+fn loopback_client() -> reqwest::Client {
+    if rustls::crypto::CryptoProvider::get_default().is_none() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    }
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("the loopback client builds")
+}
+
+static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Removes the engine's temp library root on drop.
+struct TempDirGuard(std::path::PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A mock app managing both states the concurrency commands touch: the
+/// settings store and the engine (whose temp root the returned guard
+/// owns). The app stays alive as long as the test holds it.
+fn concurrency_app() -> (tauri::App<tauri::test::MockRuntime>, TempDirGuard) {
+    let app = tauri::test::mock_app();
+    app.manage(SettingsStore::open_in_memory().expect("in-memory store"));
+    let (engine, guard) = minimal_engine();
+    app.manage(engine);
+    (app, guard)
+}
+
+/// The round trip (T 2.3 / TSK-05): `set_concurrency_limit` validates
+/// the range, persists under the documented key, and moves the LIVE
+/// gate — `get_concurrency_limit` answers the engine's value; the
+/// store holds the same value, so a restart re-applies it.
+#[test]
+fn ipc_concurrency_limit_roundtrips_store_and_live_gate() {
+    let (app, _guard) = concurrency_app();
+    let handle = app.handle().clone();
+
+    // The fresh engine runs the spec default.
+    let initial = get_concurrency_limit(handle.clone()).expect("the current limit reads");
+    assert_eq!(initial, Some(3));
+
+    tauri::async_runtime::block_on(set_concurrency_limit(handle.clone(), 5))
+        .expect("the legal limit lands");
+    let live = get_concurrency_limit(handle.clone()).expect("the current limit reads");
+    assert_eq!(live, Some(5), "the live gate moved immediately");
+    let stored = tauri::async_runtime::block_on(get_setting_i64(
+        handle.clone(),
+        CONCURRENCY_SETTING_KEY.to_owned(),
+    ))
+    .expect("the stored value reads");
+    assert_eq!(stored, Some(5), "the value persisted under the key");
+}
+
+/// The range authority (TSK-05: 1–8): out-of-range values are rejected
+/// with a readable message, and a rejected move leaves both the live
+/// gate and the stored value untouched (they can never diverge through
+/// the command).
+#[test]
+fn ipc_concurrency_limit_rejects_out_of_range_values() {
+    let (app, _guard) = concurrency_app();
+    let handle = app.handle().clone();
+
+    tauri::async_runtime::block_on(set_concurrency_limit(handle.clone(), 2))
+        .expect("the legal baseline lands");
+
+    for rejected in [0, 9, -1] {
+        let error = tauri::async_runtime::block_on(set_concurrency_limit(handle.clone(), rejected))
+            .expect_err("outside 1..=8 is rejected");
+        assert!(
+            !error.is_empty(),
+            "the rejection carries a readable message ({rejected})"
+        );
+    }
+    // Nothing moved: live gate and store keep the last legal value.
+    let live = get_concurrency_limit(handle.clone()).expect("the current limit reads");
+    assert_eq!(live, Some(2));
+    let stored = tauri::async_runtime::block_on(get_setting_i64(
+        handle.clone(),
+        CONCURRENCY_SETTING_KEY.to_owned(),
+    ))
+    .expect("the stored value reads");
+    assert_eq!(stored, Some(2));
 }

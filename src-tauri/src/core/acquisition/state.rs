@@ -35,6 +35,10 @@ use tokio::sync::broadcast;
 use crate::core::acquisition::error::{DiskError, PipelineError};
 use crate::core::acquisition::options::{DownloadOptions, OptionsSource};
 use crate::core::acquisition::task::TaskModelStore;
+use crate::core::acquisition::throttle::{
+    validate_concurrency, ConcurrencyGate, InvalidConcurrency, PlatformBreakers,
+    DEFAULT_CONCURRENCY,
+};
 use crate::platform::contract::ParsedTarget;
 use crate::platform::AdapterRegistry;
 use crate::storage::download::StreamingDownloader;
@@ -89,6 +93,22 @@ pub enum WorkStatus {
         downloaded: u64,
         /// The file's total size when known.
         total: Option<u64>,
+    },
+    /// Waiting out a page-fetch backoff (T 2.3, TSK-11): the platform
+    /// refused or failed this run's listing fetch retryably, and the
+    /// engine's backoff ladder holds the walk before the next attempt.
+    /// This is the J2-E data face — `backing_off{platform,
+    /// remaining_secs}` on the `run_progress` channel is exactly the
+    /// payload the task row's "平台限流，自动退避中…预计 mm:ss" renders
+    /// from (T 2.7's surface); the remaining seconds are the full wait
+    /// at its start, emitted once per backoff, so a consumer counts
+    /// down locally (FB-01: no per-tick re-emission).
+    BackingOff {
+        /// The platform whose fetch is backing off.
+        platform: String,
+        /// How many seconds remain until the next attempt (the wait's
+        /// full length, published at its start).
+        remaining_secs: u64,
     },
     /// Registering the work in the library (登记: SQLite + Manifest).
     Registering,
@@ -409,6 +429,12 @@ fn evict_finished(table: &mut RunTable) {
 /// (run ids, snapshots, progress events) is unchanged — the hub stays
 /// the single-work journey's progress surface, now keyed by the
 /// persisted run ids.
+///
+/// T 2.3 adds the risk-control surfaces ([`super::throttle`]): every
+/// executor parks on the global [`ConcurrencyGate`] (TSK-05) before
+/// `queued → running`, and every listing page fetch consults the
+/// [`PlatformBreakers`] (TSK-11/12) — engine-owned state, shared by all
+/// runs, invisible to the adapters.
 pub struct WorkEngine {
     /// The adapter registry — shared with the preview entry (same
     /// parse + collect route, no download half).
@@ -419,6 +445,13 @@ pub struct WorkEngine {
     pub(crate) hub: Arc<RunHub>,
     /// The task-model persistence (T 2.1): task/run/run_item rows.
     pub(crate) tasks: Arc<TaskModelStore>,
+    /// The global run-concurrency gate (T 2.3, TSK-05): executors park
+    /// on it before `queued → running`; the limit moves at runtime
+    /// through [`WorkEngine::set_concurrency`].
+    pub(crate) gate: Arc<ConcurrencyGate>,
+    /// The per-platform breaker map (T 2.3, TSK-11/12): the backoff
+    /// ladder and the circuit state every listing fetch consults.
+    pub(crate) throttle: Arc<PlatformBreakers>,
     /// Serializes run-spawn critical sections (the TSK-02 check + the
     /// queued-run insert) so concurrent spawns resolve deterministically
     /// to one `Started` and one `Coalesced`.
@@ -434,6 +467,11 @@ impl WorkEngine {
     /// app's lifetime (T 1.5's cost note). `tasks` is the task-model
     /// store over the same database file as the library store (WAL —
     /// concurrent connections are the mode).
+    ///
+    /// The concurrency gate starts at [`DEFAULT_CONCURRENCY`] (TSK-05:
+    /// 3); the wiring that owns the settings applies a persisted limit
+    /// right after assembly (see `persisted_limit`) — before any run
+    /// can spawn, so no run ever races the first adjustment.
     pub fn new(
         registry: Arc<AdapterRegistry>,
         downloader: Arc<StreamingDownloader>,
@@ -448,9 +486,32 @@ impl WorkEngine {
             options_source,
             hub: Arc::new(RunHub::new()),
             tasks,
+            gate: Arc::new(ConcurrencyGate::new(DEFAULT_CONCURRENCY)),
+            throttle: Arc::new(PlatformBreakers::default()),
             spawn_lock: tokio::sync::Mutex::new(()),
             cancels: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Moves the global run-concurrency limit (TSK-05, 闸门运行时调整
+    /// 即时生效): validates the 1–8 range, then resizes the gate —
+    /// growth wakes parked executors at once, shrinkage reclaims
+    /// permits from finishing runs, in-flight runs are never killed.
+    /// Persistence is the caller's concern (the wiring layer owns the
+    /// settings write; see `ui` for the command that pairs the two).
+    pub fn set_concurrency(&self, limit: u32) -> Result<(), InvalidConcurrency> {
+        validate_concurrency(limit)?;
+        self.gate.resize(limit);
+        tracing::info!(
+            limit,
+            "the run concurrency gate moved (TSK-05; effective immediately)"
+        );
+        Ok(())
+    }
+
+    /// The gate's configured limit.
+    pub fn concurrency(&self) -> u32 {
+        self.gate.limit()
     }
 
     /// Subscribes to every run's progress snapshots (the channel the

@@ -25,8 +25,13 @@
 //! 合集/音乐页 link variants), the batch run's execution path (翻页发现
 //! → 建 Item → the same per-item pipeline → Run 终态汇总), the listing
 //! filters (数量上限/时间范围), and the J2-E2 visibility probe. The
-//! concurrency gate and the incremental cursors are the following
-//! tasks' scope (T 2.3/T 2.5).
+//! incremental cursors are T 2.5's scope.
+//!
+//! T 2.3 lands the risk-control surfaces ([`throttle`]): the global
+//! concurrency gate (TSK-05, runs wait for it before `queued → running`),
+//! the TSK-11 backoff ladder, and the TSK-12 platform circuit breaker —
+//! the engine's self-healing vocabulary, one home, no adapter ever
+//! learns about backoff.
 
 pub mod error;
 pub mod listing;
@@ -35,6 +40,7 @@ pub mod pipeline;
 pub mod preview;
 pub mod state;
 pub mod task;
+pub mod throttle;
 
 pub use error::{DiskError, PipelineError, ALL_CODES};
 pub use listing::{ListingProbe, ModeProbe};
@@ -49,4 +55,8 @@ pub use state::{
 pub use task::{
     ItemId, ItemRecord, ItemState, RunRecord, RunState, RunStats, SpawnOutcome, TaskId,
     TaskModelError, TaskModelStore, TaskRecord, TaskState, TriggerKind,
+};
+pub use throttle::{
+    validate_concurrency, Access, BackoffDirective, ConcurrencyGate, InvalidConcurrency,
+    DEFAULT_CONCURRENCY, MAX_CONCURRENCY, MIN_CONCURRENCY,
 };

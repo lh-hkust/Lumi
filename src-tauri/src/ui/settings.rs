@@ -9,9 +9,15 @@
 //! Errors are rendered as plain readable strings: Tauri IPC serializes
 //! command errors for the frontend, and the user-facing message is the
 //! `Display` text of the underlying `DbError`.
+//!
+//! T 2.3 adds the concurrency pair ([`set_concurrency_limit`] /
+//! [`get_concurrency_limit`]): the one knob that is not a pure settings
+//! row — it moves the engine's live gate at the same time as it
+//! persists (TSK-05: 闸门调整即时生效不重启).
 
 use tauri::Manager;
 
+use crate::core::acquisition::throttle::CONCURRENCY_SETTING_KEY;
 use crate::storage::database::DbError;
 use crate::storage::settings::SettingsStore;
 
@@ -64,6 +70,57 @@ pub async fn set_setting_i64<R: tauri::Runtime>(
     value: i64,
 ) -> Result<(), String> {
     run_db_task(app, move |store| store.set_i64(&key, value)).await
+}
+
+/// Moves the global run-concurrency limit (T 2.3, TSK-05 设置页可调 +
+/// 闸门调整即时生效不重启): validates the 1–8 range, persists the value
+/// under [`CONCURRENCY_SETTING_KEY`], then resizes the engine's live
+/// gate — parked executors wake or queue at the new limit the moment
+/// the resize lands; in-flight runs are never killed. Persistence
+/// precedes the resize so a failed write leaves both the stored and
+/// the live value untouched (they can never diverge through this
+/// command).
+#[tauri::command]
+pub async fn set_concurrency_limit<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    value: i64,
+) -> Result<(), String> {
+    use tauri::Manager;
+
+    let limit = u32::try_from(value)
+        .map_err(|_| format!("the concurrency limit {value} is not a valid positive integer"))?;
+    // The engine's own range authority (1..=8): a rejected value never
+    // reaches the store either.
+    crate::core::acquisition::validate_concurrency(limit).map_err(|error| error.to_string())?;
+    let store_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = store_app.state::<SettingsStore>();
+        store.set_i64(CONCURRENCY_SETTING_KEY, i64::from(limit))
+    })
+    .await
+    .map_err(|error| format!("the settings storage task could not run: {error}"))?
+    .map_err(|error| error.to_string())?;
+    // The live resize (post-persistence, pre-invalidation impossible:
+    // the engine's setter only validates the range again).
+    let engine = app.state::<std::sync::Arc<crate::core::acquisition::WorkEngine>>();
+    engine
+        .set_concurrency(limit)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// Reads the current run-concurrency limit: the value the engine is
+/// actually running with (the persisted value applied at startup and
+/// kept in sync by [`set_concurrency_limit`]); `null` only when the
+/// engine state is somehow absent (a wiring fault, not a user state).
+#[tauri::command]
+pub fn get_concurrency_limit<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Option<i64>, String> {
+    use tauri::Manager;
+
+    let engine = app.state::<std::sync::Arc<crate::core::acquisition::WorkEngine>>();
+    Ok(Some(i64::from(engine.concurrency())))
 }
 
 /// Runs a settings operation on the blocking pool.

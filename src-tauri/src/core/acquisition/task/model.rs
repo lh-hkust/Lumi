@@ -228,11 +228,14 @@ impl fmt::Display for RunState {
 ///
 /// Edge by edge (§3.2 plus the two modeled reopen edges):
 ///
-/// * `Queued → Running` — 获得执行（本阶段无跨任务闸门，spawn 后立即开始；
-///   T 2.3 的 Semaphore 让这里出现真正的等待）.
+/// * `Queued → Running` — 获得执行. Since T 2.3 this is a real wait:
+///   the executor parks on the engine's global concurrency gate
+///   (TSK-05) while the row sits `queued` — 获得并发闸门 is the edge's
+///   own label in the spec diagram.
 /// * `Running → Finishing` — 全部 Item 终态，进入汇总判定.
 /// * `Running → Cancelled` — 用户取消（仅此一条直达终态的边；`Queued →
-///   Cancelled` 不在规格图中，被拒绝).
+///   Cancelled` 不在规格图中，被拒绝 — a gate-queued run reaches
+///   `running` first and cancels there).
 /// * `Finishing → Succeeded/Partial/Failed` — 汇总判定落位.
 /// * `Partial/Failed → Running` — 重试 reopen（FR-SC-01-A2，重试不新建 Run）.
 pub const RUN_TRANSITIONS: &[(RunState, RunState)] = &[

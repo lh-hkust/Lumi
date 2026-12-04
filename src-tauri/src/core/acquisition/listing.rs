@@ -38,12 +38,17 @@
 //!
 //! Page fetch failures split by ERR-01: retryable ones
 //! (Network/RateLimited/SignFailure) wait and retry the *same* cursor —
-//! a simple fixed wait (the server's hint when it sends one), budget 3
-//! (mirroring the item backjump budget; FR-DL-02-A1 退避后全量完成 with
-//! the M2 budget — T 2.3 layers the full TSK-11 exponential backoff on
-//! this same loop). Final ones block the run (§3.2's Run 级阻断:
-//! `TargetNotPublic`、登录失效) — items keep the states they stopped
-//! at, mirroring a cancel's freeze.
+//! the `throttle::BackoffDirective` wait (the engine's TSK-11 ladder,
+//! with the server's `retry_after` hint still outranking it), budget 3
+//! (mirroring the item backjump budget; FR-DL-02-A1 退避后全量完成).
+//! The engine's TSK-12 circuit stands in front of every attempt: three
+//! consecutive backoffs on one platform open it, and an open circuit
+//! refuses further fetches — the run blocks run-level with the
+//! `rate_limited` presentation (see `throttle`'s module docs for the
+//! presentation design; other platforms are never touched). Final
+//! failures block the run (§3.2's Run 级阻断: `TargetNotPublic`、登录
+//! 失效) — items keep the states they stopped at, mirroring a cancel's
+//! freeze.
 //!
 //! # The probe (可见性探测, J2-E2)
 //!
@@ -57,13 +62,13 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::core::acquisition::error::PipelineError;
 use crate::core::acquisition::pipeline::{list_mode_of, SingleWorkPipeline};
 use crate::core::acquisition::state::{RunId, WorkEngine, WorkOutcome, WorkStatus};
+use crate::core::acquisition::throttle::{Access, BREAKER_COOLDOWN};
 use crate::platform::contract::{
     AdapterError, ListRequest, PageBatch, PageCursor, ParsedTarget, TargetKind, TargetRef,
 };
@@ -74,19 +79,17 @@ use super::task::{ItemState, RunState};
 
 /// How many times one page fetch may fail retryably (ERR-01) before the
 /// run blocks — mirrors the item backjump budget
-/// (`MAX_ITEM_RETRIES`, 3); FR-DL-02-A1's M2 satisfaction (页级简单等待
-/// 重试, the full TSK-11 exponential ladder is T 2.3's layer).
+/// (`MAX_ITEM_RETRIES`, 3); FR-DL-02-A1's satisfaction (页级重试, with
+/// the TSK-11 ladder landed by T 2.3 riding the same retry point).
 const PAGE_RETRY_BUDGET: u32 = 3;
-
-/// The wait between page retries when the platform sends no hint (页级
-/// 简单等待): a short fixed pause. T 2.3 replaces this with the
-/// TSK-11 backoff ladder on the same retry point.
-const PAGE_RETRY_WAIT: Duration = Duration::from_millis(100);
 
 /// A ceiling on pages one listing walk may fetch — the guard against a
 /// misbehaving adapter answering the same cursor forever (a contract
 /// violation must not hang a run; 10_000 pages is far past any real
-/// listing). Crossing it blocks the run run-level.
+/// listing). Crossing it blocks the run run-level with the dedicated
+/// `page_limit_exceeded` code (T 2.2's review finding: an adapter
+/// contract violation is not a network fault, so it never wears the
+/// `network` code).
 const MAX_LIST_PAGES: u32 = 10_000;
 
 // ---------------------------------------------------------------------------
@@ -132,7 +135,8 @@ pub(crate) async fn run_batch(
     };
     let mode = list_mode_of(request.kind);
     let filters = pipeline.options.listing;
-    let Some(adapter) = pipeline.registry.find(target.platform.as_str()) else {
+    let platform = target.platform.as_str();
+    let Some(adapter) = pipeline.registry.find(platform) else {
         close_run_level(&pipeline, run_id, "unsupported_link").await;
         return;
     };
@@ -170,7 +174,7 @@ pub(crate) async fn run_batch(
                 pages,
                 "the listing exceeded the page guard — a misbehaving adapter; the run blocks"
             );
-            close_run_level(&pipeline, run_id, "network").await;
+            close_run_level(&pipeline, run_id, "page_limit_exceeded").await;
             return;
         }
 
@@ -181,7 +185,16 @@ pub(crate) async fn run_batch(
         pipeline
             .hub
             .update(run_id, |run| run.status = WorkStatus::Fetching);
-        let batch = match fetch_page(&pipeline, run_id, adapter, &request, cursor.clone()).await {
+        let batch = match fetch_page(
+            &pipeline,
+            run_id,
+            adapter,
+            platform,
+            &request,
+            cursor.clone(),
+        )
+        .await
+        {
             Ok(batch) => batch,
             Err(PageFetchError::Cancelled) => return,
             Err(PageFetchError::Blocked(code)) => {
@@ -254,6 +267,7 @@ pub(crate) async fn run_batch(
                 registry: Arc::clone(&pipeline.registry),
                 downloader: Arc::clone(&pipeline.downloader),
                 library: Arc::clone(&pipeline.library),
+                throttle: Arc::clone(&pipeline.throttle),
                 options: pipeline.options.clone(),
                 ledger: item_ledger,
                 cancel: Arc::clone(&pipeline.cancel),
@@ -349,44 +363,90 @@ pub(crate) async fn run_batch(
 enum PageFetchError {
     /// The cancellation flag fired during a retry wait.
     Cancelled,
-    /// The final failure's stable code (ERR-02, or the budget
-    /// exhausted).
+    /// The final failure's stable code (ERR-02, the budget exhausted,
+    /// or the TSK-12 circuit's `rate_limited` refusal).
     Blocked(String),
 }
 
-/// Fetches one page through the simple wait-retry loop: the first
+/// Fetches one page through the backoff-retry loop (T 2.3): the first
 /// attempt plus up to [`PAGE_RETRY_BUDGET`] retries of the *same*
-/// cursor on retryable failures (module docs — T 2.3 layers the full
-/// backoff here). The server's `retry_after` hint is honored when
-/// present, else the fixed [`PAGE_RETRY_WAIT`].
+/// cursor on retryable failures. `platform` is the request's platform
+/// key (the parse's `target.platform` — `ListRequest` itself is
+/// adapter-scoped and carries none).
+///
+/// Every attempt consults the engine's platform circuit first (TSK-12):
+/// an open circuit refuses the fetch outright — the run blocks with the
+/// `rate_limited` presentation code and the platform is never contacted
+/// (暂停该平台所有拉取; other platforms never consult the tripped entry).
+/// A retryable failure records one 退避 on the platform's entry — the
+/// TSK-11 ladder answers the wait (the server's `retry_after` hint
+/// still outranks it, T 2.2's rule kept verbatim) — and three
+/// consecutive ones open the circuit. A successful fetch resets the
+/// platform's ladder and closes its circuit (an open circuit past its
+/// cooldown is a half-open probe: its success closes it).
+///
+/// While a backoff is waited out, the hub publishes a
+/// `backing_off{platform, remaining_secs}` snapshot — the J2-E payload
+/// (平台限流，自动退避中…预计 mm:ss) the task center renders from; the
+/// run row stays `running` throughout (a backoff is a wait, not a
+/// state — see `throttle`'s module docs for the presentation design).
 async fn fetch_page(
     pipeline: &SingleWorkPipeline,
     run_id: RunId,
     adapter: &dyn PlatformAdapter,
+    platform: &str,
     request: &ListRequest,
     cursor: Option<PageCursor>,
 ) -> Result<PageBatch, PageFetchError> {
     let mut attempts: u32 = 0;
     loop {
+        // TSK-12: the circuit stands in front of every attempt — an
+        // open platform is refused without a network round-trip.
+        if pipeline.throttle.check(platform) == Access::Refused {
+            tracing::warn!(
+                run_id,
+                platform,
+                "the platform's circuit is open; the listing fetch refuses fast (TSK-12)"
+            );
+            return Err(PageFetchError::Blocked("rate_limited".to_owned()));
+        }
         match adapter.list_page(request, cursor.clone(), None).await {
-            Ok(batch) => return Ok(batch),
+            Ok(batch) => {
+                pipeline.throttle.record_success(platform);
+                return Ok(batch);
+            }
             Err(error) if error.is_retryable() && attempts < PAGE_RETRY_BUDGET => {
                 attempts += 1;
-                let wait = match &error {
-                    AdapterError::RateLimited {
-                        retry_after: Some(hint),
-                        ..
-                    } => *hint,
-                    _ => PAGE_RETRY_WAIT,
+                let hint = match &error {
+                    AdapterError::RateLimited { retry_after, .. } => *retry_after,
+                    _ => None,
                 };
+                let directive = pipeline.throttle.record_failure(platform, hint);
+                if directive.opened {
+                    tracing::warn!(
+                        run_id,
+                        platform,
+                        cooldown = ?BREAKER_COOLDOWN,
+                        "the platform's circuit opened (TSK-12: three consecutive backoffs)"
+                    );
+                }
+                // J2-E: the run's progress face carries the remaining
+                // wait so the task row can render "预计 mm:ss".
+                pipeline.hub.update(run_id, |run| {
+                    run.status = WorkStatus::BackingOff {
+                        platform: platform.to_owned(),
+                        remaining_secs: directive.wait.as_secs(),
+                    };
+                });
                 tracing::info!(
                     run_id,
+                    platform,
                     code = error.code(),
                     attempt = attempts,
-                    wait = ?wait,
-                    "listing page failed; simple wait-retry (T 2.3 lands the full backoff)"
+                    wait = ?directive.wait,
+                    "listing page failed; backing off (TSK-11 ladder, hint honored)"
                 );
-                tokio::time::sleep(wait).await;
+                tokio::time::sleep(directive.wait).await;
                 if pipeline.cancel.load(Ordering::Relaxed) {
                     return Err(PageFetchError::Cancelled);
                 }

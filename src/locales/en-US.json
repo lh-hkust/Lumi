@@ -242,6 +242,7 @@
     "no_content_selected": "Nothing is selected to download. Turn on at least one content switch.",
     "no_content_available": "This work carries none of the selected content. Adjust the content switches and retry.",
     "cancelled": "This collection was cancelled.",
+    "page_limit_exceeded": "The listing exceeded the safe page limit; this run was stopped.",
     "interrupted": "The last run was interrupted before it finished (the app exited or crashed). You can run the task again."
   }
 }

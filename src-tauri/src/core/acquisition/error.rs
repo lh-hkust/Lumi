@@ -35,7 +35,7 @@ use crate::storage::naming::NamingError;
 /// list the `errors.*` locale namespace is built against (a code here
 /// without its key pair would render the raw key, which the parity gate
 /// and the pipeline suite both check).
-pub const ALL_CODES: [&str; 18] = [
+pub const ALL_CODES: [&str; 19] = [
     // Adapter-side (AdapterError::code, passed through).
     "network",
     "rate_limited",
@@ -56,6 +56,12 @@ pub const ALL_CODES: [&str; 18] = [
     "no_content_available",
     // Run control (T 2.1): the run-level cancelled terminal.
     "cancelled",
+    // Batch listing guard (T 2.2's review finding, landed with T 2.3):
+    // the walk exceeded the page ceiling — an adapter contract
+    // violation, deliberately NOT the `network` code. Written directly
+    // into `failure_code` by the listing walk, never produced by a
+    // `PipelineError`; part of the locale vocabulary all the same.
+    "page_limit_exceeded",
     // Crash recovery (T 2.4, TSK-17): the startup sweep's mark on runs
     // and items a crash left non-terminal (程序中断). Not produced by any
     // `PipelineError` — the recovery sweep writes it directly into the
