@@ -46,6 +46,13 @@ pnpm install                             # 安装 UI 层依赖
 ./scripts/dev.sh                         # 开发模式启动
 ```
 
+Windows 原生 PowerShell（无 Git Bash）时用同名 `.ps1`：
+
+```powershell
+npx -y pnpm@10.28.2 install              # 安装 UI 层依赖（pnpm 11 + Node 25 有 fetch 缺陷时用此回退）
+./scripts/dev.ps1                        # 开发模式启动
+```
+
 ## 技术栈
 
 | 层 | 技术 |

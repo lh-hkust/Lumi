@@ -64,6 +64,13 @@ pnpm install
 ./scripts/dev.sh
 ```
 
+Windows 原生 PowerShell（无 Git Bash）时，`scripts/` 下每个 `.sh` 都有同名 `.ps1`（`check.ps1` / `dev.ps1` / `build.ps1` / `check-i18n.ps1`，兼容 Windows PowerShell 5.1 与 PowerShell 7）：
+
+```powershell
+npx -y pnpm@10.28.2 install   # pnpm 11 在 Node 25 上有 fetch 缺陷时用此回退
+./scripts/dev.ps1
+```
+
 ---
 
 ## 仓库结构
@@ -267,10 +274,11 @@ main
 ### 一键检查
 
 ```bash
-./scripts/check.sh
+./scripts/check.sh          # bash（Git Bash / Linux / macOS）
+./scripts/check.ps1         # Windows PowerShell（5.1 与 7 均可）
 ```
 
-脚本先做 preflight（cargo / pnpm / node / node_modules 可用性检测，依赖缺失时报错并给出安装指引），然后按固定顺序执行六步：`cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test` → `cargo build` → `pnpm build`（tsc -b && vite build）→ `./scripts/check-i18n.sh`（locale 键奇偶校验 + 硬编码文案扫描）。
+脚本先做 preflight（cargo / pnpm / node / node_modules 可用性检测，依赖缺失时报错并给出安装指引），然后按固定顺序执行六步：`cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test` → `cargo build` → `pnpm build`（tsc -b && vite build）→ i18n 门禁（bash 调 `check-i18n.sh`、PowerShell 调 `check-i18n.ps1`，二者都转发到 `check-i18n.mjs`）。`.ps1` 与 `.sh` 行为一一对应，修改检查链时两套入口须同步更新。
 
 每一步输出 pass/fail 与耗时摘要，任一步失败即以非零退出码中止。拆分命令写在脚本头注释中，可单独执行。前端 lint（`pnpm lint`）与格式检查（`pnpm format:check`）尚未纳入链中，提交前请自行执行。
 
