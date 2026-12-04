@@ -28,6 +28,24 @@
 //!   run-continues semantics need nothing here — the scheduler never
 //!   aborts a started run.
 //!
+//! * **TSK-06 (启动补跑, T 3.7)** — the startup layer below. The loop
+//!   boots **holding every fire**: while the app is starting (and for
+//!   [`STARTUP_CATCHUP_DELAY`] after startup completes), no run is
+//!   started — the would-be fires are latched as the startup
+//!   catch-up wave. At the wave's release the latched tasks fire once
+//!   each, merged however many triggers were missed (跨 2 触发点或
+//!   12 小时都只补一次), and *after* any user-started run already
+//!   waiting on the gate (TSK-07's manual-priority, A3). Idle tasks
+//!   never join the wave (TSK-07/A2: 闲时任务错过窗口不补跑 — their
+//!   held trigger waits for the idle gate instead). See
+//!   [`StartupPhase`] and the loop's docs for the exact shapes.
+//! * **TSK-08 (闲时判定, T 3.7)** — the injectable predicate now has a
+//!   real implementation: [`idle::IdleJudge`] samples an injectable
+//!   [`idle::IdleSource`] (Windows `GetLastInputInfo` + sysinfo CPU)
+//!   at a 1s cadence and caches the both-conditions verdict. TSK-09's
+//!   "an idle run keeps running when the window exits" needs nothing
+//!   here — the predicate gates *starts* only.
+//!
 //! # The coalesce semantics (TSK-02..05)
 //!
 //! * **TSK-02 (任务级互斥)** — the engine's `spawn_run` enforces it; a
@@ -73,10 +91,37 @@
 //! # ASSUMPTIONS (flagged for the phase review)
 //!
 //! * **First fire is immediate** — a scheduled task with no run yet is
-//!   due on its first evaluation. FR-SC-02's acceptance only pins the
-//!   repeat case (上轮开始满 interval → 新 Run); "no last run" is
-//!   vacuously ≥ the interval, and TSK-06's own catch-up rule (a past
-//!   `next_run_at` fires) agrees with the immediate reading.
+//!   due on its first evaluation *once the startup window is past*.
+//!   FR-SC-02's acceptance only pins the repeat case (上轮开始满
+//!   interval → 新 Run); "no last run" is vacuously ≥ the interval,
+//!   and TSK-06's own catch-up rule (a past `next_run_at` fires)
+//!   agrees with the immediate reading. The task created *after* the
+//!   startup window (T 3.8's save action) still fires on its first
+//!   evaluation — the startup layer has left the stage by then.
+//! * **The startup wave swallows every would-be fire before its
+//!   release** — a task that becomes naturally due *during* the 30s
+//!   window (not missed while offline, just unlucky timing) is held
+//!   with the wave and released at the same deadline. The letter of
+//!   TSK-06 attaches the delay to the missed-trigger catch-up; this
+//!   reads the window's *purpose* (不打断启动、避开启动期资源竞争)
+//!   as covering every run the scheduler would start inside it —
+//!   the distinction is unobservable in the acceptance scenarios
+//!   (the wave is one batch either way) and keeps the mechanism
+//!   race-free (the first evaluation pass may land before or after
+//!   the startup-complete mark; both orders latch the same set).
+//! * **Manual-priority is a release-time deferment, not a gate
+//!   priority** — A3 (补跑与手动同时排队 → 手动优先) is implemented by
+//!   holding the latched release while any *user-started* run sits
+//!   `queued` on the gate: the catch-up never enters the queue behind
+//!   (or beside) a waiting manual run, so when a slot frees the
+//!   manual run is the only waiter and takes it deterministically.
+//!   Runs the scheduler itself fired do not defer the wave (TSK-07
+//!   orders catch-up against *manual* runs); a manual run that
+//!   arrives in the millisecond between the check and the spawn can
+//!   still queue alongside the catch-up — the gate wakes its waiters
+//!   FIFO-fair, so what that race decides is the *registration
+//!   order* of the two acquires, and the scenario's "同时排队" is a
+//!   stable state (the manual run already queued), not that race.
 //! * **The makeup arms at the observed terminal + 2min** — the
 //!   scheduler learns a run's terminal by polling, so the window
 //!   starts from its observation (≤ one poll tick after the true
@@ -86,17 +131,14 @@
 //!   分钟内补跑一次" reads as "2 minutes after the (observed)
 //!   terminal, once".
 //! * **The makeup of an Idle task consults the idle predicate** — it
-//!   is a new run, and TSK-09 says 新 Run 不在非闲时启动. With T 3.6's
-//!   always-true stand-in the two readings coincide; T 3.7's real
-//!   sampler makes the choice matter.
+//!   is a new run, and TSK-09 says 新 Run 不在非闲时启动. The Idle
+//!   judge's cached verdict answers that gate.
 //! * **`PendingCatchup` is process-memory** — a crash drops at most
-//!   one merged makeup; the natural interval re-fire (or T 3.7's
-//!   startup catch-up, TSK-06) recovers the missed work. The flag is
-//!   deliberately not a durable obligation: 不排队不计数.
-//! * **Startup-overdue tasks fire on the first evaluation** — the
-//!   plain due semantics. TSK-06's 30-second startup delay and
-//!   TSK-07's manual-priority are T 3.7's layer, not a timing rule
-//!   here.
+//!   one merged makeup; the natural interval re-fire (or the next
+//!   startup's scan, which re-finds the same past `next_run_at`)
+//!   recovers the missed work. The flag is deliberately not a durable
+//!   obligation: 不排队不计数. The T 3.7 latch set is process-memory
+//!   for the same reason.
 //! * **The anchor falls back to `queued_at`** for a run whose
 //!   `started_at` is NULL (a gate-parked run; terminal runs always
 //!   carry `started_at` through the state machine's edges) — the
@@ -113,8 +155,9 @@
 //!   suites exact instead of skewed.
 
 mod clock;
+mod idle;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -131,6 +174,10 @@ use crate::core::acquisition::WorkEngine;
 use crate::core::acquisition::{SpawnOutcome, TaskModelError};
 
 pub use clock::{format_wall_utc, parse_wall_utc, ScheduleClock, TokioScheduleClock};
+pub use idle::{
+    idle_verdict, IdleJudge, IdleSource, OsIdleSource, IDLE_CPU_MAX_LOAD, IDLE_CPU_WINDOW,
+    IDLE_INPUT_AFTER, IDLE_JUDGE_TICK,
+};
 
 // ---------------------------------------------------------------------------
 // The idle predicate (FR-SC-03's injectable half)
@@ -138,23 +185,24 @@ pub use clock::{format_wall_utc, parse_wall_utc, ScheduleClock, TokioScheduleClo
 
 /// Whether the host is currently in an idle window (TSK-08's judgment,
 /// abstracted as an injectable predicate — T 3.6 registers the trigger
-/// and the min_gap; T 3.7 injects the real key/mouse + CPU sampler).
+/// and the min_gap; T 3.7's real answer is [`IdleJudge`], the cached
+/// verdict a 1s sampling task keeps fresh over an [`IdleSource`]).
 ///
-/// The check is synchronous and cheap: T 3.7's real implementation is
-/// expected to be a cached verdict a background sampling task keeps
-/// fresh (1s cadence in the phase package), not a measurement on the
-/// scheduler's wake path. TSK-09's "an idle run keeps running when the
-/// window exits" needs nothing here — the predicate gates *starts*
-/// only, and the scheduler never aborts a started run.
+/// The check is synchronous and cheap: the judge's cached verdict is
+/// an atomic read, never a measurement on the scheduler's wake path.
+/// TSK-09's "an idle run keeps running when the window exits" needs
+/// nothing here — the predicate gates *starts* only, and the
+/// scheduler never aborts a started run.
 pub trait IdlePredicate: Send + Sync {
     /// The current idle verdict.
     fn is_idle(&self) -> bool;
 }
 
-/// The default predicate: always idle (恒真 — 非闲时约束). Until T 3.7
-/// injects the real sampler, an `Idle` task fires purely on its
-/// min_gap cadence; no user-visible surface can create an Idle task
-/// before T 3.8, so the stand-in changes nothing observable.
+/// The default predicate: always idle (恒真 — 非闲时约束). The app
+/// wiring injects [`IdleJudge`] over [`OsIdleSource`] in its place;
+/// the stand-in remains the seam's zero-dependency default for tests
+/// and any wiring that runs without a sampler (an `Idle` task fires
+/// purely on its min_gap cadence there).
 pub struct AlwaysIdle;
 
 impl IdlePredicate for AlwaysIdle {
@@ -235,6 +283,76 @@ pub(crate) struct TaskPlan {
 /// TSK-03's makeup window: a merged trigger fires once, this long
 /// after the previous run's terminal.
 pub const COALESCE_CATCHUP_DELAY: Duration = Duration::from_secs(120);
+
+/// TSK-06's catch-up window: the startup wave releases this long
+/// after startup completes (延迟到启动完成 30s 后 — 不打断启动、避开
+/// 启动期资源竞争).
+pub const STARTUP_CATCHUP_DELAY: Duration = Duration::from_secs(30);
+
+// ---------------------------------------------------------------------------
+// The startup phase (TSK-06/07, T 3.7)
+// ---------------------------------------------------------------------------
+
+/// The scheduler's startup phase — which fires may leave the loop.
+///
+/// ```text
+/// Booting ──mark_startup_complete()──▶ Grace { deadline } ──now≥deadline──▶ Live
+/// ```
+///
+/// * **Booting** — the loop runs (projections, breaker bindings, the
+///   first-pass wall scan) but *no* fire leaves: every would-be fire
+///   is latched into the catch-up wave. The phase lasts from loop
+///   start until the wiring marks startup complete (the Tauri setup
+///   callback's return — milliseconds in the live app; the suites
+///   control it).
+/// * **Grace** — startup complete observed; the wave (and any other
+///   held fire) releases at `deadline = mark instant + 30s`. Holds
+///   and latches keep accumulating exactly as in Booting (the first
+///   evaluation pass may land on either side of the mark; both
+///   orders latch the same set — see the module docs' ASSUMPTIONS).
+/// * **Live** — normal T 3.6 semantics; the latched wave fires once
+///   each, after any queued manual run (TSK-07).
+///
+/// A scheduler that is never marked never fires — the wiring marks
+/// unconditionally at setup's end, and the suites mark through the
+/// harness; the sharp edge is deliberate (an un-marked scheduler is
+/// a wiring bug, not a scheduling state to guess around).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartupPhase {
+    /// Loop live, startup not yet complete: fires are latched, never
+    /// spawned.
+    Booting,
+    /// Startup complete; the wave releases at the deadline.
+    Grace {
+        /// When held fires may leave the loop.
+        deadline: Instant,
+    },
+    /// Normal operation.
+    Live,
+}
+
+/// The phase snapshot one evaluation works with (the Grace→Live
+/// conversion is applied on read so the deadline is honored even
+/// when the loop's sleep overran it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Phase {
+    /// Fires are held; `None` while Booting (no deadline yet), the
+    /// Grace deadline otherwise.
+    Holding(Option<Instant>),
+    /// Fires may leave.
+    Live,
+}
+
+impl Phase {
+    /// The instant held fires wait for (`None` = poll until the phase
+    /// changes — no deadline exists yet).
+    fn deadline(&self) -> Option<Instant> {
+        match *self {
+            Phase::Holding(deadline) => deadline,
+            Phase::Live => None,
+        }
+    }
+}
 
 /// The pure scheduling decision for one task — everything except the
 /// spawn call, so the whole TSK-02..04 matrix is table-testable with
@@ -400,13 +518,18 @@ impl Default for SchedulerConfig {
 }
 
 /// The running scheduler's controls: a kick for immediate
-/// re-evaluation (T 3.8's task-edit entry) and a stop for a graceful
-/// shutdown (the loop parks on its next wake otherwise).
-#[derive(Debug)]
+/// re-evaluation (T 3.8's task-edit entry), the TSK-06 startup
+/// mark, and a stop for a graceful shutdown (the loop parks on its
+/// next wake otherwise). Cloning shares the controls (the loop's
+/// join handle rides behind an `Arc` — several holders may stop or
+/// mark; the join itself is best-effort for the last holder).
+#[derive(Clone)]
 pub struct SchedulerHandle {
     stop: Arc<AtomicBool>,
     kick: Arc<Notify>,
-    join: JoinHandle<()>,
+    phase: Arc<Mutex<StartupPhase>>,
+    clock: Arc<dyn ScheduleClock>,
+    join: Arc<JoinHandle<()>>,
 }
 
 impl SchedulerHandle {
@@ -417,6 +540,28 @@ impl SchedulerHandle {
         self.kick.notify_one();
     }
 
+    /// Declares startup complete (TSK-06): the catch-up wave opens its
+    /// release window now + [`STARTUP_CATCHUP_DELAY`]. The wiring
+    /// calls this exactly once, at the setup sequence's end — the
+    /// documented "启动完成" instant (see the module docs). Idempotent
+    /// but meaningful once: a second call while still in Grace would
+    /// re-extend the deadline, so the phase only moves forward
+    /// (Booting → Grace; an already-Grace/Live scheduler ignores it).
+    pub fn mark_startup_complete(&self) {
+        let mut phase = self.phase.lock().expect("startup phase lock");
+        if matches!(*phase, StartupPhase::Booting) {
+            let deadline = self.clock.now() + STARTUP_CATCHUP_DELAY;
+            *phase = StartupPhase::Grace { deadline };
+            tracing::info!(
+                ?deadline,
+                delay = ?STARTUP_CATCHUP_DELAY,
+                "startup complete: the catch-up wave opens (TSK-06)"
+            );
+            drop(phase);
+            self.kick.notify_one();
+        }
+    }
+
     /// Stops the loop at its next wake (idempotent). The in-flight
     /// evaluation finishes; runs it already started run to their
     /// terminals — the scheduler never aborts work.
@@ -425,9 +570,14 @@ impl SchedulerHandle {
         self.kick.notify_one();
     }
 
-    /// Joins the loop's task (after [`Self::stop`]).
+    /// Joins the loop's task (after [`Self::stop`]) — effective for
+    /// the handle's **last** holder: the `Arc` unwraps and awaits;
+    /// while another holder keeps it (the managed state), the caller
+    /// still stopped the loop and simply does not wait on it.
     pub async fn join(self) {
-        let _ = self.join.await;
+        if let Ok(join) = Arc::try_unwrap(self.join) {
+            let _ = join.await;
+        }
     }
 }
 
@@ -455,6 +605,17 @@ pub struct Scheduler {
     fire_anchors: Mutex<HashMap<TaskId, FiredAnchor>>,
     /// The last published cooldown bindings (change detection only).
     last_bindings: Mutex<Option<HashMap<String, Duration>>>,
+    /// TSK-06's catch-up wave: the tasks whose fire the startup window
+    /// holds (Interval triggers only — A2: Idle tasks never catch
+    /// up). Process-memory like `pending`; the latch is spent when the
+    /// wave releases it (the spawn's outcome owns whatever follows).
+    catchup: Mutex<HashSet<TaskId>>,
+    /// Whether the one-shot startup wall scan (TSK-06's
+    /// `next_run_at < now` read, the cross-reboot authority) already
+    /// ran — the scan happens on the first evaluation pass.
+    startup_scan_done: AtomicBool,
+    /// The TSK-06 startup phase (shared with the handle's mark).
+    phase: Arc<Mutex<StartupPhase>>,
     stop: Arc<AtomicBool>,
     kick: Arc<Notify>,
 }
@@ -491,14 +652,27 @@ impl Scheduler {
             pending: Mutex::new(HashMap::new()),
             fire_anchors: Mutex::new(HashMap::new()),
             last_bindings: Mutex::new(None),
+            catchup: Mutex::new(HashSet::new()),
+            startup_scan_done: AtomicBool::new(false),
+            phase: Arc::new(Mutex::new(StartupPhase::Booting)),
             stop: Arc::new(AtomicBool::new(false)),
             kick: Arc::new(Notify::new()),
         })
     }
 
     /// Starts the background loop and returns its controls. The first
-    /// evaluation runs immediately (startup-overdue tasks fire on it —
-    /// see the module docs' ASSUMPTIONS for the T 3.7 layering).
+    /// evaluation runs immediately — but while the startup phase
+    /// holds (until [`SchedulerHandle::mark_startup_complete`] plus
+    /// [`STARTUP_CATCHUP_DELAY`]), every fire it would start is
+    /// latched into the catch-up wave instead (TSK-06; see the module
+    /// docs).
+    ///
+    /// The loop is spawned with `tokio::spawn`, which requires an
+    /// ambient runtime handle: callers outside a runtime context
+    /// (the app wiring's setup callback runs on the main thread)
+    /// must enter one first — e.g. wrap the call in
+    /// `tauri::async_runtime::block_on`. The test suites run inside
+    /// `#[tokio::test]` contexts where the ambient handle exists.
     pub fn start(self: Arc<Self>) -> SchedulerHandle {
         let scheduler = Arc::clone(&self);
         let join = tokio::spawn(async move {
@@ -507,7 +681,9 @@ impl Scheduler {
         SchedulerHandle {
             stop: Arc::clone(&self.stop),
             kick: Arc::clone(&self.kick),
-            join,
+            phase: Arc::clone(&self.phase),
+            clock: Arc::clone(&self.clock),
+            join: Arc::new(join),
         }
     }
 
@@ -535,7 +711,9 @@ impl Scheduler {
 
     /// One evaluation pass over every scheduled task; returns the
     /// earliest instant anything next matters (the loop adds the poll
-    /// and rescan bounds itself).
+    /// and rescan bounds itself). The **first** pass also runs TSK-06's
+    /// startup wall scan (the one-shot `next_run_at < now` read — the
+    /// cross-reboot catch-up's authority, see the module docs).
     async fn evaluate_all(self: &Arc<Self>) -> Option<Instant> {
         let store = Arc::clone(&self.store);
         let tasks = match blocking(move || store.scheduled_tasks()).await {
@@ -546,6 +724,7 @@ impl Scheduler {
             }
         };
         let now = self.clock.now();
+        self.startup_wall_scan(&tasks);
         let mut wake: Option<Instant> = None;
         for task in &tasks {
             let task_wake = self.evaluate_task(task, now).await;
@@ -555,8 +734,123 @@ impl Scheduler {
                 (current, None) => current,
             };
         }
+        self.drop_latches_of_vanished_tasks(&tasks);
         self.publish_breaker_bindings(&tasks);
         wake
+    }
+
+    /// TSK-06's one-shot startup wall scan (first evaluation pass
+    /// only): latch every **active Interval task whose persisted
+    /// `next_run_at` is wall-clock past** — the trigger the app
+    /// missed while it was not running. Wall math on purpose: the
+    /// anchor mapping clamps stamps older than the machine's
+    /// monotonic range (a reboot since the run), so the projection is
+    /// the only witness that survives a reboot.
+    ///
+    /// Excluded: `disabled` tasks (TSK-04 — disabled misses are
+    /// discarded, not compensated) and `Idle` triggers (TSK-07/A2:
+    /// 闲时任务错过窗口不补跑 — and the projection T 3.6 persists for
+    /// a gap-satisfied-but-not-idle Idle task points at the past by
+    /// design; that projection is a gate hint, never an overdue
+    /// trigger — the 尖角 the T 3.6 handover flagged). How many
+    /// trigger points the projection overshot does not matter: one
+    /// latch, one catch-up (合并为一次).
+    fn startup_wall_scan(&self, tasks: &[TaskRecord]) {
+        if self.startup_scan_done.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // `wall_now`, not `wall_of(now)`: the scan is real-wall math
+        // (the paused test clock's monotonic advances must not inflate
+        // the comparison — its wall axis deliberately stands still).
+        let wall_now = self.clock.wall_now();
+        let mut latched = self.catchup.lock().expect("catchup latch lock");
+        let mut found = 0;
+        for task in tasks {
+            if task.state != TaskState::Active
+                || !matches!(task.trigger, TriggerKind::Interval { .. })
+            {
+                continue;
+            }
+            let Some(stamp) = task.next_run_at.as_deref().and_then(parse_wall_utc) else {
+                continue;
+            };
+            if stamp < wall_now {
+                latched.insert(task.id);
+                found += 1;
+            }
+        }
+        if found > 0 {
+            tracing::info!(
+                found,
+                "startup scan latched overdue tasks into the catch-up wave (TSK-06)"
+            );
+        }
+    }
+
+    /// Latches whose task rows vanished (deleted between passes) are
+    /// dropped with them — the wave never fires for a task that no
+    /// longer exists.
+    fn drop_latches_of_vanished_tasks(&self, tasks: &[TaskRecord]) {
+        let mut latched = self.catchup.lock().expect("catchup latch lock");
+        if latched.is_empty() {
+            return;
+        }
+        latched.retain(|task_id| tasks.iter().any(|task| task.id == *task_id));
+    }
+
+    /// Reads the startup phase with the Grace→Live conversion applied
+    /// (a sleep that overran the deadline converts on the next read).
+    fn phase_snapshot(&self, now: Instant) -> Phase {
+        let mut phase = self.phase.lock().expect("startup phase lock");
+        if let StartupPhase::Grace { deadline } = *phase {
+            if now >= deadline {
+                *phase = StartupPhase::Live;
+            }
+        }
+        match *phase {
+            StartupPhase::Booting => Phase::Holding(None),
+            StartupPhase::Grace { deadline } => Phase::Holding(Some(deadline)),
+            StartupPhase::Live => Phase::Live,
+        }
+    }
+
+    /// Whether the task's id is latched into the catch-up wave.
+    fn is_latched(&self, task_id: TaskId) -> bool {
+        self.catchup
+            .lock()
+            .expect("catchup latch lock")
+            .contains(&task_id)
+    }
+
+    /// Whether any **user-started** run is currently `queued` on the
+    /// gate (TSK-07's manual-priority check). A queued run is the
+    /// scheduler's own iff it is the run `fire_anchors` remembers for
+    /// its task; anything else was started by the user (a fresh
+    /// process's queue is empty — the crash sweep closed every
+    /// non-terminal run before the loop started).
+    ///
+    /// A read failure does not hold the wave (the priority is a
+    /// best-effort ordering, not a safety property): the error is
+    /// logged and the check answers no.
+    async fn manual_run_queued(&self) -> bool {
+        let store = Arc::clone(&self.store);
+        let queued = match blocking(move || store.queued_runs()).await {
+            Ok(queued) => queued,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "the catch-up release could not read the queued runs; proceeding"
+                );
+                return false;
+            }
+        };
+        let anchors = self.fire_anchors.lock().expect("fire anchors lock");
+        queued.iter().any(|run| {
+            anchors
+                .get(&run.task_id)
+                .map(|fired| fired.run_id != run.id)
+                .unwrap_or(true)
+        })
     }
 
     /// One task's evaluation: read its newest run, decide, act.
@@ -604,71 +898,164 @@ impl Scheduler {
             pending,
             idle,
         );
-        if plan.fire {
-            match self.engine.spawn_run(task.id).await {
-                Ok(SpawnOutcome::Started(run_id)) => {
-                    // The merge flag is spent; the new run's own start
-                    // becomes the next anchor. Remember the fire
-                    // instant (the exact anchor on this clock), and
-                    // re-evaluate immediately (the loop clamps the
-                    // wake to now + 1ms) so the fresh run row's
-                    // projection persists at once — a just-fired task
-                    // never answers `next_run_at` NULL for a whole
-                    // period (the T 3.8 plan page reads exactly this).
-                    self.pending
+
+        // T 3.7 (TSK-06): the startup phase wraps the *fire* step —
+        // evaluations, bookkeeping, projections, and bindings run
+        // from the first pass on, unchanged.
+        let phase = self.phase_snapshot(now);
+        if phase != Phase::Live {
+            if plan.fire {
+                // The fire is held. Interval tasks join the catch-up
+                // wave (their release fires once, after any queued
+                // manual run — TSK-06/07); Idle tasks are held
+                // without a latch (A2: their re-release goes through
+                // the normal evaluation, which consults the idle
+                // gate on every pass).
+                if task.state == TaskState::Active
+                    && matches!(task.trigger, TriggerKind::Interval { .. })
+                {
+                    let newly = self
+                        .catchup
                         .lock()
-                        .expect("pending map lock")
-                        .remove(&task.id);
-                    self.fire_anchors
-                        .lock()
-                        .expect("fire anchors lock")
-                        .insert(task.id, FiredAnchor { run_id, at: now });
-                    tracing::info!(task_id = task.id, run_id, "the scheduler fired a run");
-                    Some(now)
-                }
-                Ok(SpawnOutcome::Coalesced { active_run_id }) => {
-                    // TSK-03: the trigger merged — one flag, no queue.
-                    self.pending
-                        .lock()
-                        .expect("pending map lock")
-                        .insert(task.id, PendingCatchup::Awaiting);
-                    tracing::info!(
-                        task_id = task.id,
-                        active_run_id,
-                        "the scheduled trigger merged onto the active run (TSK-03)"
-                    );
-                    Some(now + self.config.poll_tick)
-                }
-                Err(error) => {
-                    // A storage fault answering the fire — keep the
-                    // flag as it stands and retry at the poll cadence
-                    // (never drop a trigger on a transient error).
-                    tracing::warn!(
-                        task_id = task.id,
-                        %error,
-                        "the scheduler's spawn_run failed; retrying next poll"
-                    );
-                    Some(now + self.config.poll_tick)
-                }
-            }
-        } else {
-            let pending_changed = pending != plan.pending;
-            if pending_changed {
-                let mut map = self.pending.lock().expect("pending map lock");
-                match plan.pending {
-                    Some(next) => {
-                        map.insert(task.id, next);
-                    }
-                    None => {
-                        map.remove(&task.id);
+                        .expect("catchup latch lock")
+                        .insert(task.id);
+                    if newly {
+                        tracing::debug!(
+                            task_id = task.id,
+                            "the startup window latched a due fire into the catch-up wave (TSK-06)"
+                        );
                     }
                 }
+                // The wave releases at the deadline; while Booting (no
+                // deadline yet) poll — the mark's kick brings the
+                // deadline at once.
+                return Some(phase.deadline().unwrap_or(now + self.config.poll_tick));
             }
-            self.persist_projection(task, plan.next_run_at).await;
-            if plan.poll {
-                Some(now + self.config.poll_tick)
+        } else if self.is_latched(task.id) {
+            // The wave's release for this task. A disabled task drops
+            // its latch (TSK-04: disabled misses are discarded, not
+            // compensated) and falls through to the normal disabled
+            // bookkeeping, which clears the pending flag and the
+            // projection exactly as T 3.6 ever did.
+            if task.state != TaskState::Active {
+                self.catchup
+                    .lock()
+                    .expect("catchup latch lock")
+                    .remove(&task.id);
+                tracing::debug!(
+                    task_id = task.id,
+                    "the disabled task's latched catch-up is discarded (TSK-04)"
+                );
+            } else if self.manual_run_queued().await {
+                // TSK-07 (A3): a user-started run waiting on the gate
+                // outranks the wave — hold the release until the queue
+                // holds no manual run (the manual run then takes the
+                // next free slot deterministically; see the module
+                // docs' ASSUMPTIONS for the release-vs-spawn race
+                // note).
+                tracing::debug!(
+                    task_id = task.id,
+                    "the catch-up release defers to the queued manual run (TSK-07)"
+                );
+                return Some(now + self.config.poll_tick);
             } else {
-                plan.wake_at
+                tracing::info!(
+                    task_id = task.id,
+                    "the catch-up wave released its latched fire (TSK-06: one run, however many triggers were missed)"
+                );
+                // The latched catch-up spawns exactly like a scheduled
+                // trigger: TSK-02's mutex applies (an active run
+                // coalesces it into the TSK-03 merge — the scan's
+                // flag is spent, the runtime merge takes over). The
+                // cadence plan is deliberately not re-consulted: the
+                // latch *is* the durable obligation (a fresh anchor —
+                // a manual run during the window — coalesces, it does
+                // not dissolve the missed trigger).
+                let (wake, resolved) = self.fire(task, now).await;
+                if resolved {
+                    self.catchup
+                        .lock()
+                        .expect("catchup latch lock")
+                        .remove(&task.id);
+                }
+                return wake;
+            }
+        } else if plan.fire {
+            let (wake, _resolved) = self.fire(task, now).await;
+            return wake;
+        }
+        let pending_changed = pending != plan.pending;
+        if pending_changed {
+            let mut map = self.pending.lock().expect("pending map lock");
+            match plan.pending {
+                Some(next) => {
+                    map.insert(task.id, next);
+                }
+                None => {
+                    map.remove(&task.id);
+                }
+            }
+        }
+        self.persist_projection(task, plan.next_run_at).await;
+        if plan.poll {
+            Some(now + self.config.poll_tick)
+        } else {
+            plan.wake_at
+        }
+    }
+
+    /// The fire step shared by the normal cadence and the catch-up
+    /// release: one `spawn_run` with the TSK-02/03 outcome
+    /// bookkeeping. Returns the wake and whether the spawn
+    /// **resolved** (a resolved latch is spent — `Started` fired the
+    /// catch-up, `Coalesced` handed it to the merge regime; an error
+    /// keeps the latch for the next poll's retry, never dropping a
+    /// missed trigger on a transient fault).
+    async fn fire(self: &Arc<Self>, task: &TaskRecord, now: Instant) -> (Option<Instant>, bool) {
+        match self.engine.spawn_run(task.id).await {
+            Ok(SpawnOutcome::Started(run_id)) => {
+                // The merge flag is spent; the new run's own start
+                // becomes the next anchor. Remember the fire instant
+                // (the exact anchor on this clock), and re-evaluate
+                // immediately (the loop clamps the wake to now + 1ms)
+                // so the fresh run row's projection persists at once —
+                // a just-fired task never answers `next_run_at` NULL
+                // for a whole period (the T 3.8 plan page reads
+                // exactly this).
+                self.pending
+                    .lock()
+                    .expect("pending map lock")
+                    .remove(&task.id);
+                self.fire_anchors
+                    .lock()
+                    .expect("fire anchors lock")
+                    .insert(task.id, FiredAnchor { run_id, at: now });
+                tracing::info!(task_id = task.id, run_id, "the scheduler fired a run");
+                (Some(now), true)
+            }
+            Ok(SpawnOutcome::Coalesced { active_run_id }) => {
+                // TSK-03: the trigger merged — one flag, no queue.
+                self.pending
+                    .lock()
+                    .expect("pending map lock")
+                    .insert(task.id, PendingCatchup::Awaiting);
+                tracing::info!(
+                    task_id = task.id,
+                    active_run_id,
+                    "the scheduled trigger merged onto the active run (TSK-03)"
+                );
+                (Some(now + self.config.poll_tick), true)
+            }
+            Err(error) => {
+                // A storage fault answering the fire — keep the flag
+                // as it stands and retry at the poll cadence (never
+                // drop a trigger on a transient error).
+                tracing::warn!(
+                    task_id = task.id,
+                    %error,
+                    "the scheduler's spawn_run failed; retrying next poll"
+                );
+                (Some(now + self.config.poll_tick), false)
             }
         }
     }

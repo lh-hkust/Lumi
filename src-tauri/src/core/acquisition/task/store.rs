@@ -794,6 +794,30 @@ impl TaskModelStore {
         })
     }
 
+    // -- scheduler reads (T 3.6/3.7) ------------------------------------------
+
+    /// Every `queued` run (waiting on the engine's gate), oldest
+    /// first — T 3.7's manual-priority check reads this: while any
+    /// user-started run sits queued, the scheduler's startup
+    /// catch-up wave holds its release (TSK-07/A3). Read-only, the
+    /// same strictness as [`Self::interrupted_runs`].
+    pub fn queued_runs(&self) -> Result<Vec<RunRecord>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(&format!(
+                    "SELECT {} FROM run WHERE state = 'queued' ORDER BY id",
+                    Self::RUN_COLUMNS
+                ))
+                .map_err(db)?;
+            let rows = statement
+                .query_map([], run_columns_of_row)
+                .map_err(db)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db)?;
+            rows.into_iter().map(decode_run_row).collect()
+        })
+    }
+
     // -- crash recovery (T 2.4, TSK-17) ---------------------------------------
 
     /// Every non-terminal run (`queued`/`running`/`finishing`), oldest

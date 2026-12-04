@@ -25,13 +25,47 @@
 //! * FR-SC-05-A2 / TSK-04 — disabled misses discarded (the pending
 //!   merge too), the already-running run finishing untouched;
 //! * FR-SC-03 — the Idle trigger's min_gap cadence with the predicate
-//!   gating every start (the injectable half T 3.7 replaces);
+//!   gating every start (the injectable half the real judge now
+//!   fills);
 //! * TSK-02/05 — the scheduler's fires coalesce through the engine and
 //!   two due tasks run concurrently under the gate;
 //! * TSK-01's projection — `next_run_at` persisted, cleared while a
 //!   merge waits, cleared by a disable;
 //! * 挂账 1 — the per-platform breaker cooldown binding published from
 //!   the scheduler's evaluation pass.
+//!
+//! T 3.7's additions (FR-SC-06 / TSK-06..09, this suite's second
+//! half):
+//!
+//! * FR-SC-06-A1 — offline across 2 trigger points → 30s after
+//!   startup ONE merged catch-up (不跑两次), with the release
+//!   boundary bracketed (29s: nothing; 30s+: the one run);
+//! * 错过 12h 只补跑一次 — the same shape across 12 missed points;
+//! * FR-SC-06-A2 — an Idle task's missed window is not compensated
+//!   (no catch-up at the release; the next natural idle window
+//!   fires it);
+//! * FR-SC-06-A3 — a queued manual run outranks the catch-up: the
+//!   wave holds while the manual run waits, and the manual run's
+//!   start precedes the catch-up's;
+//! * TSK-06's wall scan — a past `next_run_at` latches the task even
+//!   when the anchor reads fresh (the cross-reboot clamp case the
+//!   monotonic mapping cannot see);
+//! * the scan/merge interaction — a latched catch-up released onto
+//!   an active run coalesces into the TSK-03 merge (the runtime
+//!   flag takes over; the two bookkeepings never stack);
+//! * TSK-09 through the real judge — the 1s sampler over a scripted
+//!   source flips the cached verdict, the flip blocks new idle
+//!   fires but never the started run (which runs to its terminal);
+//! * TSK-08's verdict — the truth table itself is pinned in
+//!   `core/scheduler/idle.rs`'s unit tests (输入时间×CPU 矩阵), this
+//!   suite driving the judge end to end.
+//!
+//! The legitimate update T 3.7 brings to the T 3.6 half: the harness
+//! marks startup complete at the loop's start, so every "first fire"
+//! now lands 30 simulated seconds in (TSK-06's grace) instead of on
+//! the first evaluation — `fr_sc_02_a1`'s projection assertion widens
+//! accordingly (the paused axis advances 30s while the run row's
+//! real wall stamp does not — the documented two-axis divergence).
 //!
 //! Clock-skew hygiene: the run rows carry real wall stamps while the
 //! test advances simulated time, so every "advance to X" sleeps
@@ -49,7 +83,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use lumicatch_lib::core::acquisition::task::{
@@ -58,8 +92,9 @@ use lumicatch_lib::core::acquisition::task::{
 };
 use lumicatch_lib::core::acquisition::{DownloadOptions, OptionsSource, WorkEngine};
 use lumicatch_lib::core::scheduler::{
-    IdlePredicate, Scheduler, SchedulerConfig, SchedulerHandle, TokioScheduleClock,
-    COALESCE_CATCHUP_DELAY,
+    format_wall_utc, idle_verdict, IdleJudge, IdlePredicate, IdleSource, ScheduleClock, Scheduler,
+    SchedulerConfig, SchedulerHandle, TokioScheduleClock, COALESCE_CATCHUP_DELAY,
+    IDLE_CPU_MAX_LOAD, IDLE_INPUT_AFTER, STARTUP_CATCHUP_DELAY,
 };
 use lumicatch_lib::platform::{
     AdapterError, AdapterRegistry, AuthorId, AuthorMeta, CapabilityFlags, MediaKind, MediaResource,
@@ -275,22 +310,58 @@ struct Harness {
 }
 
 impl Harness {
-    /// Starts the scheduler loop with the suite's tuned config (a 30s
-    /// poll keeps the simulated-hour polls bounded) over the harness's
-    /// engine, store, real clock anchor, and fake idle predicate.
+    /// The suite's default: the scheduler over the harness's engine,
+    /// store, a fresh clock anchor, and the fake idle predicate —
+    /// with startup completing at once (the setup-return instant ≈
+    /// the loop's start; the 30s catch-up window then runs on the
+    /// auto-advancing paused clock, so every first fire lands 30
+    /// simulated seconds in — the T 3.7 shape all the T 3.6 scenarios
+    /// now ride through).
     fn start_scheduler(&self) -> SchedulerHandle {
+        self.start_scheduler_with(
+            Arc::new(TokioScheduleClock::new()),
+            Arc::clone(&self.idle) as Arc<dyn IdlePredicate>,
+            true,
+        )
+    }
+
+    /// The catch-up suites' entry: a clock the test constructed
+    /// *before* the simulated offline elapse (the anchor pair must
+    /// predate the advance — a fresh clock re-anchors and erases the
+    /// age), with the startup mark left to the test so the boot
+    /// window itself is observable.
+    fn start_scheduler_booting(&self, clock: Arc<dyn ScheduleClock>) -> SchedulerHandle {
+        self.start_scheduler_with(
+            clock,
+            Arc::clone(&self.idle) as Arc<dyn IdlePredicate>,
+            false,
+        )
+    }
+
+    /// The fully-parameterized start: clock, idle predicate, and
+    /// whether the setup-return mark fires at once.
+    fn start_scheduler_with(
+        &self,
+        clock: Arc<dyn ScheduleClock>,
+        idle: Arc<dyn IdlePredicate>,
+        mark: bool,
+    ) -> SchedulerHandle {
         let scheduler = Scheduler::new(
             Arc::clone(&self.engine),
             Arc::clone(&self.store),
-            Arc::new(TokioScheduleClock::new()),
-            Arc::clone(&self.idle) as Arc<dyn IdlePredicate>,
+            clock,
+            idle,
             Some(Arc::clone(self.engine.breakers())),
             SchedulerConfig {
                 poll_tick: Duration::from_secs(30),
                 rescan_tick: Duration::from_secs(30),
             },
         );
-        Scheduler::start(scheduler)
+        let handle = Scheduler::start(scheduler);
+        if mark {
+            handle.mark_startup_complete();
+        }
+        handle
     }
 }
 
@@ -399,7 +470,10 @@ type RunRecord = lumicatch_lib::core::acquisition::task::RunRecord;
 // ---------------------------------------------------------------------------
 
 /// FR-SC-02-A1 (simulated clock): an interval task fires its first run
-/// immediately (no anchor yet), and once that run's start is an hour
+/// 30 simulated seconds in (TSK-06's startup grace — T 3.7's
+/// legitimate update of T 3.6's first-evaluation fire; the harness
+/// marks startup at the loop's start and the auto-advancing paused
+/// clock carries the release), and once that run's start is an hour
 /// old, the next Run spawns — bracketed from both sides: at 1h−60s no
 /// second run exists (the anchor is the run's **start**, not its
 /// queue/terminal), at 1h+60s it does. The `next_run_at` projection
@@ -410,14 +484,19 @@ async fn fr_sc_02_a1_interval_fires_when_the_last_run_is_an_hour_old() {
     let task_id = interval_task(&harness, "w-001", MIN_INTERVAL_SECS).await;
     let scheduler = harness.start_scheduler();
 
-    // The first fire: no run yet → immediately due (the run may
-    // already be terminal by the time the poll observes it — the
-    // Serve behavior completes in real milliseconds).
+    // The first fire: no run yet → due (held by the 30s grace, then
+    // released; the run may already be terminal by the time the poll
+    // observes it — the Serve behavior completes in real
+    // milliseconds).
     let first = await_run_count(&harness, task_id, 1).await;
     let terminal = await_run_state(&harness, first[0].id, RunState::Succeeded).await;
 
     // The projection: one interval from the first run's anchor (the
     // queued/start stamps are within the gate wait of each other).
+    // T 3.7 widens the window by the startup grace: the scheduler
+    // anchors its own fires on the paused axis (+30s) while the run
+    // row's stamps ride the real wall axis (the documented two-axis
+    // divergence of the test clock).
     let task = harness.store.task(task_id).unwrap();
     let anchor = terminal
         .started_at
@@ -434,8 +513,9 @@ async fn fr_sc_02_a1_interval_fires_when_the_last_run_is_an_hour_old() {
         .duration_since(anchor)
         .expect("the projection is after the anchor");
     assert!(
-        drift >= Duration::from_secs(3590) && drift <= Duration::from_secs(3610),
-        "the projection is one interval from the anchor (got {drift:?})"
+        drift >= Duration::from_secs(3590)
+            && drift <= Duration::from_secs(3600 + STARTUP_CATCHUP_DELAY.as_secs() + 10),
+        "the projection is one interval (plus the grace skew) from the anchor (got {drift:?})"
     );
 
     // The negative bracket: 1h − 60s → no second run.
@@ -819,4 +899,564 @@ async fn kick_picks_up_tasks_created_after_start() {
     // And the projection landed with the run.
     assert!(harness.store.task(task_id).unwrap().next_run_at.is_some());
     scheduler.stop();
+}
+
+// ---------------------------------------------------------------------------
+// T 3.7 / FR-SC-06 — the startup catch-up wave (TSK-06/07)
+// ---------------------------------------------------------------------------
+
+/// The offline-elapsed shape the catch-up suites simulate: a clock
+/// constructed *before* the elapse (its anchor pair predates the
+/// advance, so the run rows' wall stamps keep their age on the
+/// scheduler's axis), one terminal run the "previous process" left,
+/// and a persisted `next_run_at` the previous process projected into
+/// what is now the past — the durable witness TSK-06's scan reads.
+struct OfflineShape {
+    clock: Arc<dyn ScheduleClock>,
+    task_id: i64,
+}
+
+/// Builds the offline shape: creates the task, runs it once (the
+/// previous process's last run — Serve, so it reaches a terminal),
+/// persists the previous projection, then advances the paused clock
+/// `missed_secs` (the offline period) — the run's anchor ages with
+/// the simulated elapse while nothing fires (no scheduler is
+/// running yet).
+async fn offline_missed(harness: &Harness, work_id: &str, missed_secs: u64) -> OfflineShape {
+    // The clock anchors BEFORE the run and the elapse — a fresh clock
+    // at scheduler start would re-anchor and erase the age.
+    let clock = Arc::new(TokioScheduleClock::new());
+    let task_id = interval_task(harness, work_id, MIN_INTERVAL_SECS).await;
+    // The previous process's last run (terminal, stamps ~now).
+    let SpawnOutcome::Started(run_id) = harness.engine.spawn_run(task_id).await.unwrap() else {
+        panic!("the previous run starts");
+    };
+    let run = await_run_state(harness, run_id, RunState::Succeeded).await;
+    // The previous process's projection: one interval past the run's
+    // anchor — wall-past once the offline period covers it.
+    let projection = run
+        .started_at
+        .as_deref()
+        .or(Some(run.queued_at.as_str()))
+        .and_then(lumicatch_lib::core::scheduler::parse_wall_utc)
+        .expect("the previous run's start stamp parses")
+        + Duration::from_secs(MIN_INTERVAL_SECS);
+    harness
+        .store
+        .set_next_run_at(task_id, Some(&format_wall_utc(projection)))
+        .unwrap();
+    // The app goes offline: the simulated clock advances while no
+    // scheduler exists.
+    tokio::time::sleep(Duration::from_secs(missed_secs)).await;
+    OfflineShape { clock, task_id }
+}
+
+/// FR-SC-06-A1 (simulated clock): offline across 2 trigger points →
+/// 30s after startup ONE merged catch-up — the release is bracketed
+/// (29s in: nothing; 30s+: exactly one new run), and however many
+/// triggers were missed the wave fires once (不跑两次), with the fresh
+/// projection reset onto the catch-up's own anchor.
+#[tokio::test(start_paused = true)]
+async fn fr_sc_06_a1_two_missed_triggers_catch_up_once_after_30s() {
+    let harness = harness("sc06a1").await;
+    // 2.5h offline with a 1h interval: two trigger points missed.
+    let offline = offline_missed(&harness, "w-001", 2 * MIN_INTERVAL_SECS + 1800).await;
+
+    // Startup: the loop boots over the aged clock; startup completes
+    // at once (the setup-return instant), the catch-up window opens.
+    let scheduler = harness.start_scheduler_booting(offline.clock);
+    scheduler.mark_startup_complete();
+
+    // The boundary bracket: 29s in — the grace still holds (the
+    // would-be fires are latched, nothing spawns).
+    tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY.as_secs() - 1)).await;
+    assert_eq!(
+        harness.store.runs_of_task(offline.task_id).unwrap().len(),
+        1,
+        "the catch-up waits out the 30s startup grace (TSK-06)"
+    );
+
+    // Past the deadline: exactly ONE catch-up run (not two, despite
+    // the two missed trigger points).
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let runs = await_run_count(&harness, offline.task_id, 2).await;
+    let catchup = await_run_state(&harness, runs[1].id, RunState::Succeeded).await;
+
+    // The wave is spent: a further idle stretch (well short of the
+    // next natural elapse) adds nothing.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(
+        harness.store.runs_of_task(offline.task_id).unwrap().len(),
+        2,
+        "合并补跑一次: two missed trigger points, one catch-up run"
+    );
+    // The projection reset onto the catch-up's anchor.
+    let task = harness.store.task(offline.task_id).unwrap();
+    let projected = task
+        .next_run_at
+        .as_deref()
+        .and_then(lumicatch_lib::core::scheduler::parse_wall_utc)
+        .expect("the projection follows the catch-up");
+    assert!(
+        projected
+            .duration_since(
+                catchup
+                    .started_at
+                    .as_deref()
+                    .and_then(lumicatch_lib::core::scheduler::parse_wall_utc)
+                    .expect("the catch-up's start stamp parses")
+            )
+            .expect("the projection is after the catch-up's start")
+            >= Duration::from_secs(3590),
+        "the next elapse is a full interval past the catch-up's anchor"
+    );
+    scheduler.stop();
+}
+
+/// The acceptance supplement (错过 12h 只补跑一次): twelve missed
+/// trigger points still merge into the single catch-up — the wave
+/// never queues one run per missed trigger.
+#[tokio::test(start_paused = true)]
+async fn fr_sc_06_twelve_missed_hours_catch_up_once() {
+    let harness = harness("sc06-12h").await;
+    let offline = offline_missed(&harness, "w-001", 12 * MIN_INTERVAL_SECS + 600).await;
+
+    let scheduler = harness.start_scheduler_booting(offline.clock);
+    scheduler.mark_startup_complete();
+    tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY.as_secs() + 90)).await;
+
+    // One catch-up — not twelve, not two.
+    let runs = await_run_count(&harness, offline.task_id, 2).await;
+    await_run_state(&harness, runs[1].id, RunState::Succeeded).await;
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    assert_eq!(
+        harness.store.runs_of_task(offline.task_id).unwrap().len(),
+        2,
+        "错过 12h 只补跑一次: twelve missed triggers, one catch-up run"
+    );
+    scheduler.stop();
+}
+
+/// FR-SC-06-A2 / TSK-07 (simulated clock): an Idle task that missed
+/// its idle window while the app was offline gets **no** catch-up —
+/// the release fires nothing (the 尖角-safe reading: the Idle
+/// projection pointing at the past is a gate hint, not an overdue
+/// trigger); the next natural idle window fires it.
+#[tokio::test(start_paused = true)]
+async fn fr_sc_06_a2_idle_task_does_not_catch_up() {
+    let harness = harness("sc06a2").await;
+    harness.idle.set(false);
+    // The user is present at startup: the predicate answers not-idle
+    // (in the live app the launch interaction itself guarantees it —
+    // input 15 minutes before the judge could ever say idle).
+    let clock = Arc::new(TokioScheduleClock::new());
+    let task_id = harness
+        .engine
+        .create_scheduled_task(
+            "tpipe://work/w-001",
+            &DownloadOptions::default(),
+            None,
+            &TriggerKind::Idle {
+                min_gap_secs: MIN_INTERVAL_SECS,
+            },
+        )
+        .await
+        .expect("the idle task persists");
+    // The previous process's last run and projection; 2.5h offline
+    // (the gap is long satisfied — the idle window was missed).
+    let SpawnOutcome::Started(run_id) = harness.engine.spawn_run(task_id).await.unwrap() else {
+        panic!("the previous run starts");
+    };
+    let run = await_run_state(&harness, run_id, RunState::Succeeded).await;
+    let projection = run
+        .started_at
+        .as_deref()
+        .and_then(lumicatch_lib::core::scheduler::parse_wall_utc)
+        .expect("the previous run's start stamp parses")
+        + Duration::from_secs(MIN_INTERVAL_SECS);
+    harness
+        .store
+        .set_next_run_at(task_id, Some(&format_wall_utc(projection)))
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(2 * MIN_INTERVAL_SECS + 1800)).await;
+
+    // Startup with the user present: the release comes and goes.
+    let scheduler = harness.start_scheduler_booting(clock);
+    scheduler.mark_startup_complete();
+    tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY.as_secs() + 90)).await;
+    assert_eq!(
+        harness.store.runs_of_task(task_id).unwrap().len(),
+        1,
+        "不补跑: the missed idle window is not compensated at startup (A2)"
+    );
+
+    // The next natural window: idle again → one run.
+    harness.idle.set(true);
+    let second = await_run_count(&harness, task_id, 2).await;
+    await_run_state(&harness, second[1].id, RunState::Succeeded).await;
+    scheduler.stop();
+}
+
+/// FR-SC-06-A3 / TSK-07 (simulated clock): a manual run and the
+/// catch-up both want the gate — the manual run wins. The gate is
+/// full (three held runs) when the user's run queues; the wave's
+/// release sees the queued manual run and holds; a freed slot goes
+/// to the manual run; only then does the catch-up queue, and its
+/// start follows the manual run's.
+#[tokio::test(start_paused = true)]
+async fn fr_sc_06_a3_manual_run_beats_the_catchup() {
+    let harness = harness("sc06a3").await;
+    let offline = offline_missed(&harness, "w-004", 2 * MIN_INTERVAL_SECS + 1800).await;
+    // The catch-up target's own run must hold too (the adapter gate),
+    // so its start stamp is observable — its previous run already
+    // completed under Serve before the behavior switched.
+    let catchup_gate = Arc::new(Notify::new());
+    harness
+        .adapter
+        .set("w-004", WorkBehavior::Gate(Arc::clone(&catchup_gate)));
+    // The gate fillers hold.
+    let gate = Arc::new(Notify::new());
+    for work_id in ["w-001", "w-002", "w-003"] {
+        harness
+            .adapter
+            .set(work_id, WorkBehavior::Gate(Arc::clone(&gate)));
+        let task = interval_task(&harness, work_id, 6 * MIN_INTERVAL_SECS).await;
+        let SpawnOutcome::Started(_) = harness.engine.spawn_run(task).await.unwrap() else {
+            panic!("the gate filler starts");
+        };
+    }
+    // The fillers occupy all three slots (the engine's default gate).
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    for work_id in ["w-001", "w-002", "w-003"] {
+        let task = harness
+            .store
+            .scheduled_tasks()
+            .unwrap()
+            .into_iter()
+            .find(|t| t.source_url.ends_with(work_id))
+            .expect("the filler task row");
+        let runs = harness.store.runs_of_task(task.id).unwrap();
+        assert!(
+            runs.iter().any(|r| r.state == RunState::Running),
+            "the gate filler {work_id} holds a running slot"
+        );
+    }
+
+    // Startup; the wave opens while the gate is full.
+    let scheduler = harness.start_scheduler_booting(offline.clock);
+    scheduler.mark_startup_complete();
+
+    // The user's manual run (a fifth task) queues on the full gate —
+    // one second before the catch-up's release.
+    let manual_task = interval_task(&harness, "w-005", 6 * MIN_INTERVAL_SECS).await;
+    harness
+        .adapter
+        .set("w-005", WorkBehavior::Gate(Arc::clone(&gate)));
+    tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY.as_secs() - 1)).await;
+    let SpawnOutcome::Started(manual) = harness.engine.spawn_run(manual_task).await.unwrap() else {
+        panic!("the manual spawn queues");
+    };
+    // The manual run is queued (gate full, no free slot).
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(
+        harness.store.run(manual).unwrap().state,
+        RunState::Queued,
+        "the manual run waits on the full gate"
+    );
+
+    // The catch-up's release arrives and defers (the manual run is
+    // queued): nothing new for the catch-up task.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(
+        harness.store.runs_of_task(offline.task_id).unwrap().len(),
+        1,
+        "the catch-up release defers while the manual run queues (TSK-07/A3)"
+    );
+
+    // One slot frees: the manual run takes it (it was the only
+    // waiter), runs; only then does the catch-up spawn and queue.
+    // (notify_waiters wakes only waiters already registered — the
+    // manual run's fetch has not registered yet, so it holds again
+    // after taking its slot; the fillers' fetches release.)
+    gate.notify_waiters();
+    let manual_run = await_run_state(&harness, manual, RunState::Running).await;
+    let catchup_runs = await_run_count(&harness, offline.task_id, 2).await;
+    let catchup_run = await_run_state(&harness, catchup_runs[1].id, RunState::Running).await;
+    // 手动优先: the manual run's start precedes the catch-up's.
+    assert!(
+        manual_run.started_at < catchup_run.started_at,
+        "the manual run started before the catch-up (A3)"
+    );
+    scheduler.stop();
+}
+
+/// TSK-06's wall scan (the cross-reboot authority): a task whose
+/// persisted `next_run_at` is wall-past latches into the catch-up
+/// wave **even when the anchor reads fresh** — the monotonic mapping
+/// clamps stamps older than the machine's uptime range after a
+/// reboot, so the projection is the only surviving witness. The
+/// shape: a fresh anchor (the run just happened) plus a stale past
+/// projection.
+#[tokio::test(start_paused = true)]
+async fn tsk_06_wall_scan_recovers_the_reboot_clamp() {
+    let harness = harness("sc06reboot").await;
+    let clock = Arc::new(TokioScheduleClock::new());
+    let task_id = interval_task(&harness, "w-001", MIN_INTERVAL_SECS).await;
+    // The "reboot" shape: the previous process's run is long gone
+    // from the monotonic range; the task row survives only through
+    // its past projection. A fresh-run anchor plus a wall-past
+    // projection reproduces exactly the clamped read.
+    let SpawnOutcome::Started(run_id) = harness.engine.spawn_run(task_id).await.unwrap() else {
+        panic!("the previous run starts");
+    };
+    await_run_state(&harness, run_id, RunState::Succeeded).await;
+    let stale = SystemTime::now() - Duration::from_secs(6 * MIN_INTERVAL_SECS);
+    harness
+        .store
+        .set_next_run_at(task_id, Some(&format_wall_utc(stale)))
+        .unwrap();
+
+    // Startup: the anchor reads fresh (the run just happened — the
+    // clamp's understated age), the scan latches the stale
+    // projection, the wave releases one catch-up.
+    let scheduler = harness.start_scheduler_booting(clock);
+    scheduler.mark_startup_complete();
+    let runs = await_run_count(&harness, task_id, 2).await;
+    await_run_state(&harness, runs[1].id, RunState::Succeeded).await;
+    scheduler.stop();
+}
+
+/// The scan/merge interaction (the T 3.6 handover's 挂账 4): a latched
+/// catch-up released onto an **active** run coalesces through
+/// `spawn_run` into the TSK-03 merge — the runtime flag takes over
+/// (terminal + 2min makeup) and the two bookkeepings never stack:
+/// exactly one merge flag, one makeup, no second queue.
+#[tokio::test(start_paused = true)]
+async fn fr_sc_06_startup_catchup_coalesces_into_the_runtime_merge() {
+    let harness = harness("sc06merge").await;
+    let offline = offline_missed(&harness, "w-001", 2 * MIN_INTERVAL_SECS + 1800).await;
+
+    // Startup; during the grace window the user manually starts a
+    // held run of the same task (the anchor moves — the latch is the
+    // durable obligation and stays).
+    let gate = Arc::new(Notify::new());
+    harness
+        .adapter
+        .set("w-001", WorkBehavior::Gate(Arc::clone(&gate)));
+    let scheduler = harness.start_scheduler_booting(offline.clock);
+    scheduler.mark_startup_complete();
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let SpawnOutcome::Started(manual) = harness.engine.spawn_run(offline.task_id).await.unwrap()
+    else {
+        panic!("the manual run starts");
+    };
+    await_run_state(&harness, manual, RunState::Running).await;
+
+    // The release: the latched catch-up coalesces onto the active
+    // manual run (TSK-02) — the merge regime absorbs it; nothing
+    // queues.
+    tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY.as_secs() + 60)).await;
+    assert_eq!(
+        harness.store.runs_of_task(offline.task_id).unwrap().len(),
+        2,
+        "the catch-up merged onto the active run (one flag, no queue)"
+    );
+
+    // The merge's makeup: terminal + 2min, once. (The gate's
+    // notify_waiters wakes only waiters already registered, so the
+    // makeup's own fetch needs its own notification — the same shape
+    // fr_sc_05_a1 drives.)
+    gate.notify_waiters();
+    await_run_state(&harness, manual, RunState::Succeeded).await;
+    tokio::time::sleep(Duration::from_secs(COALESCE_CATCHUP_DELAY.as_secs() + 60)).await;
+    let runs = await_run_count(&harness, offline.task_id, 3).await;
+    gate.notify_waiters();
+    await_run_state(&harness, runs[2].id, RunState::Succeeded).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(
+        harness.store.runs_of_task(offline.task_id).unwrap().len(),
+        3,
+        "the runtime merge owns the makeup — the scan's latch never stacked a second one"
+    );
+    scheduler.stop();
+}
+
+/// TSK-04's catch-up face: a task disabled during the grace window
+/// drops its latched catch-up with everything else (禁用不触发
+/// 不补跑) — the release fires nothing for it.
+#[tokio::test(start_paused = true)]
+async fn tsk_04_a_latched_catchup_is_dropped_when_disabled() {
+    let harness = harness("sc06disable").await;
+    let offline = offline_missed(&harness, "w-001", 2 * MIN_INTERVAL_SECS + 1800).await;
+
+    let scheduler = harness.start_scheduler_booting(offline.clock);
+    scheduler.mark_startup_complete();
+    // The disable lands inside the grace window.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    harness
+        .store
+        .set_task_state(offline.task_id, TaskState::Disabled)
+        .unwrap();
+    tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY.as_secs() + 90)).await;
+    assert_eq!(
+        harness.store.runs_of_task(offline.task_id).unwrap().len(),
+        1,
+        "the disabled task's missed trigger is discarded, not compensated (TSK-04)"
+    );
+    assert_eq!(
+        harness.store.task(offline.task_id).unwrap().next_run_at,
+        None,
+        "the disable clears the overdue projection with the latch (TSK-04)"
+    );
+    scheduler.stop();
+}
+
+// ---------------------------------------------------------------------------
+// T 3.7 / TSK-08..09 — the real idle judge through the scheduler
+// ---------------------------------------------------------------------------
+
+/// A scriptable [`IdleSource`] the integration drives: the two
+/// signals under the test's direct control.
+struct ScriptedSource {
+    silence: Mutex<Option<Duration>>,
+    cpu: Mutex<Option<f32>>,
+}
+
+impl ScriptedSource {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            silence: Mutex::new(None),
+            cpu: Mutex::new(None),
+        })
+    }
+
+    fn set(&self, silence: Option<Duration>, cpu: Option<f32>) {
+        *self.silence.lock().expect("silence lock") = silence;
+        *self.cpu.lock().expect("cpu lock") = cpu;
+    }
+}
+
+impl IdleSource for ScriptedSource {
+    fn input_silence(&self) -> Option<Duration> {
+        *self.silence.lock().expect("silence lock")
+    }
+
+    fn recent_cpu_load(&self) -> Option<f32> {
+        *self.cpu.lock().expect("cpu lock")
+    }
+}
+
+/// TSK-09 end to end through the real judge (simulated clock, a
+/// scripted source): the idle window opens (both signals satisfied)
+/// and the idle task fires; **input arrives** (the judge's cached
+/// verdict flips within one tick) — a satisfied gap no longer starts
+/// a new run (阻止新 Run), while the run the window already started
+/// keeps executing to its terminal (不中止已启动 Run: the scheduler
+/// never aborts, structural); the window reopening fires the held
+/// trigger.
+#[tokio::test(start_paused = true)]
+async fn tsk_09_input_flip_blocks_new_runs_but_not_the_started_one() {
+    let harness = harness("tsk09").await;
+    let source = ScriptedSource::new();
+    // TSK-08's window: 15 minutes of silence, low CPU.
+    source.set(
+        Some(IDLE_INPUT_AFTER + Duration::from_secs(60)),
+        Some(IDLE_CPU_MAX_LOAD / 2.0),
+    );
+    // The judge task runs at the production 1s cadence on the paused
+    // clock; the scheduler reads its cached verdict as its predicate.
+    let judge = IdleJudge::start(source.clone());
+    let task_id = harness
+        .engine
+        .create_scheduled_task(
+            "tpipe://work/w-001",
+            &DownloadOptions::default(),
+            None,
+            &TriggerKind::Idle {
+                min_gap_secs: MIN_INTERVAL_SECS,
+            },
+        )
+        .await
+        .expect("the idle task persists");
+    // The run holds (the gate) so "already started" is observable.
+    let gate = Arc::new(Notify::new());
+    harness
+        .adapter
+        .set("w-001", WorkBehavior::Gate(Arc::clone(&gate)));
+
+    let scheduler =
+        harness.start_scheduler_with(Arc::new(TokioScheduleClock::new()), judge.clone(), true);
+    // The window is open: the first run starts and holds.
+    let first = await_run_count(&harness, task_id, 1).await;
+    let running = await_run_state(&harness, first[0].id, RunState::Running).await;
+    assert!(judge.is_idle(), "the judge's verdict holds the window open");
+
+    // 键鼠输入: the user types. The judge's cached verdict flips
+    // within one tick (the 立即 bound — 1s in the live app).
+    source.set(Some(Duration::from_secs(0)), Some(IDLE_CPU_MAX_LOAD / 2.0));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!judge.is_idle(), "input breaks the window within a tick");
+
+    // The gap elapses while NOT idle: no second run (新 Run 不在非闲
+    // 时启动). The started run is untouched — it still holds its slot.
+    tokio::time::sleep(Duration::from_secs(MIN_INTERVAL_SECS + 90)).await;
+    assert_eq!(
+        harness.store.runs_of_task(task_id).unwrap().len(),
+        1,
+        "input blocks new idle runs"
+    );
+    assert_eq!(
+        harness.store.run(running.id).unwrap().state,
+        RunState::Running,
+        "the started run is not aborted by the window exiting (TSK-09)"
+    );
+
+    // 不中止已启动 Run: the held run runs to its terminal long after
+    // the window closed.
+    gate.notify_waiters();
+    let finished = await_run_state(&harness, running.id, RunState::Succeeded).await;
+    assert!(finished.finished_at.is_some());
+
+    // The window reopens: the held trigger fires (the next natural
+    // window).
+    source.set(
+        Some(IDLE_INPUT_AFTER + Duration::from_secs(60)),
+        Some(IDLE_CPU_MAX_LOAD / 2.0),
+    );
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    let second = await_run_count(&harness, task_id, 2).await;
+    gate.notify_waiters();
+    await_run_state(&harness, second[1].id, RunState::Succeeded).await;
+    scheduler.stop();
+}
+
+/// The judge's cached verdict through the whole TSK-08 truth table
+/// (the pure matrix lives in the idle module's unit tests; this pins
+/// the integration wiring — the same source feeding the same judge
+/// the scheduler consults).
+#[tokio::test(start_paused = true)]
+async fn tsk_08_the_judge_answers_the_truth_table() {
+    let source = ScriptedSource::new();
+    let judge = IdleJudge::start(source.clone());
+    for (silence, cpu, want) in [
+        // Both conditions → idle.
+        (Some(IDLE_INPUT_AFTER), Some(0.10), true),
+        // Either alone → not idle.
+        (Some(IDLE_INPUT_AFTER), Some(0.50), false),
+        (Some(Duration::from_secs(60)), Some(0.10), false),
+        // Unreadable signals → conservative not-idle.
+        (None, Some(0.10), false),
+        (Some(IDLE_INPUT_AFTER), None, false),
+    ] {
+        source.set(silence, cpu);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(
+            judge.is_idle(),
+            want,
+            "verdict({silence:?}, {cpu:?}) through the judge's cache"
+        );
+    }
+    // The pure function agrees (the judge is its cached mouthpiece).
+    assert!(idle_verdict(Some(IDLE_INPUT_AFTER), Some(0.10)));
+    assert!(!idle_verdict(Some(IDLE_INPUT_AFTER), Some(0.50)));
 }

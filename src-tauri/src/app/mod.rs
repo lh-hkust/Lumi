@@ -88,15 +88,30 @@ pub fn run() {
 /// as the last step (see [`init_engine_state`]) — it needs the settings
 /// store the config step just injected — and T 1.9 appends the account
 /// login surface (see [`init_account_state`]).
+///
+/// T 3.7 (TSK-06): the sequence's **return is "启动完成"** — every
+/// managed service is assembled by then (logging → config → tray →
+/// engine → scheduler → account), and the scheduler's catch-up window
+/// opens 30s from that instant
+/// ([`SchedulerHandle::mark_startup_complete`]).
 fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     startup::run_startup_sequence(app.handle())?;
-    init_engine_state(app)?;
-    init_account_state(app)
+    let scheduler = init_engine_state(app)?;
+    init_account_state(app)?;
+    // TSK-06's 启动完成 instant: the setup callback's end. Backend-only
+    // by design (the module docs of `core::scheduler` spell the
+    // tradeoff: the webview's remaining load is light and covered by
+    // the 30s grace, while coupling the scheduler to a frontend signal
+    // would break it whenever the webview failed to load).
+    scheduler.mark_startup_complete();
+    Ok(())
 }
 
 /// The T 1.8 engine wiring: assembles the acquisition engine (the
 /// single-work pipeline's collaborators) and injects it as managed
-/// state for the IPC commands.
+/// state for the IPC commands; returns the T 3.7 scheduler handle so
+/// [`init_app_state`] can mark startup complete at the setup
+/// sequence's end.
 ///
 /// * the **adapter registry** registers the douyin adapter — its first
 ///   real registration (the "the first real adapter adds its `register`
@@ -125,7 +140,9 @@ fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
 /// elsewhere) or the crash sweep's store half (the task tables are
 /// unreadable; the file half of the sweep never fails — it logs and
 /// skips).
-fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+fn init_engine_state(
+    app: &mut tauri::App,
+) -> Result<crate::core::scheduler::SchedulerHandle, Box<dyn std::error::Error>> {
     let handle = app.handle();
     let data_dir = handle
         .path()
@@ -262,28 +279,44 @@ fn init_engine_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Err
     let engine_for_scheduler = Arc::clone(&engine);
     app.manage(engine);
 
-    // T 3.6 (FR-SC-02/03/05): the scheduler loop — Interval and Idle
-    // triggers with the TSK-03 merge and TSK-04 drop. Started *after*
+    // T 3.6 (FR-SC-02/03/05) + T 3.7 (FR-SC-06): the scheduler loop —
+    // Interval and Idle triggers with the TSK-03 merge, the TSK-04
+    // drop, and the TSK-06 startup catch-up layer. Started *after*
     // the crash sweep and the engine assembly: the sweep has closed
     // every non-terminal run (a fresh trigger cannot coalesce onto a
-    // zombie, TSK-02), and the engine is reachable for its `spawn_run`
-    // calls. The clock is the real tokio/anchor pair; the idle
-    // predicate is the always-true stand-in (恒真 = 非闲时约束) until
-    // T 3.7 injects the real key/mouse + CPU sampler; the breaker
+    // zombie, TSK-02), and the engine is reachable for its
+    // `spawn_run` calls. The clock is the real tokio/anchor pair; the
+    // idle predicate is T 3.7's real judge — the 1s-cadence sampler
+    // over `OsIdleSource` (Windows `GetLastInputInfo` + sysinfo CPU,
+    // TSK-08) replaces T 3.6's always-true stand-in; the breaker
     // table rides along so every evaluation pass publishes 挂账 1's
     // cooldown bindings (one scheduling period per platform).
     // Managed so the T 3.8 task-edit surfaces can `kick` it for
     // FR-SC-07-A1's immediate next_run_at recompute.
-    let scheduler = crate::core::scheduler::Scheduler::new(
-        Arc::clone(&engine_for_scheduler),
-        tasks_for_scheduler,
-        Arc::new(crate::core::scheduler::TokioScheduleClock::new()),
-        Arc::new(crate::core::scheduler::AlwaysIdle),
-        Some(Arc::clone(engine_for_scheduler.breakers())),
-        crate::core::scheduler::SchedulerConfig::default(),
-    );
-    app.manage(crate::core::scheduler::Scheduler::start(scheduler));
-    Ok(())
+    //
+    // Both background spawns (`IdleJudge::start`, `Scheduler::start`)
+    // call `tokio::spawn`, which needs an ambient runtime handle —
+    // and the setup callback runs on the **main thread**, outside
+    // tauri's runtime (only `tauri::async_runtime::*` enters it
+    // there). One `block_on` wrap enters the runtime for both spawns
+    // and returns immediately after (T 3.6's bare `tokio::spawn` here
+    // would have panicked at app start — the same wrap fixes it).
+    let scheduler = tauri::async_runtime::block_on(async move {
+        let idle = crate::core::scheduler::IdleJudge::start(Arc::new(
+            crate::core::scheduler::OsIdleSource::new(),
+        ));
+        let scheduler = crate::core::scheduler::Scheduler::new(
+            Arc::clone(&engine_for_scheduler),
+            tasks_for_scheduler,
+            Arc::new(crate::core::scheduler::TokioScheduleClock::new()),
+            idle,
+            Some(Arc::clone(engine_for_scheduler.breakers())),
+            crate::core::scheduler::SchedulerConfig::default(),
+        );
+        crate::core::scheduler::Scheduler::start(scheduler)
+    });
+    app.manage(scheduler.clone());
+    Ok(scheduler)
 }
 
 /// The T 1.9 account-login wiring: opens the account service (the

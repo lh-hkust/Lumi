@@ -200,6 +200,26 @@ sha2 = "~0.10"
 # the lock.
 uuid = { version = "~1.20", features = ["v4"] }
 
+# T 3.7 idle judgment (TSK-08): CPU sampling for the scheduler's idle
+# window (near-5-minute average load, refreshed at the judge's 1s
+# cadence). Key/mouse input is NOT this crate — the Windows path reads
+# `GetLastInputInfo` through raw FFI (user32), zero dependencies.
+#   - Pinned to ~0.32 with `default-features = false` + `system`:
+#     only the System/CPU surface is compiled (the default features
+#     pull disk/network/component/user surfaces and rayon — none of
+#     which the idle judge reads). The minor is locked (~) per repo
+#     policy.
+#   - Offline note (T 3.7's dependency decision): 0.32.1 with the
+#     `system` feature resolves fully from the local registry cache
+#     (verified with `cargo build --offline` on a scratch crate); its
+#     MSRV is 1.74, below this repo's rust-version 1.77.2 baseline.
+#     The pin adds a parallel `windows` 0.57 line to the lock (the
+#     tree's tauri uses 0.61) — both versions coexist and both are
+#     cached offline.
+sysinfo = { version = "~0.32", default-features = false, features = [
+    "system",
+] }
+
 tauri-plugin-autostart = "~2.5"
 tauri-plugin-updater = "~2.12"
 tauri-plugin-notification = "~2.4"
