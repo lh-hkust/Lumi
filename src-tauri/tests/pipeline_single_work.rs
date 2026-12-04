@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use lumicatch_lib::core::acquisition::error::PipelineError;
+use lumicatch_lib::core::acquisition::ListingFilters;
 use lumicatch_lib::core::acquisition::TaskModelStore;
 use lumicatch_lib::core::acquisition::{
     ContentSwitches, DownloadOptions, OptionsSource, QualityChoice, ALL_CODES,
@@ -908,6 +909,7 @@ async fn global_default_edits_never_reach_a_created_run() {
         },
         quality: QualityChoice::Preferred("720p".to_owned()),
         naming_template: "{id}_{title}".to_owned(),
+        listing: ListingFilters::default(),
     });
     let (terminal, _) = run_to_terminal(&mut snapshots, run_id).await;
 

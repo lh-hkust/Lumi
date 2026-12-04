@@ -146,6 +146,54 @@ impl<'de> Deserialize<'de> for QualityChoice {
     }
 }
 
+/// The batch listing filters (T 2.2, FR-DL-02 时间/数量上限): the
+/// discovery caps the J2 advanced drawer sets — a pure value object
+/// frozen into the options snapshot at task creation like everything
+/// else (UL #10). `Default` is "no filters": a plain batch run pages
+/// the whole listing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ListingFilters {
+    /// 数量上限: stop discovery after this many in-scope works (`None` —
+    /// no cap; FR-DL-02 时间/数量上限). Counted on *fresh* in-scope
+    /// discoveries — a work the run already discovered (a retried page's
+    /// repeat) does not consume the cap twice.
+    #[serde(default)]
+    pub max_works: Option<u32>,
+    /// 时间范围 since (Unix-epoch seconds): keep works published at or
+    /// after this moment. The filter compares each discovered work's
+    /// `published_at` (FR-DL-02's caliber); a work with no reported
+    /// publish time is kept (宁可多查不漏 — the T 2.5 cursors refine).
+    #[serde(default)]
+    pub since: Option<i64>,
+    /// 时间范围 until (Unix-epoch seconds): keep works published at or
+    /// before this moment.
+    #[serde(default)]
+    pub until: Option<i64>,
+}
+
+impl ListingFilters {
+    /// Whether a discovered work's publish time falls inside the window
+    /// ([`Self::since`], [`Self::until`]). A missing timestamp passes
+    /// (the range cannot judge it; the incremental cursors of T 2.5 own
+    /// the precise caliber).
+    pub fn accepts_publish_time(&self, published_at: Option<i64>) -> bool {
+        match published_at {
+            Some(at) => {
+                let since_ok = match self.since {
+                    Some(since) => at >= since,
+                    None => true,
+                };
+                let until_ok = match self.until {
+                    Some(until) => at <= until,
+                    None => true,
+                };
+                since_ok && until_ok
+            }
+            None => true,
+        }
+    }
+}
+
 /// The download configuration snapshot (UL #10 下载配置) — a plain value
 /// object, cloned whole at task creation and never re-sampled during
 /// execution (see the module docs for the snapshot semantics).
@@ -161,6 +209,11 @@ pub struct DownloadOptions {
     /// when the pipeline builds its naming engine.
     #[serde(default = "default_naming_template")]
     pub naming_template: String,
+    /// The batch listing filters (T 2.2): the J2 drawer's 数量上限 and
+    /// 时间范围. `#[serde(default)]` keeps every snapshot stored before
+    /// T 2.2 loading with its documented defaults (no filters).
+    #[serde(default)]
+    pub listing: ListingFilters,
 }
 
 impl DownloadOptions {
@@ -185,6 +238,7 @@ impl Default for DownloadOptions {
             switches: ContentSwitches::default(),
             quality: QualityChoice::default(),
             naming_template: default_naming_template(),
+            listing: ListingFilters::default(),
         }
     }
 }
@@ -273,10 +327,15 @@ impl OptionsSource for SettingsOptionsSource {
             .get_string(setting_keys::NAMING_TEMPLATE)?
             .filter(|value| !value.trim().is_empty())
             .unwrap_or(default.naming_template);
+        // The listing filters are creation-time drawer settings (the J2
+        // advanced options), not global defaults — the source answers
+        // "no filters" for them, so a batch task without explicit
+        // filters pages the whole listing.
         Ok(DownloadOptions {
             switches,
             quality,
             naming_template,
+            listing: default.listing,
         })
     }
 }
@@ -286,7 +345,9 @@ mod tests {
     use super::*;
 
     /// The defaults table FR-DL-08-A1 pins: video on, the other four
-    /// switches off, highest quality, the default template.
+    /// switches off, highest quality, the default template — and, since
+    /// T 2.2, no listing filters (a plain batch run pages the whole
+    /// listing; the drawer sets the caps per task).
     #[test]
     fn fresh_install_defaults_match_the_spec() {
         let options = DownloadOptions::fresh_install();
@@ -300,6 +361,28 @@ mod tests {
         // The empty-switch snapshot is the one shape the pipeline
         // refuses — the defaults are never it.
         assert!(!options.switches.none_enabled());
+        // The listing filters default to "none".
+        assert_eq!(options.listing, ListingFilters::default());
+        assert_eq!(options.listing.max_works, None);
+        assert_eq!(options.listing.since, None);
+        assert_eq!(options.listing.until, None);
+        assert!(options.listing.accepts_publish_time(None));
+        assert!(options.listing.accepts_publish_time(Some(i64::MIN)));
+    }
+
+    /// A snapshot stored before T 2.2 (no `listing` field in its JSON)
+    /// deserializes with the no-filter defaults — `#[serde(default)]`
+    /// keeps old rows loading (the task rows' options_json from T 2.1).
+    #[test]
+    fn pre_t22_snapshots_deserialize_with_no_filters() {
+        let legacy = r#"{
+            "switches": {"video": true, "cover": false, "music": false, "avatar": false, "metadata_json": false},
+            "quality": "highest",
+            "naming_template": "{date}_{title}_{id}"
+        }"#;
+        let options: DownloadOptions =
+            serde_json::from_str(legacy).expect("the legacy snapshot loads");
+        assert_eq!(options, DownloadOptions::default());
     }
 
     #[test]

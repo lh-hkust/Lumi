@@ -237,9 +237,20 @@ impl TaskModelStore {
         })
     }
 
-    /// Fills the task's target fields from a parsed URL — the first run's
-    /// parse resolves what `source_url` points at. Idempotent (later runs
-    /// re-resolve to the same values).
+    /// Fills the task's target fields from a parsed URL — the first
+    /// resolution wins: an already-resolved task (a list task created
+    /// with its selected mode through `create_list_task`, T 2.2) keeps
+    /// its stored kind even when a later run's parse of the same URL
+    /// yields a different one (a homepage link always parses
+    /// `author_posts`; the mode selection lives in the task row, not
+    /// the URL). `Ok(())` when the task was already resolved; nothing
+    /// is ever overwritten.
+    ///
+    /// The J2 link variants (T 2.2, 合集/音乐页) resolve with their kind
+    /// (`author_posts`) and the page id in the author slot — a
+    /// *projection* for display/history; the executor re-parses the
+    /// source URL each run to recover the variant the flat task row
+    /// cannot carry.
     pub fn resolve_task_target(
         &self,
         task_id: TaskId,
@@ -248,13 +259,14 @@ impl TaskModelStore {
         let (work_id, author_id) = match &target.reference {
             TargetRef::Work { work_id } => (Some(work_id.as_str().to_owned()), None),
             TargetRef::Author { author_id } => (None, Some(author_id.as_str().to_owned())),
+            TargetRef::Listing { list_id, .. } => (None, Some(list_id.as_str().to_owned())),
         };
         self.db.with_conn(|conn| {
             let changed = conn
                 .execute(
                     "UPDATE task SET target_kind = ?2, platform = ?3,
                             target_work_id = ?4, target_author_id = ?5
-                     WHERE id = ?1",
+                     WHERE id = ?1 AND target_kind IS NULL",
                     params![
                         task_id,
                         target.kind.code(),
@@ -265,7 +277,21 @@ impl TaskModelStore {
                 )
                 .map_err(db)?;
             if changed == 0 {
-                return Err(TaskModelError::TaskNotFound { task_id });
+                // Either the task is missing, or it was already resolved
+                // and the first resolution stands. A missing task is the
+                // typed error; an already-resolved one is a no-op.
+                let exists: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM task WHERE id = ?1",
+                        params![task_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(db)?;
+                return match exists {
+                    Some(_) => Ok(()),
+                    None => Err(TaskModelError::TaskNotFound { task_id }),
+                };
             }
             Ok(())
         })
@@ -386,9 +412,21 @@ impl TaskModelStore {
                     params![run_id as i64, failure_code],
                 )
                 .map_err(db)?;
+            } else if terminal == RunState::Partial {
+                // A partial run keeps the first negative item's reason
+                // (T 2.2: the batch walk's judged terminal carries it —
+                // the task center's run row and the J1-style surface
+                // render it; the per-item codes stay the detail view's
+                // own).
+                conn.execute(
+                    "UPDATE run SET failure_code = ?2 WHERE id = ?1",
+                    params![run_id as i64, failure_code],
+                )
+                .map_err(db)?;
             } else {
-                // A later judgment clears an earlier failure code (a run
-                // that re-judged green after its retries succeeded).
+                // A green re-judgment clears an earlier failure code (a
+                // run that re-judged green after its retries succeeded);
+                // a cancel never carries one.
                 conn.execute(
                     "UPDATE run SET failure_code = NULL WHERE id = ?1",
                     params![run_id as i64],
@@ -403,7 +441,12 @@ impl TaskModelStore {
     // -- item ----------------------------------------------------------------
 
     /// Inserts a discovered item (`pending`, §3.3's entry state) for one
-    /// work of the run.
+    /// work of the run — **idempotent discovery**: the
+    /// `idx_run_item_work` unique index already covers this
+    /// `(run_id, platform, work_id)` (a work re-served by a retried
+    /// listing page, FR-DL-02-A1 条目零重复), and the existing row's id
+    /// is returned instead of an error, so a page retry can never
+    /// duplicate an item.
     pub fn insert_item(
         &self,
         run_id: RunId,
@@ -411,13 +454,35 @@ impl TaskModelStore {
         work_id: &str,
     ) -> Result<ItemId, TaskModelError> {
         self.db.with_conn(|conn| {
-            conn.execute(
+            let result = conn.execute(
                 "INSERT INTO run_item (run_id, platform, work_id, state)
                  VALUES (?1, ?2, ?3, 'pending')",
                 params![run_id as i64, platform, work_id],
-            )
-            .map_err(db)?;
-            Ok(conn.last_insert_rowid())
+            );
+            match result {
+                Ok(_) => Ok(conn.last_insert_rowid()),
+                Err(rusqlite::Error::SqliteFailure(failure, _))
+                    if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    // The work is already discovered in this run — the
+                    // unique index said so. Return the standing row.
+                    let existing = conn
+                        .query_row(
+                            "SELECT id FROM run_item
+                             WHERE run_id = ?1 AND platform = ?2 AND work_id = ?3",
+                            params![run_id as i64, platform, work_id],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(db)?;
+                    existing.ok_or_else(|| TaskModelError::CorruptRow {
+                        detail: format!(
+                            "the unique index fired but no row exists for {platform}/{work_id}"
+                        ),
+                    })
+                }
+                Err(other) => Err(db(other)),
+            }
         })
     }
 

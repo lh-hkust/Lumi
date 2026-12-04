@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use lumicatch_lib::platform::{
-    AdapterError, AdapterRegistry, AdapterSession, AuthorId, CapabilityFlags, ListRequest,
-    MediaKind, PageBatch, PageCursor, ParsedTarget, PlatformAdapter, PlatformId, TargetKind,
-    TargetRef, WorkId, WorkMeta, WorkType,
+    AdapterError, AdapterRegistry, AdapterSession, AuthorId, CapabilityFlags, ListId, ListRequest,
+    ListingVariant, MediaKind, PageBatch, PageCursor, ParsedTarget, PlatformAdapter, PlatformId,
+    TargetKind, TargetRef, WorkId, WorkMeta, WorkType,
 };
 
 // ---------------------------------------------------------------------------
@@ -769,6 +769,112 @@ async fn non_public_listings_intercept_as_target_not_public() {
 // ---------------------------------------------------------------------------
 // Session supply (UL #4) and capability declaration
 // ---------------------------------------------------------------------------
+
+/// The probe contract (T 2.2 可见性探测, J2-E2): the trait's default
+/// probe asks for the listing's first page — a listing that answers a
+/// page (even an empty one) is visible; a refusal passes through with
+/// its own standard code (`TargetNotPublic` for a hidden list,
+/// `LoginExpired` when a session is required and the probe supplied
+/// none). The creation path greys its mode tabs on exactly these
+/// answers.
+#[tokio::test]
+async fn probe_visibility_defaults_to_the_first_page_answer() {
+    let adapter = MockAdapter::new();
+
+    // An answerable listing is visible: the posts listing's first page.
+    adapter
+        .probe_visibility(
+            &ListRequest::author(TargetKind::AuthorPosts, AuthorId::new("a-001")),
+            None,
+        )
+        .await
+        .expect("an answerable listing is visible");
+
+    // A hidden list refuses with the J2-E2 signal.
+    let refused = adapter
+        .probe_visibility(
+            &ListRequest::author(TargetKind::AuthorLikes, AuthorId::new("a-001")),
+            None,
+        )
+        .await
+        .expect_err("the hidden listing refuses");
+    assert!(
+        matches!(refused, AdapterError::TargetNotPublic { .. }),
+        "got {refused:?}"
+    );
+    assert_eq!(refused.code(), "target_not_public");
+
+    // A session-gated listing probed without one names the login reason
+    // (a different grey hint than 不公开).
+    let login = adapter
+        .probe_visibility(
+            &ListRequest::author(TargetKind::AuthorCollections, AuthorId::new("a-001")),
+            None,
+        )
+        .await
+        .expect_err("the session-gated listing refuses");
+    assert!(
+        matches!(login, AdapterError::LoginExpired { .. }),
+        "got {login:?}"
+    );
+    assert_eq!(login.code(), "login_expired");
+
+    // An empty-but-visible listing answers an empty page — visible.
+    let session = AdapterSession::new("msToken=x");
+    adapter
+        .probe_visibility(
+            &ListRequest::account(TargetKind::MyCollections),
+            Some(&session),
+        )
+        .await
+        .expect("an empty visible listing is visible");
+}
+
+/// The J2 variant vocabulary (T 2.2): the codes round-trip, the variant
+/// request carries the page id instead of an author, and `with_kind`
+/// substitutes the J2 tab choice while keeping the parsed reference —
+/// the creation flow's substitution tool.
+#[test]
+fn listing_variant_vocabulary_and_request_shapes() {
+    for variant in [ListingVariant::Collection, ListingVariant::MusicPage] {
+        assert_eq!(ListingVariant::from_code(variant.code()), Some(variant));
+    }
+    assert_eq!(ListingVariant::from_code("deferred"), None);
+    assert_eq!(ListingVariant::Collection.to_string(), "collection");
+
+    // The variant request: posts semantics, the page id in the variant
+    // slot (never the author slot), the author slot empty.
+    let request = ListRequest::variant(
+        TargetKind::AuthorPosts,
+        ListingVariant::MusicPage,
+        ListId::new("7299123456789012345"),
+    );
+    assert_eq!(request.kind, TargetKind::AuthorPosts);
+    assert_eq!(request.author_id, None);
+    let listing = request
+        .variant
+        .as_ref()
+        .expect("the variant rides the request");
+    assert_eq!(listing.variant, ListingVariant::MusicPage);
+    assert_eq!(listing.list_id.as_str(), "7299123456789012345");
+
+    // The plain author request carries no variant.
+    let plain = ListRequest::author(TargetKind::AuthorPosts, AuthorId::new("a-001"));
+    assert!(plain.variant.is_none());
+
+    // `with_kind`: the J2 tab substitution keeps the reference verbatim.
+    let parsed = ParsedTarget {
+        platform: PlatformId::new("mock"),
+        kind: TargetKind::AuthorPosts,
+        reference: TargetRef::Author {
+            author_id: AuthorId::new("a-001"),
+        },
+    };
+    let selected = parsed.with_kind(TargetKind::AuthorLikes);
+    assert_eq!(selected.kind, TargetKind::AuthorLikes);
+    assert_eq!(selected.reference, parsed.reference);
+    assert_eq!(selected.platform, parsed.platform);
+}
 
 #[tokio::test]
 async fn session_required_listings_stop_without_a_session() {

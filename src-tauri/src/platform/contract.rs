@@ -97,7 +97,7 @@ impl fmt::Display for AuthorId {
 /// What a download target points at (UL #5 目标种类): one work, or one
 /// of the platform-side lists. The `code()` strings are the stable
 /// storage/IPC identifiers — the ubiquitous language's spelling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TargetKind {
     /// 单个作品 — one work (video, image gallery, or single image).
     SingleWork,
@@ -291,6 +291,93 @@ pub enum TargetRef {
         /// The author's platform-side id.
         author_id: AuthorId,
     },
+    /// The J2 posts-semantics link variants (T 2.2, 合集/音乐页): a
+    /// collection or music page — a works listing keyed by its own id.
+    ///
+    /// The parsed target's kind is `author_posts` (task-model §2
+    /// expresses no variant target kinds; the classification is the
+    /// posts pipeline — the phase-2 ruling "目标种类仍归 author_posts
+    /// 语义的列出管线"). The variant rides the reference instead of the
+    /// kind so the platform adapter routes to its own collection/music
+    /// endpoint while the core engine and the item pipeline stay
+    /// variant-blind: one listing walk, one item flow, no core-side
+    /// variant branch (platform differences stay behind the
+    /// anti-corruption layer).
+    Listing {
+        /// Which variant page the link named.
+        variant: ListingVariant,
+        /// The page's platform-side id (douyin: the mix/collection or
+        /// music id the URL carried).
+        list_id: ListId,
+    },
+}
+
+/// Which J2 posts-semantics link variant a reference keys (T 2.2): the
+/// collection (合集) and music-page (音乐页) shapes the douyin parser
+/// recognizes. Adapter routing data — which endpoint the listing walks.
+/// The stable codes match the M1 [`DeferredCategory`] spellings those
+/// shapes carried while they were deferred (the M1 "批量版本支持" moment
+/// has arrived); the two enums stay separate because their meanings
+/// differ: `DeferredCategory` names a *refusal* (recognized but
+/// unsupported in this version), this names a *supported* variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ListingVariant {
+    /// A collection/playlist page (合集; douyin: `collection`/`mix` id).
+    Collection,
+    /// A music page (音乐页; douyin: music id).
+    MusicPage,
+}
+
+impl ListingVariant {
+    /// The stable snake_case code (`collection`, `music_page`).
+    pub fn code(self) -> &'static str {
+        match self {
+            ListingVariant::Collection => "collection",
+            ListingVariant::MusicPage => "music_page",
+        }
+    }
+
+    /// The variant for a stable code; any other spelling is unknown.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "collection" => Some(ListingVariant::Collection),
+            "music_page" => Some(ListingVariant::MusicPage),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ListingVariant {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
+}
+
+/// A platform-side listing id for the J2 link variants (T 2.2): a
+/// collection (合集) or music (音乐页) page's own id. Distinct from
+/// [`AuthorId`] (UL #2) on purpose — the page lists works through the
+/// posts pipeline but is keyed by its own identity, and conflating the
+/// two would let a list id masquerade as an author wherever an
+/// `AuthorId` is expected.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ListId(String);
+
+impl ListId {
+    /// Wraps the platform's listing id string.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// The platform-side id string.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for ListId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
 }
 
 impl ParsedTarget {
@@ -302,7 +389,25 @@ impl ParsedTarget {
             (kind, TargetRef::Author { author_id }) if kind.is_list_kind() => {
                 Some(ListRequest::author(*kind, author_id.clone()))
             }
+            (kind, TargetRef::Listing { variant, list_id }) if kind.is_list_kind() => {
+                Some(ListRequest::variant(*kind, *variant, list_id.clone()))
+            }
             _ => None,
+        }
+    }
+
+    /// The same target with a substituted kind — the J2 creation flow's
+    /// tool (T 2.2): a homepage link parses `author_posts`, and the
+    /// mode tab the user selected (作品/点赞/收藏) substitutes the
+    /// matching list kind onto the parsed identity before task
+    /// creation. The reference is kept verbatim; the caller picks a
+    /// kind compatible with it (an author reference with an author
+    /// list kind, a variant reference with `author_posts`).
+    pub fn with_kind(&self, kind: TargetKind) -> Self {
+        Self {
+            platform: self.platform,
+            kind,
+            reference: self.reference.clone(),
         }
     }
 }
@@ -318,6 +423,22 @@ pub struct ListRequest {
     pub kind: TargetKind,
     /// The author whose list is paged (`author_*` kinds).
     pub author_id: Option<AuthorId>,
+    /// The J2 posts-semantics link variant (T 2.2, 合集/音乐页): which
+    /// collection/music page the listing walks and its id — present
+    /// *instead of* `author_id` for variant requests. Adapter routing
+    /// data: the core engine never matches on it (one variant-blind
+    /// posts pipeline).
+    pub variant: Option<ListingRef>,
+}
+
+/// One J2 posts-semantics variant listing (T 2.2): the variant and the
+/// page id it keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListingRef {
+    /// Which variant page the listing walks.
+    pub variant: ListingVariant,
+    /// The page's platform-side id.
+    pub list_id: ListId,
 }
 
 impl ListRequest {
@@ -327,6 +448,18 @@ impl ListRequest {
         Self {
             kind,
             author_id: Some(author_id),
+            variant: None,
+        }
+    }
+
+    /// A J2 posts-semantics variant listing (T 2.2, 合集/音乐页): a
+    /// collection or music page's works. The kind is the posts
+    /// semantics (`author_posts`).
+    pub fn variant(kind: TargetKind, variant: ListingVariant, list_id: ListId) -> Self {
+        Self {
+            kind,
+            author_id: None,
+            variant: Some(ListingRef { variant, list_id }),
         }
     }
 
@@ -336,6 +469,7 @@ impl ListRequest {
         Self {
             kind,
             author_id: None,
+            variant: None,
         }
     }
 }
@@ -497,6 +631,22 @@ impl MediaKind {
 
 /// One page of a listing: normalized works in the platform's listing
 /// order plus the continuation token, if any.
+///
+/// # Ordering caliber (口径, T 2.2 / task-model §2)
+///
+/// The listing order is the adapter's guarantee and the engine's
+/// contract — the engine preserves it verbatim (discovery order = item
+/// order) and never re-sorts:
+///
+/// * `author_posts` (and the collection/music variants): by
+///   `publish_time` descending (newest work first);
+/// * `author_likes` / `author_collections` (and the future `my_*` kinds):
+///   by the *behavior* time descending (点赞/收藏时间, newest behavior
+///   first) — the platform's own listing clock, not publish time.
+///
+/// The cursor pages that order; a caller walking pages therefore walks
+/// the caliber's timeline, which is what the T 2.5 incremental cursors
+/// (水位线 for posts, 早停 for likes/collections) build on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PageBatch {
     /// This page's works, in listing order.

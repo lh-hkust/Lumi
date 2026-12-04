@@ -27,9 +27,9 @@ pub mod wechat;
 
 pub use contract::{
     AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, CapabilityFlags,
-    DeferredCategory, ListRequest, MediaKind, MediaResource, PageBatch, PageCursor, ParsedTarget,
-    PlatformId, ShortLinkFailure, TargetKind, TargetKindFlags, TargetRef, WorkId, WorkMeta,
-    WorkType,
+    DeferredCategory, ListId, ListRequest, ListingRef, ListingVariant, MediaKind, MediaResource,
+    PageBatch, PageCursor, ParsedTarget, PlatformId, ShortLinkFailure, TargetKind, TargetKindFlags,
+    TargetRef, WorkId, WorkMeta, WorkType,
 };
 
 use async_trait::async_trait;
@@ -81,6 +81,33 @@ pub trait PlatformAdapter: Send + Sync {
         cursor: Option<PageCursor>,
         session: Option<&AdapterSession>,
     ) -> Result<PageBatch, AdapterError>;
+
+    /// Probes whether a listing target is visible to this client (T 2.2
+    /// 可见性探测, J2-E2): `Ok(())` — collectable — or the standard
+    /// refusal, [`AdapterError::TargetNotPublic`] chief among them (the
+    /// creation path intercepts: a non-public list never becomes a task,
+    /// 不可见模式置灰且说明原因).
+    ///
+    /// The default probe asks for the listing's first page: a listing
+    /// that answers a page — even an empty one — is visible; a refusal
+    /// passes through with its own standard code
+    /// ([`AdapterError::LoginExpired`] when the listing needs a session
+    /// the caller did not supply). Adapters with a cheaper
+    /// visibility-only endpoint (a profile-tab check, say) override
+    /// this; the default keeps every simple adapter honest with one
+    /// round-trip.
+    ///
+    /// Sessions follow the per-call rule ([`AdapterSession`]): the
+    /// probe is the *creation-time* gate (J2 step 2), so the public
+    /// listing path probes without one — `author_*` kinds never require
+    /// a login on platforms that declare them public-capable.
+    async fn probe_visibility(
+        &self,
+        target: &ListRequest,
+        session: Option<&AdapterSession>,
+    ) -> Result<(), AdapterError> {
+        self.list_page(target, None, session).await.map(|_| ())
+    }
 }
 
 /// The adapter registry — the single existing file a new platform's

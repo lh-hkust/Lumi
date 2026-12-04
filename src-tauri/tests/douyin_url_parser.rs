@@ -31,8 +31,9 @@ use lumicatch_lib::platform::douyin::{
     recognize, DouyinAdapter, RecognizedLink, UrlParser, PLATFORM,
 };
 use lumicatch_lib::platform::{
-    AdapterError, AdapterRegistry, AuthorId, DeferredCategory, ListRequest, ParsedTarget,
-    PlatformAdapter, ShortLinkFailure, TargetKind, TargetKindFlags, TargetRef, WorkId,
+    AdapterError, AdapterRegistry, AuthorId, DeferredCategory, ListId, ListRequest, ListingVariant,
+    ParsedTarget, PlatformAdapter, ShortLinkFailure, TargetKind, TargetKindFlags, TargetRef,
+    WorkId,
 };
 
 // ---------------------------------------------------------------------------
@@ -223,8 +224,9 @@ enum Expected {
     Author(&'static str),
     /// A short link expanding to this normalized URL.
     Short(&'static str),
-    /// A recognized-but-deferred shape with its id (M1 口径).
-    Deferred(DeferredCategory, &'static str),
+    /// A posts-semantics variant target (T 2.2): the 合集/音乐页 shape
+    /// with its variant and id.
+    Variant(ListingVariant, &'static str),
     /// A douyin link no shape covers; the echo is the normalized link.
     Unrecognized(&'static str),
     /// No douyin link in the input.
@@ -298,19 +300,20 @@ fn recognition_table() -> Vec<(&'static str, Expected)> {
             "https://www.douyin.com/share/user/MS4wLjABAAAA_synthetic-sec-uid-0123456789/",
             Expected::Author(SEC_UID),
         ),
-        // 5. 合集 — collection and mix, both recognized and deferred (M1 口径).
+        // 5. 合集 — collection and mix, both the same posts-semantics
+        //    variant (T 2.2): kind author_posts, keyed by the mix id.
         (
             "https://www.douyin.com/collection/7123456789012345678/",
-            Expected::Deferred(DeferredCategory::Collection, COLLECTION_ID),
+            Expected::Variant(ListingVariant::Collection, COLLECTION_ID),
         ),
         (
             "https://www.douyin.com/mix/7123456789012345678/",
-            Expected::Deferred(DeferredCategory::Collection, COLLECTION_ID),
+            Expected::Variant(ListingVariant::Collection, COLLECTION_ID),
         ),
-        // 6. 音乐页 — recognized and deferred (M1 口径).
+        // 6. 音乐页 — the music variant (T 2.2).
         (
             "https://www.douyin.com/music/7299123456789012345/",
-            Expected::Deferred(DeferredCategory::MusicPage, MUSIC_ID),
+            Expected::Variant(ListingVariant::MusicPage, MUSIC_ID),
         ),
         // 文案夹链接 — share text around the link; the first douyin link wins.
         (
@@ -431,16 +434,19 @@ fn assert_recognized(input: &str, expected: Expected) {
         (Expected::Short(url), RecognizedLink::ShortLink { url: hit }) => {
             assert_eq!(hit, url, "input: {input}");
         }
-        (
-            Expected::Deferred(category, id),
-            RecognizedLink::Deferred {
-                url: _,
-                category: hit_category,
-                id: hit_id,
-            },
-        ) => {
-            assert_eq!(hit_category, category, "input: {input}");
-            assert_eq!(hit_id, id, "input: {input}");
+        (Expected::Variant(variant, id), RecognizedLink::Target(target)) => {
+            assert_eq!(
+                target,
+                ParsedTarget {
+                    platform: PLATFORM,
+                    kind: TargetKind::AuthorPosts,
+                    reference: TargetRef::Listing {
+                        variant,
+                        list_id: ListId::new(id),
+                    },
+                },
+                "input: {input}"
+            );
         }
         (Expected::Unrecognized(url), RecognizedLink::Unrecognized { url: hit }) => {
             assert_eq!(hit, url, "input: {input}");
@@ -584,85 +590,87 @@ fn adapter_claims_douyin_hosts_only() {
 }
 
 #[test]
-fn m1_capability_declaration_is_the_single_work_link() {
+fn m2_capability_declaration_covers_the_three_listing_calibers() {
     let server = MockServer::start(|_| Vec::new());
     let adapter = DouyinAdapter::with_client(mock_client(server.addr));
     let caps = *adapter.capabilities();
 
-    // User homepages parse to author_posts targets (FR-PL-01-A1), but
-    // batch listing is Phase 2 (FR-DL-02 / J2) — the declaration stays
-    // trimmed until list_page lands, so a pipeline gating on it never
-    // reaches the stub.
+    // T 2.2: the declaration widens from the M1 single-work link to the
+    // three author listing kinds the J2 mode tabs offer (FR-DL-02/03/04
+    // — posts, likes, collections). The 合集/音乐页 variants ride the
+    // posts kind (no separate flag); the account kinds stay Phase 3.
+    let offered = [
+        TargetKind::SingleWork,
+        TargetKind::AuthorPosts,
+        TargetKind::AuthorLikes,
+        TargetKind::AuthorCollections,
+    ];
     for kind in TargetKind::ALL {
-        assert_eq!(
-            caps.supports(kind),
-            kind == TargetKind::SingleWork,
-            "{kind}"
-        );
+        assert_eq!(caps.supports(kind), offered.contains(&kind), "{kind}");
     }
-    assert!(!caps.requires_login(TargetKind::SingleWork));
+    // The author listings never require a login (task-model §2: 否 —
+    // 依赖对方公开); the account kinds are absent entirely.
+    assert!(!caps.requires_login(TargetKind::AuthorPosts));
+    assert!(!caps.requires_login(TargetKind::AuthorLikes));
+    assert!(!caps.requires_login(TargetKind::AuthorCollections));
     assert_eq!(caps.requires_login_for, TargetKindFlags::EMPTY);
 }
 
 #[tokio::test]
-async fn collection_and_music_links_are_recognized_but_deferred() {
-    // M1 口径 (phase-1 review ruling): all six link shapes are recognized
-    // with their ids — collections/music pages come back as a
-    // distinguishable "recognized but not supported in this version"
-    // error carrying the category and id, NOT as a plain unrecognized
-    // link.
+async fn collection_and_music_links_parse_to_variant_targets() {
+    // T 2.2 (the M1 deferral resolved): the 合集/音乐页 shapes parse
+    // into supported posts-semantics targets — kind `author_posts` with
+    // a Listing reference carrying the variant and the page id — so the
+    // batch pipeline pages them through the same listing walk; the J1
+    // single-work surfaces still refuse them with the batch-scope code.
     let server = MockServer::start(|_| Vec::new());
     let adapter = DouyinAdapter::with_client(mock_client(server.addr));
 
-    // (input, expected category, expected id)
+    // (input, expected variant, expected id)
     let table = [
         (
             "https://www.douyin.com/collection/7123456789012345678/",
-            DeferredCategory::Collection,
+            ListingVariant::Collection,
             "7123456789012345678",
         ),
         (
             "https://www.douyin.com/mix/7123456789012345678/",
-            DeferredCategory::Collection,
+            ListingVariant::Collection,
             "7123456789012345678",
         ),
         (
             "https://www.douyin.com/music/7299123456789012345/",
-            DeferredCategory::MusicPage,
+            ListingVariant::MusicPage,
             "7299123456789012345",
         ),
     ];
-    for (input, category, target_id) in table {
-        let err = adapter
+    for (input, variant, target_id) in table {
+        let target = adapter
             .parse_url(input)
             .await
-            .expect_err("deferred links parse to a named error");
-        assert_eq!(err.code(), "deferred_target", "input: {input}");
-        assert!(!err.is_retryable(), "deferred never retries: {input}");
-        let AdapterError::DeferredTarget {
-            platform,
-            url,
-            category: hit_category,
-            target_id: hit_id,
-        } = err
-        else {
-            panic!("collection/music links must be DeferredTarget, got {err:?} for {input}")
-        };
-        assert_eq!(platform, PLATFORM, "input: {input}");
-        assert_eq!(url, input, "the error echoes the recognized link: {input}");
-        assert_eq!(hit_category, category, "input: {input}");
-        assert_eq!(hit_id, target_id, "input: {input}");
+            .unwrap_or_else(|err| panic!("variant links parse to targets: {err} ({input})"));
+        assert_eq!(target.platform, PLATFORM, "input: {input}");
+        assert_eq!(target.kind, TargetKind::AuthorPosts, "input: {input}");
+        assert_eq!(
+            target.reference,
+            TargetRef::Listing {
+                variant,
+                list_id: ListId::new(target_id),
+            },
+            "input: {input}"
+        );
+        // The variant target maps onto the listing request the batch
+        // pipeline pages (module doc: adapter routing data).
+        assert_eq!(
+            target.as_list_request(),
+            Some(ListRequest::variant(
+                TargetKind::AuthorPosts,
+                variant,
+                ListId::new(target_id)
+            )),
+            "input: {input}"
+        );
     }
-
-    // The distinction the ruling pins: a genuinely unknown link still
-    // reports plain unsupported with a different stable code (J1-E1).
-    let err = adapter
-        .parse_url("https://www.douyin.com/follow/live/1234567890/")
-        .await
-        .expect_err("live links are unsupported");
-    assert_eq!(err.code(), "unsupported_link");
-    assert_ne!(err.code(), "deferred_target");
-    assert!(!err.is_retryable());
 }
 
 #[tokio::test]

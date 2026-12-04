@@ -79,7 +79,7 @@ use crate::core::acquisition::state::{
 };
 use crate::core::acquisition::task::{ItemState, RunLedger};
 use crate::platform::contract::{
-    MediaKind, MediaResource, TargetKind, TargetRef, WorkId, WorkMeta, WorkType,
+    MediaKind, MediaResource, ParsedTarget, TargetKind, TargetRef, WorkId, WorkMeta, WorkType,
 };
 use crate::platform::{AdapterError, AdapterRegistry};
 use crate::storage::download::{
@@ -113,6 +113,12 @@ pub(crate) struct SingleWorkPipeline {
     /// The run's cooperative cancellation flag ([`WorkEngine::cancel_run`]
     /// sets it; the pipeline checks it at phase and file boundaries).
     pub(crate) cancel: Arc<AtomicBool>,
+    /// The run's mode layer (登记来源, T 2.2): which list this run
+    /// collects from — `post` for single works and the posts listing
+    /// (its 合集/音乐页 variants), `like` / `collect` for the behavior
+    /// listings. Drives the naming engine's mode directory and the
+    /// registration's mode column; derived from the task's target kind.
+    pub(crate) mode: ListMode,
 }
 
 impl SingleWorkPipeline {
@@ -122,10 +128,14 @@ impl SingleWorkPipeline {
     }
 
     /// The spawned task body of a fresh run: marks the run `running`,
-    /// runs the pipeline (解析 → the discovered item's execution), and
-    /// settles the outcome — the hub terminal (`done{files}` /
-    /// `failed{code}`) and the task-model rows (item terminal + run
-    /// judgment) land together.
+    /// runs the shared parse head, then routes the journey — a task
+    /// whose stored kind is a listing kind (created through
+    /// `create_list_task`, the J2 flow — its target resolved at
+    /// creation) flows the T 2.2 batch listing pipeline
+    /// ([`super::listing`], 翻页发现作品 → 建 Item → 逐项执行 → Run 终态
+    /// 汇总); everything else flows the single-work journey, whose M1
+    /// guard refuses a list-kind parse run-level (`deferred_target`) —
+    /// the J1 entry never silently starts a batch.
     pub(crate) async fn run(self, run_id: RunId, url: String) {
         // queued → running. A ledger failure here is a storage fault —
         // surfaced like a pipeline failure (a readable failed run)
@@ -140,7 +150,33 @@ impl SingleWorkPipeline {
                 .fail(run_id, PipelineError::from(error).code().to_owned());
             return;
         }
-        let outcome = self.execute(run_id, &url).await;
+        // — 解析 — the shared head of both journeys: resolve the pasted
+        // input, then route by the task's stored kind — read BEFORE
+        // this run's resolution (the J1 single-work journey resolves
+        // inside its own flow; resolving first would flip a J1 paste of
+        // an author link into the listing journey).
+        self.set_phase(run_id, WorkStatus::Parsing);
+        let target = match self.registry.parse_url(&url).await {
+            Ok(target) => target,
+            Err(error) => {
+                self.settle(run_id, &url, Err(PipelineError::from(error)))
+                    .await;
+                return;
+            }
+        };
+        self.hub.update(run_id, |run| {
+            run.parsed = Some(ParsedTargetDto::of(&target))
+        });
+        let stored_kind = self.ledger.target_kind().await.ok().flatten();
+        if stored_kind.is_some_and(|kind| kind.is_list_kind()) {
+            // The listing journey (J2): the task row was resolved at
+            // creation — the stored kind is the mode selection (and the
+            // variant tasks' `author_posts`); the batch walk owns its
+            // own settle.
+            super::listing::run_batch(self, run_id, &url, target).await;
+            return;
+        }
+        let outcome = self.execute_single(run_id, &target).await;
         self.settle(run_id, &url, outcome).await;
     }
 
@@ -249,40 +285,51 @@ impl SingleWorkPipeline {
         }
     }
 
-    /// The pipeline proper: 解析 (which resolves the task's target and
-    /// discovers the run's item) followed by the item's execution.
+    /// The single-work journey after the shared parse head: guard the
+    /// parse to a single work **first**, then resolve the task's
+    /// target, discover the run's item, and execute it. A list-kind
+    /// parse — a J1 paste of an author homepage or a 合集/音乐页
+    /// variant — lands the M1 run-level refusal (`deferred_target`):
+    /// the J1 journey is single-work only, and the listing journey's
+    /// entry is the J2 creation flow (T 2.6).
+    ///
+    /// **The guard precedes the resolution on purpose (T 2.2 review
+    /// ruling)**: a refused task must never persist a list-kind
+    /// target, because the journey router dispatches on the task row's
+    /// stored kind — a persisted listing target would flip the task's
+    /// re-execution into the batch walk, silently paging the author
+    /// with the J1 paste's default snapshot (no probe, no filters, no
+    /// mode selection). Unresolved, the refused task re-runs the
+    /// single-work journey and refuses again, every time.
+    ///
     /// Returns the registered files plus the outcome facts on success;
     /// the mapped [`PipelineError`] on failure.
-    async fn execute(
+    async fn execute_single(
         &self,
         run_id: RunId,
-        url: &str,
+        target: &ParsedTarget,
     ) -> Result<(Vec<StoredFile>, WorkOutcome), PipelineError> {
-        // — 解析 —
-        self.set_phase(run_id, WorkStatus::Parsing);
-        let target = self.registry.parse_url(url).await?;
-        self.hub.update(run_id, |run| {
-            run.parsed = Some(ParsedTargetDto::of(&target))
-        });
-        // T 2.1: the parse resolves the persistent intent's target —
-        // the task row keeps the identity (target kind, platform, work
-        // or author id) the run discovered.
-        self.ledger.resolve_target(&target).await?;
-        // The M1 pipeline runs single works only: a link that parses to
-        // any listing kind (an author homepage, …) is refused — the
-        // batch variants land with Phase 2.
+        // The single-work guard, BEFORE the resolution (see the module
+        // docs above).
         if target.kind != TargetKind::SingleWork {
             return Err(PipelineError::UnsupportedTarget {
                 platform: target.platform,
                 kind: target.kind,
             });
         }
-        let TargetRef::Work { work_id } = target.reference else {
+        let TargetRef::Work { work_id } = &target.reference else {
             return Err(PipelineError::UnsupportedTarget {
                 platform: target.platform,
                 kind: target.kind,
             });
         };
+        // T 2.1: the parse resolves the persistent intent's target —
+        // the task row keeps the identity (target kind, platform, work
+        // or author id) the run discovered. First resolution wins: a
+        // list task created with its selected mode (T 2.2
+        // `create_list_task`) keeps that mode — a homepage re-parse
+        // never clobbers the J2 tab choice.
+        self.ledger.resolve_target(target).await?;
         // T 2.1: the discovered work is the run's item — one row,
         // retried in place (重试不新建 Run). The item enters
         // `fetching_meta` before the collection starts.
@@ -290,15 +337,19 @@ impl SingleWorkPipeline {
             .item_discovered(target.platform.as_str(), work_id.as_str())
             .await?;
         self.ledger.item_started().await?;
-        self.execute_item(run_id, target.platform.as_str(), &work_id)
+        self.execute_item(run_id, target.platform.as_str(), work_id)
             .await
     }
 
     /// One item's execution (采集 → 命名 → 下载 → 登记) — the unit the
-    /// run path enters after discovery and the retry path re-enters
-    /// after the backjump. Both callers leave the item `fetching_meta`;
-    /// the item moves to `downloading` once the plan is built.
-    async fn execute_item(
+    /// single-work path enters after discovery, the retry path
+    /// re-enters after the backjump, and **the T 2.2 batch listing
+    /// pipeline drives per discovered work** ([`super::listing`]
+    /// constructs one pipeline per item with a preset ledger — the
+    /// exact shape the retry path uses). Both callers leave the item
+    /// `fetching_meta`; the item moves to `downloading` once the plan
+    /// is built.
+    pub(crate) async fn execute_item(
         &self,
         run_id: RunId,
         platform: &str,
@@ -327,7 +378,7 @@ impl SingleWorkPipeline {
             author_style: AuthorDirStyle::default(),
             group_by_mode: true,
         })?;
-        let work_dir = naming.work_dir(&name_input(&meta))?;
+        let work_dir = naming.work_dir(&name_input(&meta, self.mode))?;
         tokio::fs::create_dir_all(&work_dir.full_path)
             .await
             .map_err(|source| {
@@ -477,7 +528,7 @@ impl SingleWorkPipeline {
         actual_quality: Option<String>,
         watermarked: bool,
     ) -> Result<RegisterOutcome, PipelineError> {
-        let input = register_input(meta, files, actual_quality, watermarked);
+        let input = register_input(meta, files, actual_quality, watermarked, self.mode);
         let library = Arc::clone(&self.library);
         tokio::task::spawn_blocking(move || library.register_work(&input))
             .await
@@ -835,12 +886,29 @@ fn url_extension(url: &str, fallback: &str) -> String {
 // WorkMeta → NameInput / RegisterInput (the boundary mappings this task owns)
 // ---------------------------------------------------------------------------
 
+/// The target kind → mode-layer mapping (T 2.2): which list a run
+/// collects from — the single-work journey and the posts listing (its
+/// 合集/音乐页 variants) land in `post`, the behavior listings in
+/// `like` / `collect` (UL #20 ListMode). The Phase 3 account kinds map
+/// onto the behavior modes; the fallback for anything unlistable is
+/// the posts layer.
+pub(crate) fn list_mode_of(kind: TargetKind) -> ListMode {
+    match kind {
+        TargetKind::AuthorLikes | TargetKind::MyLikes => ListMode::Like,
+        TargetKind::AuthorCollections | TargetKind::MyCollections => ListMode::Collect,
+        TargetKind::SingleWork | TargetKind::AuthorPosts | TargetKind::FollowingSelection => {
+            ListMode::Post
+        }
+    }
+}
+
 /// `WorkMeta` → `NameInput` (the T 1.6 boundary): the platform
 /// contract's vocabulary mapped onto the naming engine's. A single-work
-/// download lands in the `post` mode layer; the fallback date is pinned
-/// to the download date for works whose publish time is missing or
-/// unusable.
-fn name_input(meta: &WorkMeta) -> NameInput {
+/// download lands in the `post` mode layer; a batch run lands in its
+/// listing's mode (T 2.2: 点赞 → `like`, 收藏夹 → `collect`); the
+/// fallback date is pinned to the download date for works whose publish
+/// time is missing or unusable.
+fn name_input(meta: &WorkMeta, mode: ListMode) -> NameInput {
     NameInput {
         platform: meta.platform.as_str().to_owned(),
         work_id: meta.work_id.as_str().to_owned(),
@@ -850,7 +918,7 @@ fn name_input(meta: &WorkMeta) -> NameInput {
         published_at: meta.published_at,
         fallback_date: Some(Local::now().date_naive()),
         work_kind: work_kind(meta.work_type),
-        mode: ListMode::Post,
+        mode,
     }
 }
 
@@ -859,11 +927,14 @@ fn name_input(meta: &WorkMeta) -> NameInput {
 /// retained on the entry (原始 JSON 留存审计) and the download facts —
 /// the tier actually served (FR-DL-09-A2) and the aggregated watermark
 /// mark (FR-DL-10-A2) — carried into the registration (migration 003).
+/// The mode column records the listing the work was collected from
+/// (T 2.2), matching the directory layer it landed in.
 fn register_input(
     meta: &WorkMeta,
     files: Vec<RegisterFile>,
     actual_quality: Option<String>,
     watermarked: bool,
+    mode: ListMode,
 ) -> RegisterInput {
     RegisterInput {
         platform: meta.platform.as_str().to_owned(),
@@ -874,7 +945,7 @@ fn register_input(
         description: meta.description.clone(),
         published_at: meta.published_at,
         media_type: work_kind(meta.work_type),
-        mode: Some(ListMode::Post),
+        mode: Some(mode),
         account_id: None,
         run_id: None,
         raw_json: meta

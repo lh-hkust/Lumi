@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { PreviewCard, WorkRunSnapshot } from "@/lib/acquisition";
+import { freshInstallOptions, type PreviewCard, type WorkRunSnapshot } from "@/lib/acquisition";
 import {
   formatBytes,
   initialJourneyState,
@@ -22,11 +22,7 @@ import {
 
 /** A fresh-install options state. */
 function state(): JourneyState {
-  return initialJourneyState({
-    switches: { video: true, cover: false, music: false, avatar: false, metadata_json: false },
-    quality: "highest",
-    naming_template: "{date}_{title}_{id}",
-  });
+  return initialJourneyState(freshInstallOptions());
 }
 
 /** Drives the reducer through a scenario, returning the final state. */
@@ -59,16 +55,14 @@ function snapshot(
   return {
     run_id: runId,
     url,
-    options: {
-      switches: { video: true, cover: false, music: false, avatar: false, metadata_json: false },
-      quality: "highest",
-      naming_template: "{date}_{title}_{id}",
-    },
+    options: freshInstallOptions(),
     parsed: {
       platform: "douyin",
       kind: "single_work",
       work_id: "7123456789012345678",
       author_id: null,
+      list_id: null,
+      variant: null,
     },
     status,
     outcome: null,
@@ -196,6 +190,7 @@ describe("J1 step 2b: the config drawer", () => {
           switches: { video: true, cover: true, music: false, avatar: false, metadata_json: false },
           quality: "720p",
           naming_template: "{id}_{title}",
+          listing: { max_works: null, since: null, until: null },
         },
       },
       {

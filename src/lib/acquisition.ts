@@ -73,12 +73,24 @@ export interface ContentSwitches {
   metadata_json: boolean;
 }
 
+/** The batch listing filters (T 2.2): the J2 drawer's count cap and time window. */
+export interface ListingFilters {
+  /** Stop discovery after this many in-scope works; `null` — no cap. */
+  max_works: number | null;
+  /** Keep works published at/after this Unix time; `null` — no bound. */
+  since: number | null;
+  /** Keep works published at/before this Unix time; `null` — no bound. */
+  until: number | null;
+}
+
 /** The download options snapshot (FR-DL-08/09) — IPC shape. */
 export interface DownloadOptions {
   switches: ContentSwitches;
   /** `"highest"` or a named tier label (e.g. `"1080p"`). */
   quality: string;
   naming_template: string;
+  /** The batch listing filters (T 2.2); defaults to "no filters". */
+  listing: ListingFilters;
 }
 
 /** The fresh-install defaults (FR-DL-08-A1), mirrored from Rust. */
@@ -87,6 +99,7 @@ export function freshInstallOptions(): DownloadOptions {
     switches: { video: true, cover: false, music: false, avatar: false, metadata_json: false },
     quality: "highest",
     naming_template: "{date}_{title}_{id}",
+    listing: { max_works: null, since: null, until: null },
   };
 }
 
@@ -119,6 +132,10 @@ export interface ParsedTargetDto {
   kind: string;
   work_id: string | null;
   author_id: string | null;
+  /** The listing identity for collection/music-page variant links (T 2.2). */
+  list_id: string | null;
+  /** The variant's stable code (`collection` / `music_page`), when any. */
+  variant: string | null;
 }
 
 /** What the completed download produced. */

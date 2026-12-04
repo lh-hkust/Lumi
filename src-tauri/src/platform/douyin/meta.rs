@@ -161,7 +161,7 @@ const MAX_APP_DEVICE_ATTEMPTS: usize = 2;
 /// defaults (`DouyinAPIClient.headers`). The user agent is the one the URL
 /// parser's expansion client already carries (the reference pool's Windows
 /// entry) — signing and sending must use the same bytes.
-const WEB_HEADERS: [(&str, &str); 4] = [
+pub(super) const WEB_HEADERS: [(&str, &str); 4] = [
     ("Referer", "https://www.douyin.com/?recommend=1"),
     ("Accept", "*/*"),
     ("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7"),
@@ -181,16 +181,16 @@ const APP_SDK_HEADERS: [(&str, &str); 2] =
 /// msToken parameter (cookie value or the T 1.2 fallback), the uifid for
 /// the gate signature (`UIFID_TEMP`/`UIFID`), the verify-fp cookie value
 /// (`s_v_web_id`), and the raw Cookie header riding the request.
-struct WebSession {
+pub(super) struct WebSession {
     ms_token: String,
-    uifid: String,
+    pub(super) uifid: String,
     verify_fp: String,
-    cookie_header: Option<String>,
+    pub(super) cookie_header: Option<String>,
 }
 
 impl WebSession {
     /// Derives the web-chain inputs from an optional session's cookies.
-    fn from_session(session: Option<&AdapterSession>) -> Self {
+    pub(super) fn from_session(session: Option<&AdapterSession>) -> Self {
         let cookies = session
             .map(|session| parse_cookie_header(session.as_cookie_header()))
             .unwrap_or_default();
@@ -451,7 +451,19 @@ fn sign_web_detail_url(
     ];
     let query = encode_query(&params);
     let unsigned = format!("{WEB_DETAIL_ENDPOINT}?{query}");
+    sign_web_query(unsigned, &query, config, web)
+}
 
+/// The web signing tail shared by the detail and listing chains (T 2.2
+/// `list.rs` reuses it): a_bogus first, X-Bogus as the fallback signer
+/// (reference `build_signed_path`), then the Argus gate signature last
+/// when a uifid cookie exists.
+pub(super) fn sign_web_query(
+    unsigned: String,
+    query: &str,
+    config: &SignConfig,
+    web: &WebSession,
+) -> Result<String, super::sign::SignError> {
     // a_bogus first, X-Bogus as the fallback signer (reference
     // `build_signed_path`). Both fail only on config/UA anomalies; the
     // caller turns that into the App fallback.
@@ -459,7 +471,7 @@ fn sign_web_detail_url(
     let now = now_millis();
     let fingerprint = browser_fingerprint(&mut rng);
     let abogus_request = ABogusRequest {
-        params: &query,
+        params: query,
         body: "",
         user_agent: super::url::DESKTOP_USER_AGENT,
         fingerprint: &fingerprint,
@@ -823,7 +835,7 @@ fn app_version_code(version_name: &str) -> i64 {
 /// Normalizes a raw `aweme_detail` object (web or App chain — both share the
 /// field shapes, the reference reuses the same downloader code path) into
 /// [`WorkMeta`], refusing paid/DRM content first (合规红线).
-fn normalize_detail(detail: &Value, work_id: &WorkId) -> Result<WorkMeta, AdapterError> {
+pub(super) fn normalize_detail(detail: &Value, work_id: &WorkId) -> Result<WorkMeta, AdapterError> {
     // Paid content: `charge_info.is_charge_content` — free works carry the
     // field as null entirely (reference `utils/paid_content.py`). Refused
     // regardless of `has_paid` (module doc).
@@ -901,7 +913,7 @@ fn normalize_detail(detail: &Value, work_id: &WorkId) -> Result<WorkMeta, Adapte
 
 /// Attaches the audit payload to a normalized work — the collected detail
 /// response body, scrubbed. The payload stays opaque from here on.
-fn with_audit(mut meta: WorkMeta, raw_body: &str) -> WorkMeta {
+pub(super) fn with_audit(mut meta: WorkMeta, raw_body: &str) -> WorkMeta {
     meta.raw_json = Some(AuditPayload::new(redact(raw_body)));
     meta
 }
@@ -1204,7 +1216,7 @@ fn first_url(source: &Value) -> Option<String> {
 
 /// The reference's login-required rule (`_is_login_required`): status code
 /// 2483, or the unambiguous message markers.
-fn is_login_required(data: &Value) -> bool {
+pub(super) fn is_login_required(data: &Value) -> bool {
     if data["status_code"].as_i64() == Some(LOGIN_REQUIRED_STATUS_CODE) {
         return true;
     }
@@ -1222,7 +1234,7 @@ fn filter_reason(data: &Value) -> Option<String> {
 }
 
 /// The server's `Retry-After` hint, in seconds, when it reports one.
-fn retry_after_hint(response: &reqwest::Response) -> Option<Duration> {
+pub(super) fn retry_after_hint(response: &reqwest::Response) -> Option<Duration> {
     let seconds = response
         .headers()
         .get("Retry-After")?
@@ -1238,7 +1250,7 @@ fn retry_after_hint(response: &reqwest::Response) -> Option<Duration> {
 /// they map to different contract errors: a stream that breaks mid-body
 /// is transport ([`AdapterError::Network`]), while a body above the cap
 /// is a request-shape refusal ([`AdapterError::SignFailure`]).
-enum BodyRead {
+pub(super) enum BodyRead {
     /// The body, read whole.
     Complete(Vec<u8>),
     /// The body exceeded the read cap.
@@ -1249,7 +1261,7 @@ enum BodyRead {
 
 /// Reads a response body up to `cap` bytes (reference `_read_capped` — a
 /// runaway body never enters memory whole).
-async fn read_body_capped(response: reqwest::Response, cap: usize) -> BodyRead {
+pub(super) async fn read_body_capped(response: reqwest::Response, cap: usize) -> BodyRead {
     let mut response = response;
     let mut received = Vec::new();
     loop {
@@ -1298,7 +1310,7 @@ fn cookie_value<'a>(cookies: &'a [(String, String)], name: &str) -> Option<&'a s
 
 /// Percent-encodes query pairs the way Python's `urlencode` does (the
 /// reference's serializer): `k=v` joined with `&`, spaces as `+`.
-fn encode_query(pairs: &[(&str, &str)]) -> String {
+pub(super) fn encode_query(pairs: &[(&str, &str)]) -> String {
     let mut serializer = url::form_urlencoded::Serializer::new(String::new());
     for (name, value) in pairs {
         serializer.append_pair(name, value);
@@ -1364,14 +1376,14 @@ fn khronos_u32(khronos: u64) -> u32 {
     u32::try_from(khronos).unwrap_or_default()
 }
 
-fn network_error(detail: &str) -> AdapterError {
+pub(super) fn network_error(detail: &str) -> AdapterError {
     AdapterError::Network {
         platform: PLATFORM,
         detail: detail.to_owned(),
     }
 }
 
-fn sign_failure_str(detail: &str) -> AdapterError {
+pub(super) fn sign_failure_str(detail: &str) -> AdapterError {
     AdapterError::SignFailure {
         platform: PLATFORM,
         detail: detail.to_owned(),

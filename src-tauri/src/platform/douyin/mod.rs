@@ -3,8 +3,7 @@
 //! T 1.3 landed the URL parser ([`url`] module, FR-DL-01 识别): six link
 //! shapes — share short links (302 expansion), videos, galleries (note),
 //! user homepages, collections, music pages — recognized into
-//! [`ParsedTarget`] targets or the standard adapter errors (the
-//! collection/music-page M1 口径 lives in the [`url`] module doc).
+//! [`ParsedTarget`] targets or the standard adapter errors.
 //!
 //! T 1.4 lands work metadata collection ([`meta`] module, FR-DL-01 采集 +
 //! FR-DL-10/11): the web detail endpoint first with the a_bogus/X-Bogus
@@ -13,10 +12,17 @@
 //! and DRM/restricted content refused on sight, watermark-first media
 //! candidates, and the scrubbed detail response retained for audit.
 //!
-//! The paged listings (Phase 2, J2) follow; until then the capability
-//! declaration stays trimmed to the single-work link (FR-DL-01's M1
-//! scope), and no app wiring registers this adapter anywhere.
+//! T 2.2 lands the paged listings ([`list`] module, FR-DL-02/03/04 + the
+//! 合集/音乐页 variants): the three author listing calibers (posts /
+//! likes / collections) and the variant listings over the same signed
+//! web chain, the ordering calibers preserved, the J2-E2 visibility
+//! signal translated to `TargetNotPublic`. Endpoint behaviors the
+//! reference does not pin are ASSUMPTION-flagged in the [`list`] module
+//! doc; acceptance is mock contract-driven (the delivery workflow's
+//! rule), real chains verify at L5. No app wiring registers this
+//! adapter yet — the M2 UI tasks (T 2.6) add the registration.
 
+pub mod list;
 pub mod meta;
 pub mod sign;
 pub mod url;
@@ -33,10 +39,11 @@ use async_trait::async_trait;
 /// The douyin platform id (UL #18).
 pub const PLATFORM: PlatformId = PlatformId::new("douyin");
 
-/// The douyin adapter (T 1.3 — URL parsing; T 1.4 — work metadata). Parsing
-/// is stateless and IO-free except short-link expansion; metadata
-/// collection (T 1.4) rides the same injected client, and signing
-/// parameters belong to the sign engine's `sign_config.toml`, never here.
+/// The douyin adapter (T 1.3 — URL parsing; T 1.4 — work metadata; T 2.2
+/// — paged listings). Parsing is stateless and IO-free except short-link
+/// expansion; metadata collection and listings ride the same injected
+/// client, and signing parameters belong to the sign engine's
+/// `sign_config.toml`, never here.
 pub struct DouyinAdapter {
     capabilities: CapabilityFlags,
     parser: UrlParser,
@@ -57,7 +64,7 @@ impl DouyinAdapter {
     /// the douyin hosts onto a local mock server through it).
     pub fn with_client(client: reqwest::Client) -> Self {
         Self {
-            capabilities: m1_capabilities(),
+            capabilities: listing_capabilities(),
             parser: UrlParser::with_client(client.clone()),
             client,
         }
@@ -70,17 +77,18 @@ impl Default for DouyinAdapter {
     }
 }
 
-/// The M1 capability declaration: the single-work link only. The parser
-/// already yields `author_posts` targets from user-homepage links
-/// (FR-PL-01-A1), but batch listing is Phase 2 (FR-DL-02 / J2) and
-/// `list_page` is not implemented yet — the flags widen together with
-/// that work, so a pipeline gating on them never reaches a stub. Work
-/// metadata for `single_work` is implemented (T 1.4, the [`meta`]
-/// module); no wiring registers this adapter yet, so the declaration is
-/// still only exercised by the test suites.
-fn m1_capabilities() -> CapabilityFlags {
+/// The M2 capability declaration (T 2.2): the single-work link plus the
+/// three author listing kinds — the J2 mode tabs the UI offers against
+/// douyin. The `my_*` account kinds stay Phase 3 (they need the session
+/// work); the 合集/音乐页 variants ride `author_posts` semantics (the
+/// [`url`] module's classification note), so no separate flag exists
+/// for them.
+fn listing_capabilities() -> CapabilityFlags {
     CapabilityFlags {
         supports_single_work: true,
+        supports_author_posts: true,
+        supports_likes: true,
+        supports_collections: true,
         ..CapabilityFlags::default()
     }
 }
@@ -120,12 +128,17 @@ impl PlatformAdapter for DouyinAdapter {
 
     async fn list_page(
         &self,
-        _target: &ListRequest,
-        _cursor: Option<PageCursor>,
-        _session: Option<&AdapterSession>,
+        target: &ListRequest,
+        cursor: Option<PageCursor>,
+        session: Option<&AdapterSession>,
     ) -> Result<PageBatch, AdapterError> {
-        // Unreachable in M1: the capability declaration above trims every
-        // list kind away, and Phase 2 (J2) lands the real implementation.
-        panic!("douyin: paged listings land in Phase 2 (J2)")
+        // T 2.2 (FR-DL-02/03/04): the three calibers + the variants over
+        // the signed web chain — the [`list`] module doc holds the
+        // endpoint table and the ASSUMPTION ledger.
+        list::list_page(&self.client, target, cursor, session).await
     }
+
+    // probe_visibility: the trait's default (first page) is this
+    // adapter's probe — a listing that answers a page is visible; the
+    // TargetNotPublic translation (module doc) answers the J2-E2 greys.
 }

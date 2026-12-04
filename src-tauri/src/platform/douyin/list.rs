@@ -1,0 +1,360 @@
+//! Douyin paged listings (T 2.2, FR-DL-02/03/04): `list_page`'s real
+//! implementation behind the adapter's [`PlatformAdapter`] entry point —
+//! the three author listing calibers plus the 合集/音乐页 variants.
+//!
+//! # Endpoints (the ASSUMPTION ledger)
+//!
+//! Every endpoint rides the web chain's exact request shape — the
+//! a_bogus/X-Bogus signature, the Argus gate signature when a uifid
+//! cookie exists, the reference client's headers — the same machinery
+//! [`meta`] signs the detail endpoint with (`sign_web_query`, shared).
+//!
+//! | Listing | Endpoint | Notes |
+//! |---|---|---|
+//! | `author_posts` | `/aweme/v1/web/aweme/post/` | The reference's user-posts listing; `sec_user_id` + cursor. |
+//! | `author_likes` | `/aweme/v1/web/aweme/favorite/` | ASSUMPTION: the web favorite endpoint answers another author's *public* likes list for `sec_user_id`; the M2 scope (FR-DL-03) depends on 对方公开. |
+//! | `author_collections` | `/aweme/v1/web/aweme/collect/` | ASSUMPTION: no reference-backed public endpoint for another author's favorites; the collect family is the closest documented shape. Unverified until L5 — acceptance is mock-driven (the delivery workflow's rule). |
+//! | 合集 variant | `/aweme/v1/web/mix/aweme/` | The mix listing (`mix_id` + cursor). |
+//! | 音乐页 variant | `/aweme/v1/web/music/aweme/` | ASSUMPTION: the music page's works listing (`music_id` + cursor). |
+//!
+//! # Response translation (防腐层)
+//!
+//! `status_code == 0` + `aweme_list` → the page's works, each through
+//! [`meta::normalize_detail`] (paid/DRM refusals degrade to an
+//! identity-only stub — the listing page itself must never fail because
+//! one of its works is paid; the item's own metadata fetch refuses it
+//! properly, FR-DL-11); `has_more`/`max_cursor` → the continuation
+//! cursor. Failures: 429 → [`AdapterError::RateLimited`] (with the
+//! server's hint), transport → [`AdapterError::Network`], and every
+//! other answered-but-unusable outcome (403/5xx, empty or non-JSON
+//! body, `status_code != 0`) → [`AdapterError::SignFailure`] —
+//! ERR-01's retryable bucket, the engine's wait-retry loop's fuel.
+//! ASSUMPTION: unlike the detail chain, listings have **no App-API
+//! fallback** in T 2.2 (the X-Gorgon listing chain is future work; a
+//! dead web listing retries rather than fails over).
+//!
+//! The visibility signal (J2-E2 / FR-DL-03-A1): ASSUMPTION — a hidden
+//! likes/collect listing answers `status_code != 0` with no
+//! `aweme_list`, which this adapter reports as
+//! [`AdapterError::TargetNotPublic`] for those kinds; the same shape on
+//! the posts listing stays the generic `SignFailure` (a public posts
+//! list cannot be hidden — it is the author's homepage itself). The
+//! default `probe_visibility` (first page) rides this translation.
+//!
+//! # Ordering caliber (口径)
+//!
+//! The endpoints answer their platform's own listing order — posts by
+//! publish time descending, favorite/collect by behavior time
+//! descending — preserved verbatim into the [`PageBatch`] (the
+//! contract's ordering note; the engine never re-sorts).
+
+use serde_json::Value;
+
+use super::meta::{
+    encode_query, is_login_required, network_error, normalize_detail, retry_after_hint,
+    sign_failure_str, sign_web_query, with_audit, BodyRead, WebSession, WEB_HEADERS,
+};
+use super::sign::config::SignConfig;
+use super::PLATFORM;
+use crate::platform::contract::{
+    AdapterError, AdapterSession, AuthorId, AuthorMeta, ListRequest, ListingVariant, PageBatch,
+    PageCursor, WorkId, WorkMeta, WorkType,
+};
+
+/// The author-posts listing endpoint (reference `get_user_post_videos`).
+const POST_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/aweme/post/";
+
+/// ASSUMPTION (module doc): the web favorite endpoint answers another
+/// author's public likes list.
+const FAVORITE_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/aweme/favorite/";
+
+/// ASSUMPTION (module doc): the collect family is the closest documented
+/// shape for another author's public favorites listing.
+const COLLECT_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/aweme/collect/";
+
+/// The 合集 (mix) listing endpoint.
+const MIX_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/mix/aweme/";
+
+/// ASSUMPTION (module doc): the music page's works listing endpoint.
+const MUSIC_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/music/aweme/";
+
+/// The page size every listing requests (the reference's count).
+const PAGE_SIZE: i64 = 20;
+
+/// Listing response body cap (the detail chain's budget — a page of 20
+/// awemes is well under it).
+const LIST_BODY_CAP: usize = 4 * 1024 * 1024;
+
+/// Which listing the request walks, and the identity it keys on.
+enum ListingRoute {
+    /// The author's posts/likes/collections listing (`sec_user_id`).
+    Author {
+        /// The endpoint the caliber pages.
+        endpoint: &'static str,
+        /// The author's sec_uid.
+        sec_uid: AuthorId,
+        /// Whether a refused answer (status_code != 0, no list) reports
+        /// `TargetNotPublic` — the hidden-list signal (module doc).
+        hidden_means_not_public: bool,
+    },
+    /// A 合集/音乐页 variant listing (the page's own id).
+    Variant {
+        /// Which variant page (module doc's endpoint table).
+        variant: ListingVariant,
+        /// The page's id (mix/collection or music id).
+        list_id: String,
+    },
+}
+
+/// Collects one page of a douyin listing (module doc: endpoints,
+/// translation, ordering). `cursor` is `None` for the first page.
+pub(crate) async fn list_page(
+    client: &reqwest::Client,
+    target: &ListRequest,
+    cursor: Option<PageCursor>,
+    session: Option<&AdapterSession>,
+) -> Result<PageBatch, AdapterError> {
+    let route = route_of(target)?;
+    let config = SignConfig::load_default()
+        .map_err(|error| sign_failure_str(&format!("the sign config failed to load: {error}")))?;
+    let web = WebSession::from_session(session);
+
+    // — the request: the shared web param table plus the listing's own
+    //   key params, signed exactly like the detail chain —
+    let max_cursor = cursor
+        .as_ref()
+        .map(|cursor| cursor.as_str().to_owned())
+        .unwrap_or_else(|| "0".to_owned());
+    let (endpoint, key_params, hidden_means_not_public) = match &route {
+        ListingRoute::Author {
+            endpoint,
+            sec_uid,
+            hidden_means_not_public,
+        } => (
+            *endpoint,
+            vec![
+                ("sec_user_id".to_owned(), sec_uid.as_str().to_owned()),
+                ("max_cursor".to_owned(), max_cursor.clone()),
+                ("count".to_owned(), PAGE_SIZE.to_string()),
+            ],
+            *hidden_means_not_public,
+        ),
+        ListingRoute::Variant { variant, list_id } => {
+            let (endpoint, key) = match variant {
+                ListingVariant::Collection => (MIX_ENDPOINT, "mix_id"),
+                ListingVariant::MusicPage => (MUSIC_ENDPOINT, "music_id"),
+            };
+            (
+                endpoint,
+                vec![
+                    (key.to_owned(), list_id.clone()),
+                    ("cursor".to_owned(), max_cursor.clone()),
+                    ("count".to_owned(), PAGE_SIZE.to_string()),
+                ],
+                false,
+            )
+        }
+    };
+    let mut params: Vec<(String, String)> = web_param_table()
+        .into_iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    params.extend(key_params);
+    let pairs: Vec<(&str, &str)> = params
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let query = encode_query(&pairs);
+    let unsigned = format!("{endpoint}?{query}");
+    let signed = sign_web_query(unsigned, &query, &config, &web)
+        .map_err(|error| sign_failure_str(&format!("the listing sign failed: {error}")))?;
+
+    let mut request = client.get(&signed);
+    for (name, value) in WEB_HEADERS {
+        request = request.header(name, value);
+    }
+    if let Some(cookie_header) = web.cookie_header.as_deref() {
+        request = request.header("Cookie", cookie_header);
+    }
+    if !web.uifid.is_empty() {
+        request = request.header("uifid", web.uifid.as_str());
+    }
+    let response = request
+        .send()
+        .await
+        .map_err(|error| network_error(&error.to_string()))?;
+
+    let status = response.status().as_u16();
+    if status == 429 {
+        return Err(AdapterError::RateLimited {
+            platform: PLATFORM,
+            retry_after: retry_after_hint(&response),
+        });
+    }
+    if status != 200 {
+        // ASSUMPTION (module doc): no App fallback for listings — the
+        // retryable sign family (ERR-01) carries 403/5xx.
+        return Err(sign_failure_str(&format!(
+            "the listing endpoint answered {status}"
+        )));
+    }
+    let body = match super::meta::read_body_capped(response, LIST_BODY_CAP).await {
+        BodyRead::Complete(body) => body,
+        BodyRead::TooLarge | BodyRead::Transport => {
+            return Err(sign_failure_str("the listing body was unreadable"))
+        }
+    };
+    let data: Value = match serde_json::from_slice::<Value>(&body) {
+        Ok(data) if data.is_object() => data,
+        _ => return Err(sign_failure_str("the listing answered non-JSON")),
+    };
+
+    if is_login_required(&data) {
+        return Err(AdapterError::LoginExpired { platform: PLATFORM });
+    }
+
+    // The visibility signal (module doc): a refused likes/collect
+    // listing reports TargetNotPublic.
+    let status_code = data["status_code"].as_i64().unwrap_or(0);
+    if status_code != 0 {
+        if hidden_means_not_public && !data["aweme_list"].is_array() {
+            return Err(AdapterError::TargetNotPublic {
+                platform: PLATFORM,
+                kind: target.kind,
+            });
+        }
+        return Err(sign_failure_str(&format!(
+            "the listing answered status_code {status_code}"
+        )));
+    }
+
+    let items = data["aweme_list"]
+        .as_array()
+        .map(|awemes| awemes.iter().map(listing_work).collect())
+        .unwrap_or_default();
+    let has_more =
+        data["has_more"].as_i64().unwrap_or(0) != 0 || data["has_more"].as_bool().unwrap_or(false);
+    let next_cursor =
+        has_more.then(|| PageCursor::new(data["max_cursor"].as_i64().unwrap_or(0).to_string()));
+    Ok(PageBatch { items, next_cursor })
+}
+
+/// The route one listing request walks (module doc's endpoint table).
+fn route_of(target: &ListRequest) -> Result<ListingRoute, AdapterError> {
+    if let Some(listing) = &target.variant {
+        return Ok(ListingRoute::Variant {
+            variant: listing.variant,
+            list_id: listing.list_id.as_str().to_owned(),
+        });
+    }
+    let Some(sec_uid) = target.author_id.as_ref() else {
+        // Account-bound listings (`my_*` kinds) are Phase 3's session
+        // work; the M2 adapter pages author listings only.
+        return Err(AdapterError::UnsupportedLink {
+            url: target.kind.code().to_owned(),
+        });
+    };
+    match target.kind {
+        crate::platform::contract::TargetKind::AuthorPosts => Ok(ListingRoute::Author {
+            endpoint: POST_ENDPOINT,
+            sec_uid: sec_uid.clone(),
+            hidden_means_not_public: false,
+        }),
+        crate::platform::contract::TargetKind::AuthorLikes => Ok(ListingRoute::Author {
+            endpoint: FAVORITE_ENDPOINT,
+            sec_uid: sec_uid.clone(),
+            hidden_means_not_public: true,
+        }),
+        crate::platform::contract::TargetKind::AuthorCollections => Ok(ListingRoute::Author {
+            endpoint: COLLECT_ENDPOINT,
+            sec_uid: sec_uid.clone(),
+            hidden_means_not_public: true,
+        }),
+        other => Err(AdapterError::UnsupportedLink {
+            url: other.code().to_owned(),
+        }),
+    }
+}
+
+/// One listing entry → the standard [`WorkMeta`]: the full normalization
+/// when the aweme is collectable, an identity-only stub when it is paid
+/// or DRM-restricted (module doc — the item's own fetch refuses it, so
+/// the refusal lands on the item, never on the page). The audit payload
+/// is the entry's own JSON (the mock contract's documented listing
+/// granularity).
+fn listing_work(aweme: &Value) -> WorkMeta {
+    let work_id = WorkId::new(
+        aweme["aweme_id"]
+            .as_str()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or_default(),
+    );
+    match normalize_detail(aweme, &work_id) {
+        Ok(meta) => with_audit(meta, &aweme.to_string()),
+        Err(error) => {
+            // Paid/DRM entries (and any other per-entry normalization
+            // fault) cannot fail the page: the identity stub keeps the
+            // walk alive, and the item's own fetch surfaces the refusal
+            // (FR-DL-11 lands on the item, never on the page).
+            tracing::debug!(
+                work_id = %work_id,
+                code = error.code(),
+                "a listing entry refused to normalize; the item's own fetch owns the refusal"
+            );
+            let author = &aweme["author"];
+            WorkMeta {
+                platform: PLATFORM,
+                work_id,
+                work_type: WorkType::Video,
+                author: AuthorMeta {
+                    author_id: crate::platform::contract::AuthorId::new(
+                        author["sec_uid"].as_str().unwrap_or_default(),
+                    ),
+                    nickname: author["nickname"].as_str().unwrap_or("unknown").to_owned(),
+                    avatar_url: None,
+                },
+                title: None,
+                description: None,
+                cover_url: None,
+                published_at: aweme["create_time"].as_i64(),
+                media: Vec::new(),
+                raw_json: None,
+            }
+        }
+    }
+}
+
+/// The web param table every listing shares (the detail chain's table
+/// minus `aweme_id`, plus the browser fingerprint block the reference's
+/// listing clients send).
+fn web_param_table() -> Vec<(&'static str, &'static str)> {
+    vec![
+        ("device_platform", "webapp"),
+        ("aid", "6383"),
+        ("channel", "channel_pc_web"),
+        ("update_version_code", "170400"),
+        ("pc_client_type", "1"),
+        ("pc_libra_divert", "Windows"),
+        ("version_code", "290100"),
+        ("version_name", "29.1.0"),
+        ("cookie_enabled", "true"),
+        ("screen_width", "1536"),
+        ("screen_height", "864"),
+        ("browser_language", "zh-CN"),
+        ("browser_platform", "Win32"),
+        ("browser_name", "Chrome"),
+        ("browser_version", "139.0.0.0"),
+        ("browser_online", "true"),
+        ("engine_name", "Blink"),
+        ("engine_version", "139.0.0.0"),
+        ("os_name", "Windows"),
+        ("os_version", "10"),
+        ("cpu_core_num", "16"),
+        ("device_memory", "8"),
+        ("platform", "PC"),
+        ("downlink", "10"),
+        ("effective_type", "4g"),
+        ("round_trip_time", "200"),
+    ]
+}

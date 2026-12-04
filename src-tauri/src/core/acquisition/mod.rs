@@ -18,11 +18,18 @@
 //! Task/Run/Item model (state machines + persistence + the spawn/retry/
 //! cancel engine surface). The single-work execution now runs through
 //! the same pipeline — every J1 paste is one manual task, one run, one
-//! item — with TSK-02's task-level mutex enforced at spawn. The batch
-//! listing kinds (翻页), the concurrency gate, and the incremental
-//! cursor's behavior are the following tasks' scope (T 2.2–T 2.5).
+//! item — with TSK-02's task-level mutex enforced at spawn.
+//!
+//! T 2.2 lands the batch listing journey ([`listing`]): the three
+//! ListMode calibers' paged collection (作品/点赞/收藏夹, plus the
+//! 合集/音乐页 link variants), the batch run's execution path (翻页发现
+//! → 建 Item → the same per-item pipeline → Run 终态汇总), the listing
+//! filters (数量上限/时间范围), and the J2-E2 visibility probe. The
+//! concurrency gate and the incremental cursors are the following
+//! tasks' scope (T 2.3/T 2.5).
 
 pub mod error;
+pub mod listing;
 pub mod options;
 pub mod pipeline;
 pub mod preview;
@@ -30,8 +37,10 @@ pub mod state;
 pub mod task;
 
 pub use error::{DiskError, PipelineError, ALL_CODES};
+pub use listing::{ListingProbe, ModeProbe};
 pub use options::{
-    ContentSwitches, DownloadOptions, OptionsSource, QualityChoice, SettingsOptionsSource,
+    ContentSwitches, DownloadOptions, ListingFilters, OptionsSource, QualityChoice,
+    SettingsOptionsSource,
 };
 pub use preview::PreviewCard;
 pub use state::{

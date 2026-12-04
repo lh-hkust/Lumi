@@ -109,7 +109,8 @@ impl WorkStatus {
 
 /// The IPC-shaped projection of a parsed target (解析结果): which
 /// platform the link landed on, which target kind, and the identity it
-/// carries — the work id of a `single_work` link.
+/// carries — the work id of a `single_work` link, the author id of an
+/// author link, or the page id of a 合集/音乐页 variant link.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParsedTargetDto {
     /// The claiming platform's id (e.g. `douyin`).
@@ -120,24 +121,39 @@ pub struct ParsedTargetDto {
     pub work_id: Option<String>,
     /// The author id, when the link names an author.
     pub author_id: Option<String>,
+    /// The listing identity when the link names a J2 variant (T 2.2):
+    /// the collection/music page's id (the `author_id` slot stays empty
+    /// for variants — the identity is the page, not an author).
+    pub list_id: Option<String>,
+    /// The variant's stable code (`collection` / `music_page`) when the
+    /// link names a J2 variant; `None` for the plain shapes.
+    pub variant: Option<String>,
 }
 
 impl ParsedTargetDto {
     /// Projects a parsed target.
     pub fn of(target: &ParsedTarget) -> Self {
-        let (work_id, author_id) = match &target.reference {
+        let (work_id, author_id, list_id, variant) = match &target.reference {
             crate::platform::contract::TargetRef::Work { work_id } => {
-                (Some(work_id.as_str().to_owned()), None)
+                (Some(work_id.as_str().to_owned()), None, None, None)
             }
             crate::platform::contract::TargetRef::Author { author_id } => {
-                (None, Some(author_id.as_str().to_owned()))
+                (None, Some(author_id.as_str().to_owned()), None, None)
             }
+            crate::platform::contract::TargetRef::Listing { variant, list_id } => (
+                None,
+                None,
+                Some(list_id.as_str().to_owned()),
+                Some(variant.code().to_owned()),
+            ),
         };
         Self {
             platform: target.platform.to_string(),
             kind: target.kind.code().to_owned(),
             work_id,
             author_id,
+            list_id,
+            variant,
         }
     }
 }

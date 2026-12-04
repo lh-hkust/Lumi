@@ -45,7 +45,7 @@ use crate::core::acquisition::error::PipelineError;
 use crate::core::acquisition::options::DownloadOptions;
 use crate::core::acquisition::pipeline::SingleWorkPipeline;
 use crate::core::acquisition::state::{RunId, WorkEngine};
-use crate::platform::contract::{ParsedTarget, WorkId};
+use crate::platform::contract::{ParsedTarget, TargetKind, WorkId};
 
 use super::model::{
     judge_terminal, ItemId, ItemState, RunState, TaskId, TaskModelError, MAX_ITEM_RETRIES,
@@ -150,6 +150,65 @@ impl RunLedger {
             })
     }
 
+    /// A per-item ledger for the batch listing path (T 2.2): the same
+    /// store/task/run triple with the slot preset to one discovered
+    /// item — the item's transitions (`item_started` /
+    /// `item_downloading` / `item_terminal` / `fail_run`) address that
+    /// row, exactly the shape the retry path uses.
+    pub(crate) fn item_ledger(&self, item: ItemId) -> RunLedger {
+        RunLedger::with_item(Arc::clone(&self.store), self.task_id, self.run_id, item)
+    }
+
+    /// Discovers one work as the run's item (`pending`), idempotently —
+    /// the batch path's discovery entry. A work the run already
+    /// discovered (a retried page re-serving it, FR-DL-02-A1 条目零重复)
+    /// returns the standing row's id; the store's unique index backs the
+    /// idempotence either way.
+    pub(crate) async fn discover_item(
+        &self,
+        platform: &str,
+        work_id: &str,
+    ) -> Result<ItemId, TaskModelError> {
+        let store = Arc::clone(&self.store);
+        let run_id = self.run_id;
+        let platform = platform.to_owned();
+        let work_id = work_id.to_owned();
+        blocking(move || store.insert_item(run_id, &platform, &work_id)).await
+    }
+
+    /// The run-level block (§3.2's `failed`: Run 级阻断) for a listing
+    /// run: force-finishes the run `failed` with the code — 登录失效、
+    /// 目标不公开、翻页预算耗尽 — without touching any item's state (the
+    /// items keep the states they stopped at, mirroring a cancel's
+    /// freeze). A run with zero items reaches the same terminal through
+    /// the same edge.
+    pub(crate) async fn fail_run_level(&self, code: &str) -> Result<RunState, TaskModelError> {
+        let store = Arc::clone(&self.store);
+        let run_id = self.run_id;
+        let code = code.to_owned();
+        blocking(move || store.finish_run(run_id, RunState::Failed, Some(&code)))
+            .await
+            .map(|run| run.state)
+    }
+
+    /// The task's resolved target kind — the stored mode selection the
+    /// batch executor pages by (a homepage URL parses `author_posts`
+    /// regardless of the J2 tab the user picked; the task row carries
+    /// the choice). `None` until the first resolution.
+    pub(crate) async fn target_kind(&self) -> Result<Option<TargetKind>, TaskModelError> {
+        let store = Arc::clone(&self.store);
+        let task_id = self.task_id;
+        blocking(move || Ok(store.task(task_id)?.target.map(|target| target.kind))).await
+    }
+
+    /// The run's current row — the batch listing path's final hub
+    /// terminal maps from the judged state this reads.
+    pub(crate) async fn run_row(&self) -> Result<RunRecord, TaskModelError> {
+        let store = Arc::clone(&self.store);
+        let run_id = self.run_id;
+        blocking(move || store.run(run_id)).await
+    }
+
     /// `queued → running`: the executor picked the run up.
     pub(crate) async fn run_started(&self) -> Result<RunRecord, TaskModelError> {
         let store = Arc::clone(&self.store);
@@ -214,6 +273,24 @@ impl RunLedger {
         let store = Arc::clone(&self.store);
         let failure_code = failure_code.map(str::to_owned);
         blocking(move || store.transition_item(item, state, failure_code.as_deref())).await
+    }
+
+    /// Lands one **batch** item's failure (T 2.2): the item's terminal
+    /// transition with its failure code — deliberately **without** the
+    /// run judgment [`fail_run`](Self::fail_run) performs. A batch walk
+    /// judges once, at its end (the 汇总判定 over the whole discovered
+    /// set): a mid-walk judgment would close the run while pages
+    /// remain, flipping a still-walking run terminal and letting its
+    /// statistics be read half-walked.
+    pub(crate) async fn item_failed(
+        &self,
+        code: &str,
+        terminal: ItemState,
+    ) -> Result<ItemRecord, TaskModelError> {
+        let item = self.item_id()?;
+        let store = Arc::clone(&self.store);
+        let code = code.to_owned();
+        blocking(move || store.transition_item(item, terminal, Some(&code))).await
     }
 
     /// Lands a pipeline failure. An item-level failure transitions the
@@ -299,6 +376,39 @@ impl WorkEngine {
         blocking(move || store.insert_manual_task(&url, &options))
             .await
             .map_err(PipelineError::from)
+    }
+
+    /// Persists a manual *listing* task (T 2.2, J2 step 4) with its
+    /// target resolved at creation: the parsed link's identity plus the
+    /// mode the user selected — the tab choice lives in the task row,
+    /// because the URL alone carries no mode (a homepage parses
+    /// `author_posts` whatever the J2 tab). The T 2.6 creation flow
+    /// parses the pasted link, substitutes the selected kind onto the
+    /// target, and hands it here; the first `spawn_run` pages the
+    /// stored kind (see [`RunLedger::target_kind`]).
+    ///
+    /// The options snapshot freezes exactly like [`Self::create_manual_task`]'s
+    /// (UL #10); the listing filters (数量上限/时间范围) ride inside it.
+    pub async fn create_list_task(
+        &self,
+        url: &str,
+        target: &ParsedTarget,
+        options: &DownloadOptions,
+    ) -> Result<TaskId, PipelineError> {
+        let store = Arc::clone(&self.tasks);
+        let url = url.to_owned();
+        let target = target.clone();
+        let options = options.clone();
+        blocking(move || {
+            let task_id = store.insert_manual_task(&url, &options)?;
+            // The creation-time resolution: the task row carries the
+            // selected mode from the start (first resolution wins —
+            // later runs' parses never overwrite it).
+            store.resolve_task_target(task_id, &target)?;
+            Ok(task_id)
+        })
+        .await
+        .map_err(PipelineError::from)
     }
 
     /// Starts one single-work run (the pipeline entry, J1).
@@ -461,6 +571,14 @@ impl WorkEngine {
         self.hub
             .insert(run.id, &task.source_url, task.options.clone());
         let work_id = WorkId::new(item.work_id.clone());
+        // The re-execution keeps the task's mode layer (T 2.2): the
+        // resolved kind drives it; an unresolved target (the run that
+        // discovered the item parsed first — unreachable here, since
+        // that parse resolves) falls back to the posts layer.
+        let kind = task
+            .target
+            .map(|target| target.kind)
+            .unwrap_or(TargetKind::AuthorPosts);
         self.spawn_retry_executor(
             run.task_id,
             run.id,
@@ -468,6 +586,7 @@ impl WorkEngine {
             item.platform.clone(),
             work_id,
             task.options,
+            kind,
         );
         Ok(run.id)
     }
@@ -584,6 +703,12 @@ impl WorkEngine {
             options,
             ledger: RunLedger::new(Arc::clone(&self.tasks), task_id, run_id),
             cancel,
+            // The run-head pipeline's mode: the single-work journey's
+            // `post` default. A listing run's per-item pipelines (the
+            // T 2.2 batch executor constructs them) carry the listing's
+            // own mode; this initial value never reaches an item
+            // execution on that path.
+            mode: crate::core::acquisition::pipeline::list_mode_of(TargetKind::SingleWork),
         };
         let flags = Arc::clone(&self.cancels);
         tokio::spawn(async move {
@@ -596,7 +721,9 @@ impl WorkEngine {
 
     /// Spawns a retried item's executor: the pipeline with the item's
     /// ledger preset (the run is already reopened, the item already
-    /// backjumped to `fetching_meta`).
+    /// backjumped to `fetching_meta`). The pipeline carries the task's
+    /// mode (T 2.2): a likes-listing item retried in place re-lands in
+    /// the `like/` mode layer, exactly where its first attempt wrote.
     #[allow(clippy::too_many_arguments)]
     fn spawn_retry_executor(
         &self,
@@ -606,6 +733,7 @@ impl WorkEngine {
         platform: String,
         work_id: WorkId,
         options: DownloadOptions,
+        kind: TargetKind,
     ) {
         let cancel = self.register_cancel_flag(run_id);
         let pipeline = SingleWorkPipeline {
@@ -616,6 +744,7 @@ impl WorkEngine {
             options,
             ledger: RunLedger::with_item(Arc::clone(&self.tasks), task_id, run_id, item_id),
             cancel,
+            mode: crate::core::acquisition::pipeline::list_mode_of(kind),
         };
         let flags = Arc::clone(&self.cancels);
         tokio::spawn(async move {

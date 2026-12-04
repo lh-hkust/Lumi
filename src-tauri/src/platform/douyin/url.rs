@@ -9,21 +9,25 @@
 //! | 视频 | `…/video/{id}`、任意页 `?modal_id={id}` | `single_work` |
 //! | 图集 | `…/note/{id}`、`/gallery/{id}`、`/slides/{id}`（含 `/share/…` 前缀） | `single_work` |
 //! | 用户主页 | `…/user/{sec_uid}`（标识用 sec_uid，UL #2） | `author_posts` |
-//! | 合集 | `…/collection/{id}`、`/mix/{id}` | 已识别但本版本不支持（M1 口径，见下） |
-//! | 音乐页 | `…/music/{id}` | 已识别但本版本不支持（M1 口径，见下） |
+//! | 合集 | `…/collection/{id}`、`/mix/{id}` | `author_posts` 变体（合集，T 2.2） |
+//! | 音乐页 | `…/music/{id}` | `author_posts` 变体（音乐页，T 2.2） |
 //!
 //! 直播/放映厅（`live.douyin.com`、`/lvdetail/`、`/follow/live/…`）不在六类
 //! 之内：识别为 douyin 链接但不归类，走 [`AdapterError::UnsupportedLink`]。
 //!
-//! # M1 口径（阶段评审裁决）
+//! # 合集/音乐页变体 (T 2.2 — the M1 deferral resolved)
 //!
-//! 合集/音乐页的 TargetKind 落点与完整支持属 Phase 2（J2 变体）；M1 的
-//! FR-DL-01 范围是短链/视频/图集。本解析器仍然**识别全部六类语法并提取
-//! 标识**，但合集/音乐页返回
-//! [`AdapterError::DeferredTarget`](crate::platform::AdapterError::DeferredTarget)
-//! ——与“不识别”（[`UnsupportedLink`](crate::platform::AdapterError::UnsupportedLink)，
-//! J1-E1 文案“不支持的链接”）区分开，携带已识别的类别与 ID，让 UI（T 1.9）
-//! 能给出精确文案（如“合集收藏将在批量版本支持”）。
+//! M1 recognized collection/music links but returned them as
+//! [`AdapterError::DeferredTarget`] ("批量版本支持" — the phase-1 review
+//! ruling). T 2.2 is that version: the links now parse into supported
+//! posts-semantics targets — kind `author_posts` (the classification per
+//! domain/task-model.md §2, which expresses no variant kinds) with a
+//! [`TargetRef::Listing`] reference carrying the variant and the page id,
+//! so the adapter's `list_page` routes to its collection/music endpoint
+//! while the core engine stays variant-blind. The J1 single-work
+//! surfaces still refuse them with the batch-scope error (the J1
+//! journey is single-work only); the J2 batch creation flow (T 2.6)
+//! is their entry.
 //!
 //! # 性能（识别 ≤1s 硬指标）
 //!
@@ -46,7 +50,7 @@ use url::{form_urlencoded, Url};
 
 use super::PLATFORM;
 use crate::platform::contract::{
-    AdapterError, AuthorId, DeferredCategory, ParsedTarget, ShortLinkFailure, TargetKind,
+    AdapterError, AuthorId, ListId, ListingVariant, ParsedTarget, ShortLinkFailure, TargetKind,
     TargetRef, WorkId,
 };
 
@@ -81,17 +85,6 @@ pub enum RecognizedLink {
     ShortLink {
         /// The normalized short URL.
         url: String,
-    },
-    /// A recognized shape whose full support lands in a later version
-    /// (M1 口径): the category and extracted id ride along so the caller
-    /// can answer precisely instead of generically.
-    Deferred {
-        /// The recognized link, for the inline echo.
-        url: String,
-        /// What was recognized.
-        category: DeferredCategory,
-        /// The extracted id (合集/音乐 id).
-        id: String,
     },
     /// A douyin link that matched no supported shape (live rooms,
     /// `/user/self`, bare hosts, …). `url` is the extracted link, for the
@@ -237,24 +230,16 @@ fn classify_path(url: &Url) -> RecognizedLink {
                     return author_posts(id);
                 }
             }
-            // 合集/音乐页 — recognized and extracted, but deferred (M1 口径,
-            // module doc): full support lands in Phase 2 with the J2 variants.
+            // 合集/音乐页 — the J2 posts-semantics link variants (T 2.2):
+            // kind `author_posts` with a Listing reference (module doc).
             "collection" | "mix" => {
                 if is_digits(id) {
-                    return RecognizedLink::Deferred {
-                        url: echo(),
-                        category: DeferredCategory::Collection,
-                        id: id.to_owned(),
-                    };
+                    return listing_variant(ListingVariant::Collection, id);
                 }
             }
             "music" => {
                 if is_digits(id) {
-                    return RecognizedLink::Deferred {
-                        url: echo(),
-                        category: DeferredCategory::MusicPage,
-                        id: id.to_owned(),
-                    };
+                    return listing_variant(ListingVariant::MusicPage, id);
                 }
             }
             _ => {}
@@ -296,6 +281,19 @@ fn author_posts(sec_uid: &str) -> RecognizedLink {
         kind: TargetKind::AuthorPosts,
         reference: TargetRef::Author {
             author_id: AuthorId::new(sec_uid),
+        },
+    })
+}
+
+/// A 合集/音乐页 variant link (T 2.2): a posts-semantics listing keyed
+/// by the page's own id (module doc).
+fn listing_variant(variant: ListingVariant, id: &str) -> RecognizedLink {
+    RecognizedLink::Target(ParsedTarget {
+        platform: PLATFORM,
+        kind: TargetKind::AuthorPosts,
+        reference: TargetRef::Listing {
+            variant,
+            list_id: ListId::new(id),
         },
     })
 }
@@ -442,24 +440,16 @@ impl UrlParser {
         Self { client }
     }
 
-    /// Parses pasted text into a download target (FR-DL-01 识别). The
-    /// synchronous recognition fast path decides every shape but short
-    /// links; only those pay the 302 round-trip. Unrecognized douyin input
-    /// returns [`AdapterError::UnsupportedLink`] carrying the extracted
-    /// link (or the raw input when nothing extractable was found) for the
-    /// inline hint (J1-E1); deferred shapes return
-    /// [`AdapterError::DeferredTarget`] with the category and id (M1
-    /// 口径, module doc).
+    /// Parses pasted text into a download target (FR-DL-01 识别, T 2.2
+    /// 变体). The synchronous recognition fast path decides every shape
+    /// but short links; only those pay the 302 round-trip. Unrecognized
+    /// douyin input returns [`AdapterError::UnsupportedLink`] carrying
+    /// the extracted link (or the raw input when nothing extractable
+    /// was found) for the inline hint (J1-E1).
     pub async fn parse(&self, input: &str) -> Result<ParsedTarget, AdapterError> {
         match recognize(input) {
             RecognizedLink::Target(target) => Ok(target),
             RecognizedLink::ShortLink { url } => self.expand_and_recheck(&url).await,
-            RecognizedLink::Deferred { url, category, id } => Err(AdapterError::DeferredTarget {
-                platform: PLATFORM,
-                url,
-                category,
-                target_id: id,
-            }),
             RecognizedLink::Unrecognized { url } => Err(AdapterError::UnsupportedLink { url }),
             RecognizedLink::NoLink => Err(AdapterError::UnsupportedLink {
                 url: input.to_owned(),
@@ -472,12 +462,6 @@ impl UrlParser {
         let expanded = self.expand_short_link(short).await?;
         match recognize(&expanded) {
             RecognizedLink::Target(target) => Ok(target),
-            RecognizedLink::Deferred { url, category, id } => Err(AdapterError::DeferredTarget {
-                platform: PLATFORM,
-                url,
-                category,
-                target_id: id,
-            }),
             // A short link that lands on another short page (the expansion
             // chain already ran to a non-redirect response) or on a page the
             // shapes above do not cover produces no target — refuse with the
