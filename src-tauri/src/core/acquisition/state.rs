@@ -44,6 +44,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use serde::Serialize;
 use tokio::sync::broadcast;
 
@@ -77,6 +78,42 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 /// correct behavior is to skip and re-query SQLite anyway (see the
 /// engine wiring's forwarder).
 const ENTRY_CHANNEL_CAPACITY: usize = 64;
+
+// ---------------------------------------------------------------------------
+// The session source's wiring default (T 3.4)
+// ---------------------------------------------------------------------------
+
+/// The refusing default for [`WorkEngine::sessions`]: answers
+/// `Missing` on both lanes — the account surface is not wired into
+/// this engine. Unreachable in the assembled app (the wiring swaps the
+/// real `AccountService` in through `with_session_source` before any
+/// IPC or scheduler exists, and a task can only hold a binding if its
+/// creation passed a gate that consulted a real source); the default
+/// exists so the engine is constructible standalone — the suites and
+/// the degraded-startup lane (vault failure) keep a well-defined
+/// answer instead of an `Option` unwrap.
+pub struct NoSessionSource;
+
+#[async_trait]
+impl crate::account::RunSessionSource for NoSessionSource {
+    async fn creation_gate(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::account::CreationGate, crate::account::SupplyError> {
+        Ok(crate::account::CreationGate::Missing {
+            account_id: account_id.to_owned(),
+        })
+    }
+
+    async fn provide_session(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::account::RunSession, crate::account::SupplyError> {
+        Ok(crate::account::RunSession::Missing {
+            account_id: account_id.to_owned(),
+        })
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Status and snapshots
@@ -181,6 +218,10 @@ impl ParsedTargetDto {
                 Some(list_id.as_str().to_owned()),
                 Some(variant.code().to_owned()),
             ),
+            // The account kinds (T 3.4): the account binding is the
+            // reference and it lives on the task row — the DTO's
+            // identity slots stay empty.
+            crate::platform::contract::TargetRef::Account => (None, None, None, None),
         };
         Self {
             platform: target.platform.to_string(),
@@ -499,6 +540,13 @@ pub struct WorkEngine {
     pub(crate) hub: Arc<RunHub>,
     /// The task-model persistence (T 2.1): task/run/run_item rows.
     pub(crate) tasks: Arc<TaskModelStore>,
+    /// The account session supply (T 3.4 / FR-AC-07): the creation
+    /// gate and the execution gate + `provide_session` handoff the
+    /// account-bound tasks consult. [`WorkEngine::new`] starts with the
+    /// refusing default ([`NoSessionSource`]); the app wiring swaps the
+    /// real `AccountService` in through
+    /// [`WorkEngine::with_session_source`] (the T 3.4 swap point).
+    pub(crate) sessions: Arc<dyn crate::account::RunSessionSource>,
     /// The global run-concurrency gate (T 2.3, TSK-05): executors park
     /// on it before `queued → running`; the limit moves at runtime
     /// through [`WorkEngine::set_concurrency`].
@@ -526,6 +574,11 @@ impl WorkEngine {
     /// 3); the wiring that owns the settings applies a persisted limit
     /// right after assembly (see `persisted_limit`) — before any run
     /// can spawn, so no run ever races the first adjustment.
+    ///
+    /// The session source starts at the refusing default
+    /// ([`NoSessionSource`]): account-bound tasks are unavailable until
+    /// the wiring swaps the real service in (T 3.4's assembly order —
+    /// the engine is built before the account service).
     pub fn new(
         registry: Arc<AdapterRegistry>,
         downloader: Arc<StreamingDownloader>,
@@ -540,11 +593,26 @@ impl WorkEngine {
             options_source,
             hub: Arc::new(RunHub::new()),
             tasks,
+            sessions: Arc::new(NoSessionSource),
             gate: Arc::new(ConcurrencyGate::new(DEFAULT_CONCURRENCY)),
             throttle: Arc::new(PlatformBreakers::default()),
             spawn_lock: tokio::sync::Mutex::new(()),
             cancels: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Swaps the account session supply in (T 3.4's wiring step): the
+    /// app assembles the engine first, then the account service, then
+    /// hands it here — after this, account-bound tasks gate and supply
+    /// through the real Identity context. Builder-style: returns the
+    /// engine for the `with_session_source(...)` chaining the wiring
+    /// reads naturally in.
+    pub fn with_session_source(
+        mut self,
+        sessions: Arc<dyn crate::account::RunSessionSource>,
+    ) -> Self {
+        self.sessions = sessions;
+        self
     }
 
     /// Moves the global run-concurrency limit (TSK-05, 闸门运行时调整

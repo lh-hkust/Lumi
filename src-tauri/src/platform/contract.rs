@@ -335,6 +335,15 @@ pub enum TargetRef {
         /// music id the URL carried).
         list_id: ListId,
     },
+    /// The account kinds (T 3.4, `my_likes` / `my_collections` /
+    /// `following_selection`): the logged-in account itself is the
+    /// identity — no URL derives these targets. The J3 entry selects
+    /// the kind, and the task row's `account_id` binding (FR-AC-07)
+    /// is the reference the executor's session gate keys on: the
+    /// account whose session the listing walks as. Constructed by the
+    /// creation flow from the account's record — a URL parse never
+    /// produces this reference.
+    Account,
 }
 
 /// Which J2 posts-semantics link variant a reference keys (T 2.2): the
@@ -417,6 +426,10 @@ impl ParsedTarget {
             (kind, TargetRef::Listing { variant, list_id }) if kind.is_list_kind() => {
                 Some(ListRequest::variant(*kind, *variant, list_id.clone()))
             }
+            // The account kinds (T 3.4): the listing bound to the
+            // logged-in account — the session the caller supplies is
+            // the identity.
+            (kind, TargetRef::Account) if kind.is_list_kind() => Some(ListRequest::account(*kind)),
             _ => None,
         }
     }

@@ -56,6 +56,7 @@ pub fn run() {
             crate::ui::acquisition::preview_work,
             crate::ui::acquisition::probe_listing,
             crate::ui::acquisition::create_list_task,
+            crate::ui::acquisition::create_account_task,
             crate::ui::acquisition::preview_naming,
             crate::ui::acquisition::reveal_path,
             #[cfg(debug_assertions)]
@@ -65,6 +66,7 @@ pub fn run() {
             crate::ui::tasks::task_run_items,
             crate::ui::tasks::retry_task_item,
             crate::ui::tasks::cancel_task_run,
+            crate::ui::tasks::bind_task_account,
             crate::ui::schedules::list_schedules,
             crate::ui::schedules::schedule_runs,
             crate::ui::schedules::set_schedule_enabled,
@@ -108,8 +110,16 @@ pub fn run() {
 /// ([`SchedulerHandle::mark_startup_complete`]).
 fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     startup::run_startup_sequence(app.handle())?;
-    let scheduler = init_engine_state(app)?;
-    init_account_state(app)?;
+    // T 3.4's assembly order: the engine is built first (its session
+    // source starts as the shared slot below), the account service
+    // second — and `init_account_state` fills the slot plus swaps the
+    // real task bindings in. No run can observe the gap: no IPC
+    // surface and no scheduler exists until this setup callback
+    // returns.
+    let session_slot: Arc<std::sync::OnceLock<Arc<crate::account::AccountService>>> =
+        Arc::new(std::sync::OnceLock::new());
+    let (scheduler, tasks) = init_engine_state(app, Arc::clone(&session_slot))?;
+    init_account_state(app, tasks, session_slot)?;
     // TSK-06's 启动完成 instant: the setup callback's end. Backend-only
     // by design (the module docs of `core::scheduler` spell the
     // tradeoff: the webview's remaining load is light and covered by
@@ -117,6 +127,40 @@ fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     // would break it whenever the webview failed to load).
     scheduler.mark_startup_complete();
     Ok(())
+}
+
+/// The engine's session source until the account service lands (T 3.4):
+/// a shared slot the account wiring fills once. Before the fill the
+/// answers are `Missing` (no account-bound task can exist yet — no
+/// creation passed a gate, and no run exists before the setup returns);
+/// after the fill it delegates to the real service.
+struct SharedSessionSource(Arc<std::sync::OnceLock<Arc<crate::account::AccountService>>>);
+
+#[async_trait::async_trait]
+impl crate::account::RunSessionSource for SharedSessionSource {
+    async fn creation_gate(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::account::CreationGate, crate::account::SupplyError> {
+        match self.0.get() {
+            Some(service) => service.creation_gate(account_id).await,
+            None => Ok(crate::account::CreationGate::Missing {
+                account_id: account_id.to_owned(),
+            }),
+        }
+    }
+
+    async fn provide_session(
+        &self,
+        account_id: &str,
+    ) -> Result<crate::account::RunSession, crate::account::SupplyError> {
+        match self.0.get() {
+            Some(service) => service.provide_session(account_id).await,
+            None => Ok(crate::account::RunSession::Missing {
+                account_id: account_id.to_owned(),
+            }),
+        }
+    }
 }
 
 /// The T 1.8 engine wiring: assembles the acquisition engine (the
@@ -154,7 +198,14 @@ fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
 /// skips).
 fn init_engine_state(
     app: &mut tauri::App,
-) -> Result<crate::core::scheduler::SchedulerHandle, Box<dyn std::error::Error>> {
+    session_slot: Arc<std::sync::OnceLock<Arc<crate::account::AccountService>>>,
+) -> Result<
+    (
+        crate::core::scheduler::SchedulerHandle,
+        Arc<crate::core::acquisition::TaskModelStore>,
+    ),
+    Box<dyn std::error::Error>,
+> {
     let handle = app.handle();
     let data_dir = handle
         .path()
@@ -235,13 +286,21 @@ fn init_engine_state(
     // engine's `spawn_run`).
     let tasks_for_seed = Arc::clone(&tasks);
     let tasks_for_scheduler = Arc::clone(&tasks);
-    let engine = Arc::new(crate::core::acquisition::WorkEngine::new(
-        Arc::new(registry),
-        Arc::new(downloader),
-        library,
-        Arc::new(options_source),
-        tasks,
-    ));
+    // T 3.4: the binding source's share — cloned before the engine
+    // assembly moves the original.
+    let tasks_for_bindings = Arc::clone(&tasks);
+    let engine = Arc::new(
+        crate::core::acquisition::WorkEngine::new(
+            Arc::new(registry),
+            Arc::new(downloader),
+            library,
+            Arc::new(options_source),
+            tasks,
+        )
+        // T 3.4: the shared session slot — `init_account_state` fills
+        // it with the real service once the vault opens it.
+        .with_session_source(Arc::new(SharedSessionSource(session_slot))),
+    );
 
     // T 2.3 (TSK-05): apply the persisted concurrency limit before the
     // engine becomes reachable — no run can race the first adjustment.
@@ -356,7 +415,9 @@ fn init_engine_state(
         crate::core::scheduler::Scheduler::start(scheduler)
     });
     app.manage(scheduler.clone());
-    Ok(scheduler)
+    // T 3.4: the task store hands back to the account wiring — the
+    // real TaskAccountBindings swap needs it.
+    Ok((scheduler, tasks_for_bindings))
 }
 
 /// The T 1.9 account-login wiring: opens the account service (the
@@ -370,7 +431,11 @@ fn init_engine_state(
 /// note) starts normally. The account database is the same
 /// `lumicatch.db` file the engine wiring opened (WAL — concurrent
 /// connections are the mode).
-fn init_account_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+fn init_account_state(
+    app: &mut tauri::App,
+    tasks: Arc<crate::core::acquisition::TaskModelStore>,
+    session_slot: Arc<std::sync::OnceLock<Arc<crate::account::AccountService>>>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle();
     app.manage(crate::account::LoginWatch::default());
     let data_dir = handle
@@ -382,11 +447,21 @@ fn init_account_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
     // the app down.
     let service = match crate::account::AccountService::init(&data_dir.join(ENGINE_DB_FILE_NAME)) {
         Ok(mut service) => {
+            // T 3.4 (the swap T 3.1 documented): the real binding
+            // source over the task table's account_id column — the
+            // deletion dialog's 受影响任务 list and the unbind step go
+            // live here.
+            service.bindings = Arc::new(crate::core::acquisition::TaskAccountBindings::new(
+                Arc::clone(&tasks),
+            ));
             // T 3.1's dev fixture lane (debug builds,
             // LUMICATCH_DEV_FIXTURES=1): the seeded multi-account rows
             // and the mock binding source — the accounts page's L4
             // screenshots, including the A2 dialog's affected-task
-            // list. Dev-only; never a shipped path.
+            // list. Dev-only; never a shipped path. The fixture
+            // binding source overrides the real one so the seeded
+            // accounts (which have no bound tasks) still show the
+            // dialog's example list.
             if fixture::enabled() {
                 service.bindings = Arc::new(fixture::FixtureAccountBindings);
                 if let Ok(requested) = std::env::var("LUMICATCH_DEV_ACCOUNT_SEED") {
@@ -395,7 +470,12 @@ fn init_account_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
                     }
                 }
             }
-            Some(Arc::new(service))
+            // T 3.4: the engine's session slot — every creation gate
+            // and run-start supply after this point consults the real
+            // service.
+            let service = Arc::new(service);
+            let _ = session_slot.set(Arc::clone(&service));
+            Some(service)
         }
         Err(error) => {
             tracing::error!("the account login surface is unavailable: {error}");

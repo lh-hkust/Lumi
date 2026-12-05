@@ -322,6 +322,35 @@ export async function createListTask(
   }
 }
 
+/**
+ * Creates and starts one **account-bound listing** task (T 3.4, J3
+ * step 2 / FR-AC-07-A1): the account-card entry's creation moment.
+ * `accountId` names the bound account; `kind` is the stable kind code
+ * (`my_likes` / `my_collections`); the options freeze like
+ * `createListTask`'s (`null` samples the defaults); `displayName`
+ * seeds the task row's title (my-likes/my-favorites + the label).
+ *
+ * The J3 hard rule runs inside: a bound session that is not active
+ * rejects with `login_expired` (the page prompts the re-login, J3-E —
+ * never a doomed task).
+ */
+export async function createAccountTask(
+  accountId: string,
+  kind: "my_likes" | "my_collections",
+  displayName: string | null,
+): Promise<ListTaskStart> {
+  try {
+    return await invoke<ListTaskStart>("create_account_task", {
+      accountId,
+      kind,
+      options: null,
+      displayName,
+    });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
 /** Every retained run's snapshot, ascending by run id. */
 export async function listWorkRuns(): Promise<WorkRunSnapshot[]> {
   if (!hasTauriBridge()) return [];

@@ -37,6 +37,9 @@ export interface TaskRunRow {
   mode: string | null;
   /** The task's platform id, when resolved. */
   platform: string | null;
+  /** The account the task is bound to (T 3.4, FR-AC-07), when one is —
+   * the row's bound-account chip keys on it. */
+  account_id: string | null;
   /** The run's state code (`queued` / `running` / `finishing` / the four terminals). */
   state: string;
   stats: TaskRunStats;
@@ -135,6 +138,20 @@ export async function retryTaskItem(itemId: number): Promise<number> {
 export async function cancelTaskRun(runId: number): Promise<void> {
   try {
     await invoke("cancel_task_run", { runId });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/**
+ * Rebinds one task onto another account (T 3.4, FR-AC-07-H1): the
+ * new binding's session must be active — rejects with `login_expired`
+ * otherwise (the row prompts the re-login). The task's next run
+ * executes with the new account; other tasks are untouched.
+ */
+export async function bindTaskAccount(taskId: number, accountId: string): Promise<void> {
+  try {
+    await invoke("bind_task_account", { taskId, accountId });
   } catch (error) {
     throw toCommandError(error);
   }

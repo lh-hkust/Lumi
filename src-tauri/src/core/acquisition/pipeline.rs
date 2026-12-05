@@ -80,7 +80,8 @@ use crate::core::acquisition::state::{
 use crate::core::acquisition::task::{ItemState, RunLedger};
 use crate::core::acquisition::throttle::PlatformBreakers;
 use crate::platform::contract::{
-    MediaKind, MediaResource, ParsedTarget, TargetKind, TargetRef, WorkId, WorkMeta, WorkType,
+    AdapterSession, MediaKind, MediaResource, ParsedTarget, TargetKind, TargetRef, WorkId,
+    WorkMeta, WorkType,
 };
 use crate::platform::{AdapterError, AdapterRegistry};
 use crate::storage::download::{
@@ -135,6 +136,23 @@ pub(crate) struct SingleWorkPipeline {
     /// `OptionsSource::redownload_missing`); the single-work journey
     /// never reads it.
     pub(crate) redownload_missing: bool,
+    /// The account session supply (T 3.4): the engine's port the
+    /// account-bound run consults at its start (A2's execution gate).
+    /// Carried per pipeline so the per-item pipelines (the batch walk
+    /// constructs them) share the engine's source without a registry
+    /// detour.
+    pub(crate) sessions: Arc<dyn crate::account::RunSessionSource>,
+    /// The run's account binding (T 3.4, FR-AC-07): the task row's
+    /// `account_id`, threaded by the executor construction — `None`
+    /// for every public-caliber run (no gate, no session).
+    pub(crate) account: Option<String>,
+    /// The unsealed session this run's adapter requests carry (T 3.4,
+    /// the `provide_session` contract): set once at the run's start
+    /// when the binding's gate passed; `None` otherwise. The
+    /// redacted-Debug [`AdapterSession`] view (INV-ACC-01); per-item
+    /// pipelines clone it so every item's metadata fetch rides the
+    /// same login.
+    pub(crate) session: Option<AdapterSession>,
 }
 
 impl SingleWorkPipeline {
@@ -144,15 +162,15 @@ impl SingleWorkPipeline {
     }
 
     /// The spawned task body of a fresh run: marks the run `running`,
-    /// runs the shared parse head, then routes the journey — a task
-    /// whose stored kind is a listing kind (created through
-    /// `create_list_task`, the J2 flow — its target resolved at
-    /// creation) flows the T 2.2 batch listing pipeline
-    /// ([`super::listing`], 翻页发现作品 → 建 Item → 逐项执行 → Run 终态
-    /// 汇总); everything else flows the single-work journey, whose M1
-    /// guard refuses a list-kind parse run-level (`deferred_target`) —
-    /// the J1 entry never silently starts a batch.
-    pub(crate) async fn run(self, run_id: RunId, url: String) {
+    /// gates the account binding (T 3.4), runs the shared parse head,
+    /// then routes the journey — a task whose stored kind is a listing
+    /// kind (created through `create_list_task`, the J2 flow — its
+    /// target resolved at creation) flows the T 2.2 batch listing
+    /// pipeline ([`super::listing`], 翻页发现作品 → 建 Item → 逐项执行 →
+    /// Run 终态汇总); everything else flows the single-work journey,
+    /// whose M1 guard refuses a list-kind parse run-level
+    /// (`deferred_target`) — the J1 entry never silently starts a batch.
+    pub(crate) async fn run(mut self, run_id: RunId, url: String) {
         // queued → running. A ledger failure here is a storage fault —
         // surfaced like a pipeline failure (a readable failed run)
         // instead of a hang.
@@ -166,11 +184,129 @@ impl SingleWorkPipeline {
                 .fail(run_id, PipelineError::from(error).code().to_owned());
             return;
         }
+        // — T 3.4, the account binding's execution gate (A2 / ACC-02) —
+        // the run-start check: an expired/aborted/logging-in (or
+        // deleted) bound account blocks the run run-level with
+        // `login_expired` — 复用既有路径, never a silent retry; a pass
+        // leaves the unsealed session on the pipeline for the adapter
+        // requests (the provide_session contract). The unseal happens
+        // here, after the concurrency gate released the run — the
+        // credential exists in memory for exactly the execution body
+        // (INV-ACC-01).
+        if let Some(account_id) = self.account.clone() {
+            let gate = self.sessions.provide_session(&account_id).await;
+            match gate {
+                Ok(crate::account::RunSession::Ready { session, .. }) => {
+                    self.session = Some(session);
+                }
+                Ok(refused @ crate::account::RunSession::NotUsable { .. })
+                | Ok(refused @ crate::account::RunSession::Missing { .. }) => {
+                    let (code, why) = match &refused {
+                        crate::account::RunSession::NotUsable { account_id, status } => (
+                            "login_expired",
+                            format!(
+                                "the bound account {account_id} is {} — the run blocks",
+                                status.code()
+                            ),
+                        ),
+                        // A deleted binding is an account-less session:
+                        // the same login_expired lane (the UI's rebind
+                        // or the account page's cleanup owns the row).
+                        crate::account::RunSession::Missing { account_id } => (
+                            "login_expired",
+                            format!("the bound account {account_id} no longer exists"),
+                        ),
+                        crate::account::RunSession::Ready { .. } => unreachable!(),
+                    };
+                    tracing::warn!(run_id, code, "{why}");
+                    if let Err(error) = self.ledger.fail_run_level(code).await {
+                        tracing::warn!(
+                            run_id,
+                            error = %error,
+                            "the run-level block failed to persist"
+                        );
+                    }
+                    self.hub.fail(run_id, code.to_owned());
+                    return;
+                }
+                Err(error) => {
+                    // An infra fault (store/unseal/pool) is not a login
+                    // verdict — the run blocks with the account
+                    // surface's own code instead.
+                    tracing::warn!(
+                        run_id,
+                        error = %error,
+                        "the session supply failed; the run blocks (account_unavailable)"
+                    );
+                    let code = "account_unavailable";
+                    if let Err(block_error) = self.ledger.fail_run_level(code).await {
+                        tracing::warn!(
+                            run_id,
+                            error = %block_error,
+                            "the run-level block failed to persist"
+                        );
+                    }
+                    self.hub.fail(run_id, code.to_owned());
+                    return;
+                }
+            }
+        }
         // — 解析 — the shared head of both journeys: resolve the pasted
         // input, then route by the task's stored kind — read BEFORE
         // this run's resolution (the J1 single-work journey resolves
         // inside its own flow; resolving first would flip a J1 paste of
-        // an author link into the listing journey).
+        // an author link into the listing journey). The account kinds
+        // never reach the parse (no URL derives them): the task row's
+        // resolved target — kind plus platform — IS the identity.
+        let stored_kind = self.ledger.target_kind().await.ok().flatten();
+        if stored_kind.is_some_and(|kind| kind.is_account_kind()) {
+            // The account journey (J3, T 3.4): synthesize the target
+            // from the task row's resolution — the adapter registry
+            // resolves the stored platform spelling onto the platform
+            // id the contract type carries.
+            let resolved = self.ledger.resolved_target().await.ok().flatten();
+            let kind = stored_kind.expect("the dispatch guard just proved the kind");
+            let platform = match resolved
+                .as_ref()
+                .map(|target| target.platform.clone())
+                .and_then(|platform| {
+                    self.registry
+                        .find(&platform)
+                        .map(|adapter| adapter.platform())
+                }) {
+                Some(platform) => platform,
+                None => {
+                    // A bound task whose platform lost its adapter (a
+                    // registry change between creation and run) — the
+                    // recognized-but-wrong-shape refusal.
+                    tracing::warn!(
+                        run_id,
+                        kind = kind.code(),
+                        "the bound task's platform has no adapter; the run blocks"
+                    );
+                    let code = "unsupported_link";
+                    if let Err(error) = self.ledger.fail_run_level(code).await {
+                        tracing::warn!(
+                            run_id,
+                            error = %error,
+                            "the run-level block failed to persist"
+                        );
+                    }
+                    self.hub.fail(run_id, code.to_owned());
+                    return;
+                }
+            };
+            let target = ParsedTarget {
+                platform,
+                kind,
+                reference: TargetRef::Account,
+            };
+            self.hub.update(run_id, |run| {
+                run.parsed = Some(ParsedTargetDto::of(&target))
+            });
+            super::listing::run_batch(self, run_id, &url, target).await;
+            return;
+        }
         self.set_phase(run_id, WorkStatus::Parsing);
         let target = match self.registry.parse_url(&url).await {
             Ok(target) => target,
@@ -183,7 +319,6 @@ impl SingleWorkPipeline {
         self.hub.update(run_id, |run| {
             run.parsed = Some(ParsedTargetDto::of(&target))
         });
-        let stored_kind = self.ledger.target_kind().await.ok().flatten();
         if stored_kind.is_some_and(|kind| kind.is_list_kind()) {
             // The listing journey (J2): the task row was resolved at
             // creation — the stored kind is the mode selection (and the
@@ -385,7 +520,12 @@ impl SingleWorkPipeline {
                 url: platform.to_owned(),
             }));
         };
-        let meta = adapter.fetch_work_meta(work_id, None).await?;
+        // T 3.4 (provide_session contract): the run's session rides the
+        // meta fetch — an account-bound run's items collect as the
+        // login; the anonymous runs pass `None` unchanged.
+        let meta = adapter
+            .fetch_work_meta(work_id, self.session.as_ref())
+            .await?;
 
         // — 命名 + 落盘计划 —
         let naming = NamingEngine::new(NamingConfig {
@@ -544,7 +684,16 @@ impl SingleWorkPipeline {
         actual_quality: Option<String>,
         watermarked: bool,
     ) -> Result<RegisterOutcome, PipelineError> {
-        let input = register_input(meta, files, actual_quality, watermarked, self.mode);
+        let input = register_input(
+            meta,
+            files,
+            actual_quality,
+            watermarked,
+            self.mode,
+            // T 3.4: the 登记来源 audit (library model §1.1) — which
+            // account's login collected the work, when one did.
+            self.account.as_deref(),
+        );
         let library = Arc::clone(&self.library);
         tokio::task::spawn_blocking(move || library.register_work(&input))
             .await
@@ -951,6 +1100,7 @@ fn register_input(
     actual_quality: Option<String>,
     watermarked: bool,
     mode: ListMode,
+    account_id: Option<&str>,
 ) -> RegisterInput {
     RegisterInput {
         platform: meta.platform.as_str().to_owned(),
@@ -962,7 +1112,7 @@ fn register_input(
         published_at: meta.published_at,
         media_type: work_kind(meta.work_type),
         mode: Some(mode),
-        account_id: None,
+        account_id: account_id.map(str::to_owned),
         run_id: None,
         raw_json: meta
             .raw_json

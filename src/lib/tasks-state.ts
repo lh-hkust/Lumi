@@ -109,6 +109,9 @@ export type TasksEvent =
   | { type: "retry-settled"; item_id: number }
   /** A retry was refused (the busy face clears, the notice lands). */
   | { type: "retry-refused"; item_id: number; run_id: number; code: string }
+  /** A task rebind resolved (T 3.4, FR-AC-07-H1): `code` carries the
+   * refusal when the new binding's session refused; `null` landed. */
+  | { type: "rebind-settled"; run_id: number; code: string | null }
   /** The 1s countdown tick (the local countdown's advance). */
   | { type: "tick" };
 
@@ -216,6 +219,18 @@ export function tasksReducer(state: TasksState, event: TasksEvent): TasksState {
       return {
         ...state,
         retrying: state.retrying.filter((id) => id !== event.item_id),
+        action_error: { run_id: event.run_id, code: event.code },
+      };
+
+    case "rebind-settled":
+      // A landed rebind carries no row change of its own (the binding
+      // chip re-renders on the next row refresh); a refusal lands the
+      // row's inline notice (the login_expired copy prompts re-login).
+      if (event.code === null) {
+        return { ...state, action_error: null };
+      }
+      return {
+        ...state,
         action_error: { run_id: event.run_id, code: event.code },
       };
 

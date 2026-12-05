@@ -6,7 +6,9 @@ import { ClipboardPasteIcon, LoaderCircleIcon } from "lucide-react";
 import { AppButton } from "@/components/app/app-button";
 import { TasksCenter } from "@/components/tasks-center";
 import { onRunProgress } from "@/lib/acquisition";
+import { listAccounts, type AccountRecord } from "@/lib/accounts";
 import {
+  bindTaskAccount,
   cancelTaskRun,
   getTaskRun,
   listTaskRuns,
@@ -47,6 +49,13 @@ const REFRESH_MERGE_MS = 100;
 export function TasksPage() {
   const { t } = useTranslation();
   const [state, dispatch] = useReducer(tasksReducer, undefined, initialTasksState);
+  // T 3.4 (FR-AC-07 view/rebind): the account-label lookup the bound
+  // rows' chips render from, fetched once on mount — the binding ids
+  // live on the task rows (the data face), the labels here.
+  const [accounts, setAccounts] = useReducer(
+    (_: AccountRecord[] | null, next: AccountRecord[]) => next,
+    null,
+  );
 
   // The latest state for the event-driven callbacks — read only inside
   // callbacks (the bridge's refreshes race the reducer freely).
@@ -72,6 +81,41 @@ export function TasksPage() {
 
   // — the FB-01 event bridge: run_progress → the touched runs' single-row
   //    refreshes, ≥100ms-merged —
+  useEffect(() => {
+    listAccounts().then(setAccounts).catch(() => setAccounts([]));
+  }, []);
+
+  // The rebind lane (T 3.4, FR-AC-07-H1): one task's row write through
+  // the IPC command; a refusal lands the row's inline notice (the
+  // login_expired copy prompts the re-login), a landing refreshes the
+  // rows so the chip follows.
+  // The chip's label lookup + the rebind choices (the active accounts
+  // only — H1's new-binding gate refuses anything else server-side).
+  const boundAccountOf = useCallback(
+    (accountId: string) => accounts?.find((row) => row.account_id === accountId)?.label ?? null,
+    [accounts],
+  );
+  const rebindChoices = (accounts ?? []).filter(
+    (account) => account.status === "active",
+  ).map((account) => ({ account_id: account.account_id, label: account.label }));
+
+  const handleRebind = useCallback((taskId: number, accountId: string, runId: number) => {
+    bindTaskAccount(taskId, accountId)
+      .then(() => {
+        dispatch({ type: "rebind-settled", run_id: runId, code: null });
+        listTaskRuns()
+          .then((rows) => dispatch({ type: "loaded", rows }))
+          .catch(() => undefined);
+      })
+      .catch((error) => {
+        dispatch({
+          type: "rebind-settled",
+          run_id: runId,
+          code: (error as { code: string }).code,
+        });
+      });
+  }, []);
+
   const refreshRun = useCallback((runId: number) => {
     getTaskRun(runId)
       .then((row) => {
@@ -213,6 +257,9 @@ export function TasksPage() {
           onExpand={handleExpand}
           onCancel={handleCancel}
           onRetry={handleRetry}
+          boundAccount={boundAccountOf}
+          rebindChoices={rebindChoices}
+          onRebind={handleRebind}
         />
       ) : null}
     </section>

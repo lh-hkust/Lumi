@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { PencilIcon, Trash2Icon } from "lucide-react";
+import { useNavigate } from "react-router";
+import { HeartIcon, BookmarkIcon, PencilIcon, Trash2Icon } from "lucide-react";
 
 import { AppBadge } from "@/components/app/app-badge";
 import { AppButton } from "@/components/app/app-button";
@@ -27,6 +28,7 @@ import {
   type AccountCommandError,
   type AccountRecord,
 } from "@/lib/accounts";
+import { createAccountTask } from "@/lib/acquisition";
 import {
   accountsReducer,
   auditTimestamp,
@@ -116,6 +118,7 @@ const STATUS_KEYS: Record<SessionStatus, "accounts.status.logging_in" | "account
 
 export function AccountsPage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const [state, dispatch] = useReducer(accountsReducer, undefined, initialAccountsState);
   // Page-level failures (list/preview/add) — the card flows keep
   // their refusals inline in the reducer's edit/delete states.
@@ -195,6 +198,36 @@ export function AccountsPage() {
       dispatch({ type: "paste_submit_failed", code: (error as AccountCommandError).code });
     }
   }, [state.pasting]);
+
+  // -- the J3 entry (T 3.4 / FR-DL-05/06): archive-my-likes/favorites --
+
+  // J3 steps 1-2: the card's entry takes the account's session; the
+  // hard rule runs inside the creation command (active → create +
+  // jump to the task center, IA-01; a refused gate answers
+  // login_expired → the J3-E copy, the re-login entry is the card's
+  // own). The click only enables on an active card, so the refusal
+  // path is the expired-between-render-and-click race.
+  const startMyArchive = useCallback(
+    (account: AccountRecord, kind: "my_likes" | "my_collections") => {
+      setPageError(null);
+      const nameKey =
+        kind === "my_likes" ? "accounts.my.name_likes" : "accounts.my.name_collections";
+      createAccountTask(account.account_id, kind, `${t(nameKey)} · ${account.label}`)
+        .then(() => navigate("/tasks"))
+        .catch((error: AccountCommandError) => {
+          // J3-E: the login refusal renders the re-login prompt; the
+          // supply's infra fault (account_unavailable) renders the
+          // service copy instead — two different recoveries.
+          const key =
+            error.code === "login_expired"
+              ? "accounts.my.login_required"
+              : "accounts.errors.unavailable";
+          setPageError(t(key));
+          refresh();
+        });
+    },
+    [t, navigate, refresh],
+  );
 
   // -- the label inline edit (H1) --------------------------------------
 
@@ -303,6 +336,7 @@ export function AccountsPage() {
               onStartEdit={() => startEdit(account)}
               onRequestDelete={() => requestDelete(account)}
               onRequestRelogin={() => handleRelogin(account)}
+              onArchiveMy={(kind) => startMyArchive(account, kind)}
             />
           ))}
         </div>
@@ -449,6 +483,7 @@ function AccountCard({
   onStartEdit,
   onRequestDelete,
   onRequestRelogin,
+  onArchiveMy,
 }: {
   account: AccountRecord;
   reloginBusy: boolean;
@@ -459,6 +494,8 @@ function AccountCard({
   onStartEdit: () => void;
   onRequestDelete: () => void;
   onRequestRelogin: () => void;
+  /** The J3 entry (T 3.4): which own-listing to archive. */
+  onArchiveMy: (kind: "my_likes" | "my_collections") => void;
 }) {
   const { t } = useTranslation();
   const platformLabelKey = platformKey(account.platform);
@@ -552,6 +589,42 @@ function AccountCard({
             {t("accounts.delete.confirm")}
           </AppButton>
         </div>
+      </div>
+      {/* — the J3 entries (T 3.4 / FR-DL-05/06): archive-my buttons —
+              active card: enabled (the hard rule runs inside the
+              creation command); other states: disabled + the J3-E
+              hint (the card's re-login entry is the recovery). — */}
+      <div className="flex flex-wrap items-center gap-2">
+        <AppButton
+          size="sm"
+          variant="secondary"
+          disabled={account.status !== "active"}
+          title={
+            account.status === "active"
+              ? undefined
+              : t("accounts.my.login_required")
+          }
+          data-account-my-likes={account.account_id}
+          onClick={() => onArchiveMy("my_likes")}
+        >
+          <HeartIcon className="size-3.5" aria-hidden />
+          {t("accounts.my.likes")}
+        </AppButton>
+        <AppButton
+          size="sm"
+          variant="secondary"
+          disabled={account.status !== "active"}
+          title={
+            account.status === "active"
+              ? undefined
+              : t("accounts.my.login_required")
+          }
+          data-account-my-collections={account.account_id}
+          onClick={() => onArchiveMy("my_collections")}
+        >
+          <BookmarkIcon className="size-3.5" aria-hidden />
+          {t("accounts.my.collections")}
+        </AppButton>
       </div>
       {account.status === "expired" ? (
         <p className="text-muted-foreground text-xs" data-account-expired-note>

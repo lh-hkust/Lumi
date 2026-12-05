@@ -60,7 +60,8 @@ pub use state::{
 };
 pub use task::{
     ItemId, ItemRecord, ItemState, ListTaskStart, RunRecord, RunState, RunStats, SpawnOutcome,
-    TaskId, TaskModelError, TaskModelStore, TaskRecord, TaskState, TriggerKind,
+    TaskAccountBindings, TaskId, TaskModelError, TaskModelStore, TaskRecord, TaskState,
+    TriggerKind,
 };
 pub use throttle::{
     validate_concurrency, Access, BackoffDirective, ConcurrencyGate, InvalidConcurrency,

@@ -54,7 +54,7 @@ use crate::core::acquisition::error::PipelineError;
 use crate::core::acquisition::options::DownloadOptions;
 use crate::core::acquisition::pipeline::SingleWorkPipeline;
 use crate::core::acquisition::state::{RunId, WorkEngine};
-use crate::platform::contract::{ParsedTarget, TargetKind, WorkId};
+use crate::platform::contract::{ParsedTarget, TargetKind, TargetRef, WorkId};
 
 use super::model::{
     judge_terminal, ItemId, ItemState, RunState, TaskId, TaskModelError, TaskState, TriggerKind,
@@ -222,6 +222,17 @@ impl RunLedger {
         let store = Arc::clone(&self.store);
         let task_id = self.task_id;
         blocking(move || Ok(store.task(task_id)?.target.map(|target| target.kind))).await
+    }
+
+    /// The task's resolved target, whole (T 3.4): the account journey
+    /// synthesizes its request from the task row — kind and platform
+    /// — because no URL ever carried them. `None` until resolution.
+    pub(crate) async fn resolved_target(
+        &self,
+    ) -> Result<Option<super::model::ResolvedTarget>, TaskModelError> {
+        let store = Arc::clone(&self.store);
+        let task_id = self.task_id;
+        blocking(move || Ok(store.task(task_id)?.target)).await
     }
 
     /// The run's current row — the batch listing path's final hub
@@ -598,6 +609,166 @@ impl WorkEngine {
         }
     }
 
+    /// Starts one **account-bound listing** task (T 3.4, J3 step 2 /
+    /// FR-AC-07-A1 / FR-DL-05/06): the J3 entry's creation moment.
+    ///
+    /// **The creation hard rule (J3 规约)** runs first: the bound
+    /// account's *persisted* status must be `active` — expired /
+    /// aborted / logging_in (or an unknown id) refuse with the login
+    /// fact ([`PipelineError::AccountLoginExpired`]) so the caller can
+    /// prompt the re-login (J3-E: 阻止创建, never a doomed task). No
+    /// probe runs at creation — the before-use inspection fires at the
+    /// first run's start, which for the J3 flow (创建即执行) is moments
+    /// away; a session that falls between the two is caught by the
+    /// executor's gate.
+    ///
+    /// The persisted shape: `source_url` is the stable synthetic
+    /// `my://<kind>` (no URL derives these targets; the task center's
+    /// title fallback falls back through the display name first), the
+    /// target resolution stores kind + platform (the account binding
+    /// is the reference), and `bind_task_account` writes the
+    /// `account_id` (FR-AC-07-A1: 任务持久化 account_id). The options
+    /// snapshot freezes exactly like [`Self::start_list_task`]'s.
+    pub async fn start_account_list_task(
+        &self,
+        kind: TargetKind,
+        account_id: &str,
+        options: Option<DownloadOptions>,
+        display_name: Option<String>,
+    ) -> Result<ListTaskStart, PipelineError> {
+        if !kind.is_account_kind() {
+            return Err(PipelineError::AccountTargetInvalid {
+                platform: "my".to_owned(),
+                kind,
+            });
+        }
+        let options = match options {
+            Some(explicit) => explicit,
+            None => self.sample_defaults().await?,
+        };
+        if options.switches.none_enabled() {
+            return Err(PipelineError::NoContentSelected);
+        }
+        // J3's creation gate (A1): the persisted status decides.
+        let gate = self
+            .sessions
+            .creation_gate(account_id)
+            .await
+            .map_err(PipelineError::AccountSession)?;
+        let account = match gate {
+            crate::account::CreationGate::Active(account) => account,
+            crate::account::CreationGate::Refused { .. }
+            | crate::account::CreationGate::Missing { .. } => {
+                // The readable login fact — the caller renders the
+                // re-login prompt (J3-E).
+                return Err(PipelineError::AccountLoginExpired {
+                    account_id: account_id.to_owned(),
+                });
+            }
+        };
+        // The platform half of the target: the account's own platform,
+        // resolved onto the registry's platform id (the claim check —
+        // a platform without an adapter cannot serve the listing).
+        let adapter_platform = self.registry.find(&account.platform).map(|adapter| {
+            let platform = adapter.platform();
+            tracing::debug!(%platform, "the account's platform resolved onto a registered adapter");
+            platform
+        });
+        let platform = adapter_platform.ok_or(PipelineError::AccountTargetInvalid {
+            platform: account.platform.clone(),
+            kind,
+        })?;
+        let target = ParsedTarget {
+            platform,
+            kind,
+            reference: TargetRef::Account,
+        };
+        let source_url = format!("my://{}", kind.code());
+        let store = Arc::clone(&self.tasks);
+        let options_for_store = options.clone();
+        let display = display_name.clone();
+        let account_binding = account.account_id.clone();
+        let task_id = blocking(move || {
+            let task_id =
+                store.insert_manual_task(&source_url, &options_for_store, display.as_deref())?;
+            store.resolve_task_target(task_id, &target)?;
+            store.bind_task_account(task_id, &account_binding)?;
+            Ok::<TaskId, TaskModelError>(task_id)
+        })
+        .await
+        .map_err(PipelineError::from)?;
+        match self.spawn_run(task_id).await? {
+            SpawnOutcome::Started(run_id) => Ok(ListTaskStart { task_id, run_id }),
+            // Unreachable for a just-created task (nothing has run it
+            // yet); surfaced rather than silently coalesced.
+            SpawnOutcome::Coalesced { .. } => {
+                Err(PipelineError::from(TaskModelError::TaskMutexViolation {
+                    task_id,
+                }))
+            }
+        }
+    }
+
+    /// Rebinds one task onto another account (T 3.4, FR-AC-07-H1 换绑):
+    /// the rebind lane is the **account kinds' own** — a task whose
+    /// resolved target is not an account kind has no binding business
+    /// (its runs never gate on a session), so the write refuses
+    /// (`AccountTargetInvalid`) instead of silently stranding a public
+    /// task behind a login (review minor 3: the guard, chosen over
+    /// documented acceptance). The creation hard rule applies to the
+    /// **new** binding (its persisted status must be `active` — a
+    /// rebind onto a dead login would only move the doom), the old
+    /// binding is replaced, and the task's next run (manual or
+    /// scheduled) executes with the new account. 换绑不影响其他任务
+    /// (the write is one task's row).
+    pub async fn rebind_task_account(
+        &self,
+        task_id: TaskId,
+        account_id: &str,
+    ) -> Result<(), PipelineError> {
+        // The lane guard: only an account-kind task may hold a binding.
+        let store = Arc::clone(&self.tasks);
+        let guard_id = task_id;
+        let kind = blocking(move || Ok(store.task(guard_id)?.target.map(|target| target.kind)))
+            .await
+            .map_err(PipelineError::from)?;
+        match kind {
+            Some(kind) if kind.is_account_kind() => {}
+            other => {
+                return Err(PipelineError::AccountTargetInvalid {
+                    platform: "my".to_owned(),
+                    kind: other.unwrap_or(TargetKind::FollowingSelection),
+                });
+            }
+        }
+        // The same hard rule as creation: the *new* binding's gate.
+        let gate = self
+            .sessions
+            .creation_gate(account_id)
+            .await
+            .map_err(PipelineError::AccountSession)?;
+        match gate {
+            crate::account::CreationGate::Active(_) => {}
+            crate::account::CreationGate::Refused { .. }
+            | crate::account::CreationGate::Missing { .. } => {
+                return Err(PipelineError::AccountLoginExpired {
+                    account_id: account_id.to_owned(),
+                });
+            }
+        }
+        let store = Arc::clone(&self.tasks);
+        let binding = account_id.to_owned();
+        blocking(move || store.bind_task_account(task_id, &binding))
+            .await
+            .map_err(PipelineError::from)?;
+        tracing::info!(
+            task_id,
+            account_id,
+            "task rebound onto an active account (FR-AC-07-H1)"
+        );
+        Ok(())
+    }
+
     /// Spawns a run for a task (FR-SC-01's 执行): persists a queued run
     /// and starts its executor — or, while the task still holds a
     /// non-terminal run, returns [`SpawnOutcome::Coalesced`].
@@ -662,6 +833,8 @@ impl WorkEngine {
                 task.source_url.clone(),
                 task.options,
                 redownload_missing,
+                // T 3.4: the run's account binding, off the task row.
+                task.account_id,
             );
         }
         Ok(outcome)
@@ -712,6 +885,51 @@ impl WorkEngine {
             });
         }
 
+        // T 3.4 (the review fix): the session gate runs **before** the
+        // reopen. The gate is the persisted-status read — the creation
+        // hard rule's own check (no probe, no unseal): a fallen binding
+        // refuses here with the run still at its original terminal
+        // (partial/failed stays retryable, the rebind lane stays open)
+        // and the item still `failed` — never a reopened `running` row
+        // stranded without an executor. The full supply (before-use
+        // inspection, unseal, use stamp) happens inside the executor,
+        // after the concurrency gate — the credential exists in memory
+        // for exactly the execution body (INV-ACC-01).
+        let retry_account = match task.account_id.clone() {
+            None => None,
+            Some(account_id) => {
+                let gate = self
+                    .sessions
+                    .creation_gate(&account_id)
+                    .await
+                    .map_err(|error| {
+                        tracing::warn!(
+                            item_id,
+                            task_id = run.task_id,
+                            error = %error,
+                            "the retry refused: the session supply failed"
+                        );
+                        TaskModelError::AccountSessionNotUsable {
+                            task_id: run.task_id,
+                        }
+                    })?;
+                match gate {
+                    crate::account::CreationGate::Active(_) => Some(account_id),
+                    refused => {
+                        tracing::warn!(
+                            item_id,
+                            task_id = run.task_id,
+                            ?refused,
+                            "the retry refused: the bound session is not usable (login_expired)"
+                        );
+                        return Err(TaskModelError::AccountSessionNotUsable {
+                            task_id: run.task_id,
+                        });
+                    }
+                }
+            }
+        };
+
         // The reopen, applied as one unit: run → running, item →
         // fetching_meta (backjump counted). A concurrent retry of the
         // same run loses here (the transition gate rejects it).
@@ -747,6 +965,7 @@ impl WorkEngine {
             work_id,
             task.options,
             kind,
+            retry_account,
         );
         Ok(run.id)
     }
@@ -861,6 +1080,11 @@ impl WorkEngine {
     /// journey's fetch-boundary dedup (sampled once at spawn — see
     /// [`WorkEngine::sample_redownload_missing`]); the single-work
     /// journey never reads it.
+    ///
+    /// T 3.4: `account` rides along as the run's binding — the executor
+    /// gates it at the run's start (`provide_session`, A2) and threads
+    /// the unsealed session onto the adapter requests. `None` for
+    /// every public-caliber task.
     fn spawn_run_executor(
         &self,
         task_id: TaskId,
@@ -868,6 +1092,7 @@ impl WorkEngine {
         url: String,
         options: DownloadOptions,
         redownload_missing: bool,
+        account: Option<String>,
     ) {
         let cancel = self.register_cancel_flag(run_id);
         let pipeline = SingleWorkPipeline {
@@ -886,6 +1111,11 @@ impl WorkEngine {
             // own mode; this initial value never reaches an item
             // execution on that path.
             mode: crate::core::acquisition::pipeline::list_mode_of(TargetKind::SingleWork),
+            sessions: Arc::clone(&self.sessions),
+            account,
+            // Filled by the run's start gate, not here — the credential
+            // unseals only inside the execution body (INV-ACC-01).
+            session: None,
         };
         let flags = Arc::clone(&self.cancels);
         let gate = Arc::clone(&self.gate);
@@ -914,6 +1144,16 @@ impl WorkEngine {
     /// never passes the fetch-boundary dedup (the item is known to need
     /// the download), so the `redownload_missing` sample is not taken
     /// for it (a fixed `false` documents "unused on this path").
+    ///
+    /// T 3.4 (the review fix): `account` is the binding that passed
+    /// the retry caller's persisted-status gate. The **full** supply —
+    /// the before-use inspection, the unseal, the use stamp — happens
+    /// here, inside the execution body after the concurrency gate: the
+    /// credential exists in memory for exactly the execution
+    /// (INV-ACC-01). A session that fell between the retry gate and
+    /// this supply (or an infra fault) blocks the reopened run
+    /// run-level with the login fact — an executor is present, so the
+    /// run reaches a proper terminal, never the pre-fix zombie.
     #[allow(clippy::too_many_arguments)]
     fn spawn_retry_executor(
         &self,
@@ -924,9 +1164,10 @@ impl WorkEngine {
         work_id: WorkId,
         options: DownloadOptions,
         kind: TargetKind,
+        account: Option<String>,
     ) {
         let cancel = self.register_cancel_flag(run_id);
-        let pipeline = SingleWorkPipeline {
+        let mut pipeline = SingleWorkPipeline {
             hub: Arc::clone(&self.hub),
             registry: Arc::clone(&self.registry),
             downloader: Arc::clone(&self.downloader),
@@ -937,11 +1178,80 @@ impl WorkEngine {
             cancel,
             redownload_missing: false,
             mode: crate::core::acquisition::pipeline::list_mode_of(kind),
+            sessions: Arc::clone(&self.sessions),
+            account: account.clone(),
+            // Filled by the supply below — inside the execution body.
+            session: None,
         };
         let flags = Arc::clone(&self.cancels);
         let gate = Arc::clone(&self.gate);
+        let sessions = Arc::clone(&self.sessions);
+        let supply_account = account;
         tokio::spawn(async move {
             let _gate_permit = gate.acquire().await;
+            // T 3.4: the full session supply, inside the execution
+            // body — the retry caller's gate checked the persisted
+            // status; the before-use inspection, the unseal, and the
+            // use stamp happen here (INV-ACC-01: the credential exists
+            // in memory for exactly the execution).
+            if let Some(account_id) = supply_account {
+                let supply = sessions.provide_session(&account_id).await;
+                match supply {
+                    Ok(crate::account::RunSession::Ready { session, .. }) => {
+                        pipeline.session = Some(session);
+                    }
+                    Ok(refused) => {
+                        // The session fell between the retry gate and
+                        // this supply (or the row was never usable
+                        // after all): the reopened run blocks
+                        // run-level with the login fact — an executor
+                        // is present, so the row reaches a proper
+                        // terminal instead of the pre-fix zombie.
+                        let code = "login_expired";
+                        tracing::warn!(
+                            run_id,
+                            account_id = %account_id,
+                            ?refused,
+                            "the retried run's session supply refused; the run blocks (ACC-02)"
+                        );
+                        if let Err(error) = pipeline.ledger.fail_run_level(code).await {
+                            tracing::warn!(
+                                run_id,
+                                error = %error,
+                                "the run-level block failed to persist"
+                            );
+                        }
+                        pipeline.hub.fail(run_id, code.to_owned());
+                        if let Ok(mut flags) = flags.lock() {
+                            flags.remove(&run_id);
+                        }
+                        return;
+                    }
+                    Err(error) => {
+                        // An infra fault is not a login verdict — the
+                        // account surface's own block code.
+                        let code = "account_unavailable";
+                        tracing::warn!(
+                            run_id,
+                            account_id = %account_id,
+                            error = %error,
+                            "the retried run's session supply failed; the run blocks"
+                        );
+                        if let Err(block_error) = pipeline.ledger.fail_run_level(code).await {
+                            tracing::warn!(
+                                run_id,
+                                error = %block_error,
+                                "the run-level block failed to persist"
+                            );
+                        }
+                        pipeline.hub.fail(run_id, code.to_owned());
+                        if let Ok(mut flags) = flags.lock() {
+                            flags.remove(&run_id);
+                        }
+                        return;
+                    }
+                }
+            }
             pipeline.run_retry(run_id, platform, work_id).await;
             if let Ok(mut flags) = flags.lock() {
                 flags.remove(&run_id);

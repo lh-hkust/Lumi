@@ -186,6 +186,11 @@ pub(crate) async fn run_batch(
                 .unwrap_or(target.kind);
             ListRequest::author(kind, author_id.clone())
         }
+        // The account journey (J3, T 3.4): the listing bound to the
+        // logged-in account. The synthetic target arrived from the task
+        // row (the dispatch consumed it — no URL parse ever produced
+        // it), so its kind is already the stored mode selection.
+        TargetRef::Account => ListRequest::account(target.kind),
         TargetRef::Work { .. } => {
             // Unreachable: the dispatch routes list kinds only. Treated
             // as the recognized-but-wrong-shape refusal.
@@ -288,7 +293,6 @@ pub(crate) async fn run_batch(
                 return;
             }
         };
-
         // — the page's works, in listing order (口径 preserved) —
         for meta in batch.items {
             if cancelled() {
@@ -428,6 +432,12 @@ pub(crate) async fn run_batch(
                 cancel: Arc::clone(&pipeline.cancel),
                 mode,
                 redownload_missing: pipeline.redownload_missing,
+                // T 3.4: the run's session supply threads onto every
+                // item's meta fetch (the provide_session contract —
+                // an account-bound run's items collect as the login).
+                sessions: Arc::clone(&pipeline.sessions),
+                account: pipeline.account.clone(),
+                session: pipeline.session.clone(),
             };
             let outcome = item_pipeline
                 .execute_item(run_id, platform, &meta.work_id)
@@ -783,7 +793,13 @@ async fn fetch_page(
             );
             return Err(PageFetchError::Blocked("rate_limited".to_owned()));
         }
-        match adapter.list_page(request, cursor.clone(), None).await {
+        // T 3.4 (provide_session contract): the run's session rides
+        // every page fetch — the account-bound listing walks as the
+        // login; the public calibers pass `None` unchanged.
+        match adapter
+            .list_page(request, cursor.clone(), pipeline.session.as_ref())
+            .await
+        {
             Ok(batch) => {
                 pipeline.throttle.record_success(platform);
                 return Ok(batch);
@@ -1165,6 +1181,13 @@ impl WorkEngine {
                 })
             }
             TargetRef::Work { .. } => Err(PipelineError::UnsupportedTarget {
+                platform: target.platform,
+                kind: target.kind,
+            }),
+            // The account kinds never reach the URL probe (no URL
+            // derives them — the J3 creation gate is the session
+            // check, not a visibility probe).
+            TargetRef::Account => Err(PipelineError::UnsupportedTarget {
                 platform: target.platform,
                 kind: target.kind,
             }),

@@ -363,6 +363,26 @@ impl AccountStore {
             .map(|changed| changed > 0)
     }
 
+    /// Stamps `last_used_at` (T 3.1's reserved audit column, T 3.4's
+    /// writer): the moment a run actually used the session — the
+    /// provide_session lane's final step, **after** the before-use
+    /// inspection passed, so a refused run never counts as a use. No
+    /// status guard (a use is a fact about time, not validity — the
+    /// transition writer owns state); best-effort under a concurrent
+    /// delete (`false`, the row moved on).
+    pub fn touch_used(&self, account_id: &str, used_at: &str) -> Result<bool, AccountStoreError> {
+        self.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE account SET last_used_at = ?2 WHERE account_id = ?1",
+                    params![account_id, used_at],
+                )
+                .map_err(DbError::from)
+            })
+            .map_err(AccountStoreError::Query)
+            .map(|changed| changed > 0)
+    }
+
     /// Rewrites one account's sealed cookie set — the FR-AC-06-A2
     /// recovery's credential half (重新登录 → the *same* row keeps its
     /// identity, its session material is replaced). The cipher seals

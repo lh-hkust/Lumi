@@ -24,6 +24,10 @@
 //! * [`maintenance`] — the T 3.3 lane: the session inspection primitive
 //!   (ACC-01's two detection moments), the `session_expired` domain
 //!   event channel, and the daily inspection loop.
+//! * [`supply`] — the T 3.4 lane: the creation gate (J3's hard rule)
+//!   and the execution gate + session supply (`provide_session`, the
+//!   context map's Identity→adapter contract realized as the engine's
+//!   per-call handoff), plus the `last_used_at` writer.
 //!
 //! Multi-account (INV-ACC-02) is the T 3.1 upgrade over M1's
 //! single-login surface: same-platform accounts coexist, each sealed
@@ -40,6 +44,7 @@ pub mod paste;
 pub mod probe;
 pub mod session;
 pub mod store;
+pub mod supply;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -65,6 +70,7 @@ pub use paste::{ParsedPaste, PasteLoginError, PasteLoginOutcome, PasteParseError
 pub use probe::{DouyinSessionProbe, ProbeError, ProbeOutcome, SessionProbe};
 pub use session::{IllegalSessionTransition, SessionEvent, SessionStatus, UnknownSessionStatus};
 pub use store::{AccountRecord, AccountStore, AccountStoreError, NewAccount, StatusWrite};
+pub use supply::{CreationGate, RunSession, RunSessionSource, SupplyError};
 
 /// The vault entry the master key lives under (service/account pair —
 /// Windows Credential Manager via `keyring`).

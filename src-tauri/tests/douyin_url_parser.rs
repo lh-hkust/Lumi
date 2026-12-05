@@ -598,22 +598,35 @@ fn m2_capability_declaration_covers_the_three_listing_calibers() {
     // T 2.2: the declaration widens from the M1 single-work link to the
     // three author listing kinds the J2 mode tabs offer (FR-DL-02/03/04
     // — posts, likes, collections). The 合集/音乐页 variants ride the
-    // posts kind (no separate flag); the account kinds stay Phase 3.
+    // posts kind (no separate flag). T 3.4: the account kinds join the
+    // declaration (FR-DL-05/06 — J3's own listings, login-required);
+    // `following_selection` stays T 3.5's lane.
     let offered = [
         TargetKind::SingleWork,
         TargetKind::AuthorPosts,
         TargetKind::AuthorLikes,
         TargetKind::AuthorCollections,
+        TargetKind::MyLikes,
+        TargetKind::MyCollections,
     ];
     for kind in TargetKind::ALL {
         assert_eq!(caps.supports(kind), offered.contains(&kind), "{kind}");
     }
     // The author listings never require a login (task-model §2: 否 —
-    // 依赖对方公开); the account kinds are absent entirely.
+    // 依赖对方公开); the account kinds DO (the own listings are the
+    // login's data — the creation/execution gates key on this
+    // declaration).
     assert!(!caps.requires_login(TargetKind::AuthorPosts));
     assert!(!caps.requires_login(TargetKind::AuthorLikes));
     assert!(!caps.requires_login(TargetKind::AuthorCollections));
-    assert_eq!(caps.requires_login_for, TargetKindFlags::EMPTY);
+    assert!(caps.requires_login(TargetKind::MyLikes));
+    assert!(caps.requires_login(TargetKind::MyCollections));
+    assert_eq!(
+        caps.requires_login_for,
+        TargetKindFlags::EMPTY
+            .with(TargetKind::MyLikes)
+            .with(TargetKind::MyCollections)
+    );
 }
 
 #[tokio::test]

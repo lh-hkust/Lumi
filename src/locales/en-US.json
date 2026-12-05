@@ -351,6 +351,13 @@
         "unverifiable": "Could not verify yet (network failure). Try again later.",
         "task_failed": "The add did not complete. Try again."
       }
+    },
+    "my": {
+      "likes": "Archive my likes",
+      "collections": "Archive my favorites",
+      "name_likes": "My likes",
+      "name_collections": "My favorites",
+      "login_required": "The login has expired — re-login to archive (this account's tasks are paused)."
     }
   },
   "actions": {
@@ -384,7 +391,8 @@
     "page_limit_exceeded": "The listing exceeded the safe page limit; this run was stopped.",
     "interrupted": "The last run was interrupted before it finished (the app exited or crashed). You can run the task again.",
     "task_state_changed": "The run's state changed; the action was not applied",
-    "invalid_interval": "The schedule interval cannot be under 1 hour. Adjust it and retry."
+    "invalid_interval": "The schedule interval cannot be under 1 hour. Adjust it and retry.",
+    "account_unavailable": "The account service is temporarily unavailable; try again shortly"
   },
   "tasks": {
     "section_active": "In progress",
@@ -442,7 +450,9 @@
       "action": "Paste a link"
     },
     "load_failed": "Failed to load the task list, please retry",
-    "retry_load": "Retry"
+    "retry_load": "Retry",
+    "bound_account": "Bound: {{label}}",
+    "rebind_aria": "Rebind account"
   },
   "schedules": {
     "new": "New schedule",

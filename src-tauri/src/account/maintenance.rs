@@ -143,6 +143,10 @@ impl AccountService {
         };
 
         // 2. The probe — the paste flow's own seam, the same verdict.
+        //    The probe's START stamp rides along for the LoginRequired
+        //    branch's stale-verdict guard (T 3.3 挂账, see below).
+        let probe_started_at =
+            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
         let outcome = match self.probe.probe(&cookies).await {
             Ok(ProbeOutcome::Valid) => {
                 // A1: keep active, refresh the audit stamp. The stamp's
@@ -169,6 +173,41 @@ impl AccountService {
                 // A3: 验证失败/平台踢下线 — the transition primitive,
                 // then the event. The event lands before this pass
                 // returns (N1: no deferral).
+                //
+                // **The stale-verdict guard (T 3.3 挂账, landed with T 3.4)**:
+                // the reviewer's "判决时比对探测起始时间戳" reading. The
+                // probe carried the cookie copy it read at the start; if
+                // the row was validated (or recovered — both stamp
+                // `last_validated_at`) **after** the probe began, a
+                // fresher login stands on the row than the one this
+                // verdict judged, and the invalidation must not stomp
+                // it. The residual window is the stamp's one-second
+                // granularity (a recovery inside the same second as
+                // the probe start compares equal and lets the verdict
+                // through) — accepted and recorded: the alternative
+                // (an epoch counter column) buys one second of
+                // narrowing on a human-scale race.
+                let service = self.clone_parts();
+                let account_id = record.account_id.clone();
+                let stale = tokio::task::spawn_blocking(move || {
+                    service
+                        .store
+                        .get(&account_id)
+                        .map(|row| {
+                            row.and_then(|row| row.last_validated_at)
+                                .is_some_and(|validated| validated > probe_started_at)
+                        })
+                        .map_err(MaintenanceError::from)
+                })
+                .await
+                .map_err(|error| MaintenanceError::Task(error.to_string()))??;
+                if stale {
+                    tracing::info!(
+                        account_id = %record.account_id,
+                        "the invalidation verdict is stale (the row was validated after the probe began); the row stands"
+                    );
+                    return Ok(InspectionOutcome::Inactive);
+                }
                 let service = self.clone_parts();
                 let account_id = record.account_id.clone();
                 let transitioned = tokio::task::spawn_blocking(move || {

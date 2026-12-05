@@ -37,6 +37,7 @@ function runRow(overrides: Partial<TaskRunRow> = {}): TaskRunRow {
     title: "Sample author",
     mode: "author_posts",
     platform: "douyin",
+    account_id: null,
     state: "running",
     stats: {
       discovered: 12,

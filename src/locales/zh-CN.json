@@ -351,6 +351,13 @@
         "unverifiable": "暂时无法验证（网络失败），请稍后重试。",
         "task_failed": "添加未完成，请重试。"
       }
+    },
+    "my": {
+      "likes": "归档我的点赞",
+      "collections": "归档我的收藏夹",
+      "name_likes": "我的点赞",
+      "name_collections": "我的收藏夹",
+      "login_required": "登录已失效，请重新登录后再归档（该账号的任务已暂停）。"
     }
   },
   "actions": {
@@ -384,7 +391,8 @@
     "page_limit_exceeded": "列表翻页超出安全上限，本次任务已停止",
     "interrupted": "上次运行因应用中断未完成，可重新执行该任务",
     "task_state_changed": "作业状态已变化，操作未执行",
-    "invalid_interval": "定时间隔不能小于 1 小时，请调整后重试"
+    "invalid_interval": "定时间隔不能小于 1 小时，请调整后重试",
+    "account_unavailable": "账号服务暂时不可用，请稍后重试"
   },
   "tasks": {
     "section_active": "进行中",
@@ -442,7 +450,9 @@
       "action": "去粘贴链接"
     },
     "load_failed": "任务列表读取失败，请重试",
-    "retry_load": "重试"
+    "retry_load": "重试",
+    "bound_account": "绑定 {{label}}",
+    "rebind_aria": "换绑账号"
   },
   "schedules": {
     "new": "新建",

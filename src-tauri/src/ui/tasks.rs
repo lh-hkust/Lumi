@@ -77,11 +77,16 @@ pub struct TaskRunRowDto {
     /// reference → source url).
     pub title: String,
     /// The task's target kind code (`author_posts` / `author_likes` /
-    /// `author_collections` / `single_work`) — the mode badge; `null`
-    /// for an unresolved task (the J1 parse refused before resolving).
+    /// `author_collections` / `single_work` / `my_likes` /
+    /// `my_collections`) — the mode badge; `null` for an unresolved
+    /// task (the J1 parse refused before resolving).
     pub mode: Option<String>,
     /// The task's platform id, when resolved — the platform badge.
     pub platform: Option<String>,
+    /// The account the task is bound to (T 3.4, FR-AC-07 可查看), when
+    /// one is — the row's bound-account chip keys on it; the rebind
+    /// lane addresses the same id.
+    pub account_id: Option<String>,
     /// The run's state code (task-model §3.2's spelling).
     pub state: String,
     /// The row's statistics.
@@ -146,6 +151,7 @@ fn row_of(
         title,
         mode: facts.target_kind,
         platform: facts.platform,
+        account_id: facts.account_id,
         state: run.state.code().to_owned(),
         stats: TaskRunStatsDto {
             discovered: run.stats.total_items,
@@ -170,6 +176,15 @@ fn row_of(
 /// state actually became. Everything else is a storage fault
 /// (`disk_error`).
 fn action_error(error: TaskModelError) -> CommandError {
+    // T 3.4: the account-binding lane's refusal carries the login fact
+    // so the row can prompt the re-login (the recovery lane), not a
+    // generic disk/task code.
+    if matches!(error, TaskModelError::AccountSessionNotUsable { .. }) {
+        return CommandError {
+            code: "login_expired".to_owned(),
+            message: error.to_string(),
+        };
+    }
     let action_level = matches!(
         error,
         TaskModelError::IllegalTransition { .. }
@@ -295,4 +310,29 @@ pub async fn cancel_task_run<R: tauri::Runtime>(
 ) -> Result<(), CommandError> {
     let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
     engine.cancel_run(run_id).await.map_err(action_error)
+}
+
+/// Rebinds one task onto another account (T 3.4, FR-AC-07-H1 换绑): the
+/// **new** binding's session must be `active` (the same creation hard
+/// rule — a rebind onto a dead login would only move the doom); a
+/// refusal answers `login_expired` so the row can prompt the re-login.
+/// The task's next run (manual or scheduled) executes with the new
+/// account; other tasks are untouched (one task's row).
+#[tauri::command]
+pub async fn bind_task_account<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    task_id: crate::core::acquisition::TaskId,
+    account_id: String,
+) -> Result<(), CommandError> {
+    let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
+    // The pipeline's own code surface maps straight onto the row's
+    // copy (`login_expired` for the refused gate, `disk_error` for a
+    // store fault, the rest final).
+    engine
+        .rebind_task_account(task_id, &account_id)
+        .await
+        .map_err(|error| CommandError {
+            code: error.code().to_owned(),
+            message: error.to_string(),
+        })
 }

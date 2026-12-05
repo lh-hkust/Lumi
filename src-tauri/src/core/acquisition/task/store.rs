@@ -94,6 +94,13 @@ pub struct TaskRecord {
     /// scheduler re-derives every evaluation — never an input to the
     /// firing decision.
     pub next_run_at: Option<String>,
+    /// The account whose session this task executes with (T 3.4,
+    /// FR-AC-07): set for the login-bound kinds (`my_likes` /
+    /// `my_collections` / `following_selection`), `NULL` for every
+    /// public-caliber task and every task the account-deletion flow
+    /// unbound. The identity half of the account kinds' DownloadTarget
+    /// — the executor's session gate keys on it.
+    pub account_id: Option<String>,
 }
 
 /// One `run` row.
@@ -138,9 +145,10 @@ pub struct ItemRecord {
 
 /// The task-side facts one task-center run row renders from (T 2.7):
 /// the display name seeded at creation (挂账 1), the resolved target's
-/// kind/platform (the mode + platform badges), and the target reference
-/// (the title fallback). Joined per run so the listing is one query,
-/// not one-per-run.
+/// kind/platform (the mode + platform badges), the target reference
+/// (the title fallback), and the task's account binding (T 3.4 — the
+/// row's bound-account chip keys on it). Joined per run so the listing
+/// is one query, not one-per-run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunTaskFacts {
     /// The owning task's id.
@@ -159,6 +167,10 @@ pub struct RunTaskFacts {
     /// variant page's list id — the resolve slot's occupant): the
     /// title fallback between the display name and the source url.
     pub reference: Option<String>,
+    /// The account the task is bound to (T 3.4, FR-AC-07 可查看), when
+    /// one is — the login-bound kinds carry it; the UI renders the
+    /// bound-account chip from it (and the rebind lane addresses it).
+    pub account_id: Option<String>,
 }
 
 /// The task-model tables over one SQLite connection.
@@ -176,10 +188,11 @@ impl TaskModelStore {
     // -- task ----------------------------------------------------------------
 
     /// The task column list every task query selects (the 004 shape
-    /// plus the display name and the T 3.6 next-run projection).
+    /// plus the display name, the T 3.6 next-run projection, and the
+    /// T 3.4 account binding).
     const TASK_COLUMNS: &'static str = "id, source_url, target_kind, platform, target_work_id,
                             target_author_id, display_name, options_json, trigger_kind,
-                            schedule_json, state, created_at, next_run_at";
+                            schedule_json, state, created_at, next_run_at, account_id";
 
     /// Inserts a manual task (UL #6: the persistent intent) with its
     /// frozen options snapshot, the raw source input, and the display
@@ -475,6 +488,10 @@ impl TaskModelStore {
             TargetRef::Work { work_id } => (Some(work_id.as_str().to_owned()), None),
             TargetRef::Author { author_id } => (None, Some(author_id.as_str().to_owned())),
             TargetRef::Listing { list_id, .. } => (None, Some(list_id.as_str().to_owned())),
+            // The account kinds (T 3.4): the logged-in account is the
+            // identity — no URL-derived work/author id; the binding
+            // column carries the reference (bind_task_account).
+            TargetRef::Account => (None, None),
         };
         self.db.with_conn(|conn| {
             let changed = conn
@@ -509,6 +526,71 @@ impl TaskModelStore {
                 };
             }
             Ok(())
+        })
+    }
+
+    // -- the account binding (T 3.4 / FR-AC-07) -------------------------
+
+    /// Binds (or rebinds — H1 换绑) one task to an account: the session
+    /// reference the login-bound kinds execute with. Deliberately **not**
+    /// first-write-wins — the rebind is the documented lane for swapping
+    /// a task onto a recovered account; the creation flow and the rebind
+    /// command share this one write. `TaskNotFound` for an unknown task.
+    pub fn bind_task_account(
+        &self,
+        task_id: TaskId,
+        account_id: &str,
+    ) -> Result<(), TaskModelError> {
+        self.db.with_conn(|conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE task SET account_id = ?2 WHERE id = ?1",
+                    params![task_id, account_id],
+                )
+                .map_err(db)?;
+            if changed == 0 {
+                return Err(TaskModelError::TaskNotFound { task_id });
+            }
+            Ok(())
+        })
+    }
+
+    /// The tasks currently bound to one account (FR-AC-04-A2's 受影响任务
+    /// list, oldest first): each row's id and display name — the
+    /// account-deletion dialog's entries, read through the
+    /// [`crate::account::AccountBindings`] port (see `bindings.rs`).
+    pub fn bound_tasks_of_account(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<(TaskId, Option<String>)>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(
+                    "SELECT id, display_name FROM task
+                      WHERE account_id = ?1 ORDER BY id",
+                )
+                .map_err(db)?;
+            let rows = statement
+                .query_map(params![account_id], |row| {
+                    Ok((row.get::<_, TaskId>(0)?, row.get::<_, Option<String>>(1)?))
+                })
+                .map_err(db)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db)?;
+            Ok(rows)
+        })
+    }
+
+    /// Unbinds every task bound to one account (the account-deletion
+    /// flow's pre-step, FR-AC-04-A2 解绑): how many rows went `NULL`.
+    /// Idempotent — an already-unbound account answers zero.
+    pub fn unbind_tasks_of_account(&self, account_id: &str) -> Result<usize, TaskModelError> {
+        self.db.with_conn(|conn| {
+            conn.execute(
+                "UPDATE task SET account_id = NULL WHERE account_id = ?1",
+                params![account_id],
+            )
+            .map_err(db)
         })
     }
 
@@ -613,7 +695,8 @@ impl TaskModelStore {
                  t.source_url AS task_source_url, t.display_name AS task_display_name,
                  t.target_kind AS task_target_kind, t.platform AS task_platform,
                  t.target_work_id AS task_target_work_id,
-                 t.target_author_id AS task_target_author_id";
+                 t.target_author_id AS task_target_author_id,
+                 t.account_id AS task_account_id";
 
     /// Every run (newest first) joined with its task's facts — the
     /// task center's one-shot listing (T 2.7). `limit` bounds the row
@@ -1135,6 +1218,7 @@ type TaskFactsRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 /// Reads the task-center select's run columns plus the aliased task
@@ -1152,6 +1236,7 @@ fn run_columns_with_task_facts_of_row(
             row.get("task_platform")?,
             row.get("task_target_work_id")?,
             row.get("task_target_author_id")?,
+            row.get("task_account_id")?,
         ),
     ))
 }
@@ -1161,7 +1246,7 @@ fn run_columns_with_task_facts_of_row(
 /// comes from the run row (the join's own task id column is not
 /// selected — the run row already carries it).
 fn decode_task_facts(task_id: TaskId, row: TaskFactsRow) -> Result<RunTaskFacts, TaskModelError> {
-    let (source_url, display_name, target_kind, platform, work_id, author_id) = row;
+    let (source_url, display_name, target_kind, platform, work_id, author_id, account_id) = row;
     let reference = work_id.or(author_id);
     Ok(RunTaskFacts {
         task_id,
@@ -1170,6 +1255,7 @@ fn decode_task_facts(task_id: TaskId, row: TaskFactsRow) -> Result<RunTaskFacts,
         target_kind,
         platform,
         reference,
+        account_id,
     })
 }
 
@@ -1438,6 +1524,7 @@ type TaskRow = (
     String,
     String,
     Option<String>,
+    Option<String>,
 );
 
 /// Reads the task column list ([`TaskModelStore::TASK_COLUMNS`] plus
@@ -1457,6 +1544,7 @@ fn task_columns_of_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskRow> {
         row.get("state")?,
         row.get("created_at")?,
         row.get("next_run_at")?,
+        row.get("account_id")?,
     ))
 }
 
@@ -1477,6 +1565,7 @@ fn decode_task_row(row: TaskRow) -> Result<TaskRecord, TaskModelError> {
         state_code,
         created_at,
         next_run_at,
+        account_id,
     ) = row;
     let trigger =
         TriggerKind::parse(&trigger_code, schedule_json.as_deref()).map_err(|detail| {
@@ -1494,6 +1583,7 @@ fn decode_task_row(row: TaskRow) -> Result<TaskRecord, TaskModelError> {
         state: parse_task_state(&state_code)?,
         created_at,
         next_run_at,
+        account_id,
     })
 }
 

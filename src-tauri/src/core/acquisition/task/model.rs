@@ -560,6 +560,16 @@ pub enum TaskModelError {
         state: ItemState,
     },
 
+    /// The task's bound account session is not usable (T 3.4, A2's
+    /// retry-side refusal): the retry lane refused to re-execute with
+    /// a login that is expired/aborted/logging-in — the recovery is
+    /// the re-login or the rebind, never another retry.
+    #[error("task {task_id}'s bound account session is not usable — re-login or rebind first")]
+    AccountSessionNotUsable {
+        /// The task whose retry was refused.
+        task_id: TaskId,
+    },
+
     /// The run is not in a retry-reopen state (`partial`/`failed`); a
     /// running run retries in place and terminal `succeeded`/`cancelled`
     /// runs have nothing to reopen.

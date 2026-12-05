@@ -77,18 +77,24 @@ impl Default for DouyinAdapter {
     }
 }
 
-/// The M2 capability declaration (T 2.2): the single-work link plus the
-/// three author listing kinds — the J2 mode tabs the UI offers against
-/// douyin. The `my_*` account kinds stay Phase 3 (they need the session
-/// work); the 合集/音乐页 variants ride `author_posts` semantics (the
-/// [`url`] module's classification note), so no separate flag exists
-/// for them.
+/// The capability declaration (T 2.2's author kinds + T 3.4's own
+/// kinds): the single-work link, the three author listing kinds — the
+/// J2 mode tabs the UI offers against douyin — and the account kinds
+/// `my_likes`/`my_collections` (J3's account-card entries, FR-DL-05/06;
+/// `following_selection` stays T 3.5's). The 合集/音乐页 variants ride
+/// `author_posts` semantics (the [`url`] module's classification
+/// note), so no separate flag exists for them.
 fn listing_capabilities() -> CapabilityFlags {
     CapabilityFlags {
         supports_single_work: true,
         supports_author_posts: true,
         supports_likes: true,
         supports_collections: true,
+        supports_my_likes: true,
+        supports_my_collections: true,
+        requires_login_for: crate::platform::contract::TargetKindFlags::EMPTY
+            .with(crate::platform::contract::TargetKind::MyLikes)
+            .with(crate::platform::contract::TargetKind::MyCollections),
         ..CapabilityFlags::default()
     }
 }

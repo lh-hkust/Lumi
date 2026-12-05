@@ -45,11 +45,21 @@ export function TasksCenter({
   onExpand,
   onCancel,
   onRetry,
+  boundAccount,
+  rebindChoices,
+  onRebind,
 }: {
   state: TasksState;
   onExpand: (runId: number) => void;
   onCancel: (runId: number) => void;
   onRetry: (item: TaskItem) => void;
+  /** The account-label lookup for the bound rows' chips (T 3.4):
+   * account_id → label; the page owns the fetch. */
+  boundAccount: (accountId: string) => string | null;
+  /** The rebind select's choices: the active accounts (T 3.4, H1). */
+  rebindChoices: Array<{ account_id: string; label: string }>;
+  /** The rebind lane (one task's row write). */
+  onRebind: (taskId: number, accountId: string, runId: number) => void;
 }) {
   const { t } = useTranslation();
   // The countdown clock: the page's 1s tick event re-renders this
@@ -84,10 +94,13 @@ export function TasksCenter({
           onExpand={onExpand}
           onCancel={onCancel}
           onRetry={onRetry}
+          boundAccount={boundAccount}
+          rebindChoices={rebindChoices}
+          onRebind={onRebind}
         />
       );
     },
-    [historyRows, now, state, onExpand, onCancel, onRetry],
+    [historyRows, now, state, onExpand, onCancel, onRetry, boundAccount, rebindChoices, onRebind],
   );
 
   return (
@@ -117,6 +130,9 @@ export function TasksCenter({
               onExpand={onExpand}
               onCancel={onCancel}
               onRetry={onRetry}
+              boundAccount={boundAccount}
+              rebindChoices={rebindChoices}
+              onRebind={onRebind}
             />
           ))}
         </section>
@@ -168,6 +184,9 @@ const RunRow = memo(function RunRow({
   onExpand,
   onCancel,
   onRetry,
+  boundAccount,
+  rebindChoices,
+  onRebind,
 }: {
   row: TaskRunRow;
   /**
@@ -193,10 +212,20 @@ const RunRow = memo(function RunRow({
   onExpand: (runId: number) => void;
   onCancel: (runId: number) => void;
   onRetry: (item: TaskItem) => void;
+  /** The account-label lookup (T 3.4): the bound chip's text. */
+  boundAccount: (accountId: string) => string | null;
+  /** The rebind select's choices (the active accounts). */
+  rebindChoices: Array<{ account_id: string; label: string }>;
+  /** The rebind lane (one task's row write). */
+  onRebind: (taskId: number, accountId: string, runId: number) => void;
 }) {
   const { t } = useTranslation();
   const action = actionCopy(row, remaining);
   const active = row.state === "queued" || row.state === "running" || row.state === "finishing";
+  // T 3.4 (FR-AC-07 view/rebind): the bound-account chip — the label
+  // from the page's account lookup, the id as the data face; the
+  // rebind select offers the active accounts (H1: one task's row).
+  const boundLabel = row.account_id ? boundAccount(row.account_id) : null;
 
   return (
     <div
@@ -219,6 +248,41 @@ const RunRow = memo(function RunRow({
             <AppBadge tone="muted">{row.platform}</AppBadge>
           );
         })()}
+        {row.account_id ? (
+          <span
+            className="text-muted-foreground flex items-center gap-1 text-xs"
+            data-task-bound-account={row.account_id}
+          >
+            <span>·</span>
+            <span>{t("tasks.bound_account", { label: boundLabel ?? row.account_id })}</span>
+            {rebindChoices.length > 0 ? (
+              <select
+                className="bg-secondary text-secondary-foreground rounded border px-1 py-0.5 text-xs"
+                value={row.account_id}
+                aria-label={t("tasks.rebind_aria")}
+                data-task-rebind={row.task_id}
+                onChange={(event) => {
+                  if (event.target.value !== row.account_id) {
+                    onRebind(row.task_id, event.target.value, row.run_id);
+                  }
+                }}
+              >
+                {/* The current binding stays selectable (the no-op guard
+                    above keeps an unchanged pick inert). */}
+                <option value={row.account_id}>
+                  {boundLabel ?? row.account_id}
+                </option>
+                {rebindChoices
+                  .filter((choice) => choice.account_id !== row.account_id)
+                  .map((choice) => (
+                    <option key={choice.account_id} value={choice.account_id}>
+                      {choice.label}
+                    </option>
+                  ))}
+              </select>
+            ) : null}
+          </span>
+        ) : null}
         <StateBadge state={row.state} />
       </div>
 
@@ -500,6 +564,10 @@ const MODE_KEYS = {
   author_likes: "library.browse.mode_like",
   author_collections: "library.browse.mode_collect",
   single_work: "tasks.mode_single_work",
+  // T 3.4 (J3): the account kinds reuse the behavior badges — a
+  // my_likes run rows under the same likes-caliber badge.
+  my_likes: "library.browse.mode_like",
+  my_collections: "library.browse.mode_collect",
 } as const;
 
 /** The mode badge's locale key for a task's target kind. */

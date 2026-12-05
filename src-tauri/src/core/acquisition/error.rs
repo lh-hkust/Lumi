@@ -35,7 +35,7 @@ use crate::storage::naming::NamingError;
 /// list the `errors.*` locale namespace is built against (a code here
 /// without its key pair would render the raw key, which the parity gate
 /// and the pipeline suite both check).
-pub const ALL_CODES: [&str; 19] = [
+pub const ALL_CODES: [&str; 20] = [
     // Adapter-side (AdapterError::code, passed through).
     "network",
     "rate_limited",
@@ -56,6 +56,11 @@ pub const ALL_CODES: [&str; 19] = [
     "no_content_available",
     // Run control (T 2.1): the run-level cancelled terminal.
     "cancelled",
+    // The account session supply's infra fault (T 3.4): a gate answer
+    // failed on storage/unseal — never the login wording (ERR-04's
+    // prompt would mislead). Written by the executor's run-level block
+    // and `PipelineError::AccountSession`.
+    "account_unavailable",
     // Batch listing guard (T 2.2's review finding, landed with T 2.3):
     // the walk exceeded the page ceiling — an adapter contract
     // violation, deliberately NOT the `network` code. Written directly
@@ -146,6 +151,38 @@ pub enum PipelineError {
     /// surface can still render a terminal row (`已取消`).
     #[error("the run was cancelled by the user")]
     Cancelled,
+
+    /// The bound account's session is not usable (T 3.4, J3-E / A1):
+    /// the **creation** hard rule refused — the persisted status is
+    /// expired/aborted/logging-in (or the id is unknown), so no task
+    /// is created (`绝不带着失效 Session 创建注定失败的任务`). Final;
+    /// the recovery is the re-login lane, never a retry. The code
+    /// matches the adapter's `LoginExpired` (one login-expired copy
+    /// across both lanes).
+    #[error("the bound account {account_id}'s session is not active — re-login first")]
+    AccountLoginExpired {
+        /// The account whose status refused the creation.
+        account_id: String,
+    },
+
+    /// The session supply's infra fault (T 3.4): a store read, the
+    /// unseal, or the blocking pool failed while answering the gate —
+    /// not a login verdict, so it never wears the login copy. Final
+    /// for the attempt that hit it.
+    #[error(transparent)]
+    AccountSession(#[from] crate::account::SupplyError),
+
+    /// The account-lane target refusal (T 3.4): the requested kind is
+    /// not an account-bound listing kind, or the bound account's
+    /// platform has no registered adapter. Final — the input or the
+    /// wiring is wrong, not the network.
+    #[error("the account-lane {kind} target on {platform} is not usable")]
+    AccountTargetInvalid {
+        /// The platform spelling that could not be served.
+        platform: String,
+        /// The kind that was refused.
+        kind: TargetKind,
+    },
 }
 
 /// The disk-side error bucket: a terminal download or storage failure
@@ -207,6 +244,13 @@ impl PipelineError {
             PipelineError::NoContentSelected => "no_content_selected",
             PipelineError::NoContentAvailable => "no_content_available",
             PipelineError::Cancelled => "cancelled",
+            // The login fact (J3-E / A1): the same copy the adapter's
+            // LoginExpired uses — one re-login prompt across lanes.
+            PipelineError::AccountLoginExpired { .. } => "login_expired",
+            // The account surface's infra fault — its own copy, never
+            // the login wording (ERR-04's prompt would mislead here).
+            PipelineError::AccountSession(_) => "account_unavailable",
+            PipelineError::AccountTargetInvalid { .. } => "unsupported_link",
         }
     }
 

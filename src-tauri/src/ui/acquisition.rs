@@ -172,6 +172,37 @@ pub async fn create_list_task<R: tauri::Runtime>(
         .map_err(CommandError::from)
 }
 
+/// Creates and starts one **account-bound listing** task (T 3.4, J3
+/// step 2 / FR-AC-07-A1): the account-card entry's creation moment.
+/// `account_id` names the bound account; `kind` is the stable kind
+/// code (`my_likes` / `my_collections`); `options` freezes like
+/// `create_list_task`'s (`None` samples the defaults); `display_name`
+/// seeds the task row's title (the J3 flow passes 我的点赞/我的收藏夹 ·
+/// the account's label).
+///
+/// The J3 hard rule runs inside: a bound session that is not `active`
+/// answers the `login_expired` code — the page renders the re-login
+/// prompt (J3-E: 阻止创建), never a doomed task.
+#[tauri::command]
+pub async fn create_account_task<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    account_id: String,
+    kind: String,
+    options: Option<DownloadOptions>,
+    display_name: Option<String>,
+) -> Result<ListTaskStart, CommandError> {
+    let kind =
+        crate::platform::contract::TargetKind::from_code(&kind).ok_or_else(|| CommandError {
+            code: "unsupported_link".to_owned(),
+            message: format!("unknown account listing kind code: {kind}"),
+        })?;
+    let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
+    engine
+        .start_account_list_task(kind, &account_id, options, display_name)
+        .await
+        .map_err(CommandError::from)
+}
+
 // ---------------------------------------------------------------------------
 // The naming preview (J1 step 2b)
 // ---------------------------------------------------------------------------
