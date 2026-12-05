@@ -75,6 +75,10 @@ export interface AccountsState {
   /** How many pasted lines the last landing ignored (the muted note
    * under the list); `null` when the last paste had none. */
   pasteNotice: number | null;
+  /** The account whose FR-AC-06-A2 re-login window is up (the expired
+   * card's re-login button's busy face — cleared by the flow's
+   * `login_flow_ended` or the entry's own refusal). */
+  reloginInFlight: string | null;
 }
 
 /** The initial state (the load's answer arrives as `accounts_loaded`). */
@@ -86,6 +90,7 @@ export function initialAccountsState(): AccountsState {
     loginInFlight: false,
     pasting: null,
     pasteNotice: null,
+    reloginInFlight: null,
   };
 }
 
@@ -99,6 +104,9 @@ export type AccountsEvent =
   | { type: "login_window_opened" }
   | { type: "login_window_open_failed" }
   | { type: "login_flow_ended"; status: "active" | "aborted" }
+  | { type: "session_expired"; account_id: string; platform: string }
+  | { type: "relogin_started"; account_id: string }
+  | { type: "relogin_window_failed" }
   | { type: "paste_dialog_opened" }
   | { type: "paste_dialog_closed" }
   | { type: "paste_draft_changed"; value: string }
@@ -146,8 +154,41 @@ export function accountsReducer(state: AccountsState, event: AccountsEvent): Acc
     case "login_flow_ended":
       // Step 2's end (landed → the refresh's accounts_loaded adds the
       // card) or E (abandoned/timed out → no ghost account: the
-      // placeholder goes, the list is untouched).
-      return { ...state, loginInFlight: false };
+      // placeholder goes, the list is untouched). The re-login busy
+      // face clears with it: the flow's own outcome event (active on
+      // the same account id, or aborted — the row then keeps its
+      // expired state until the next refresh lands).
+      return { ...state, loginInFlight: false, reloginInFlight: null };
+
+    // -- the session_expired reminder (T 3.3 / ACC-02) ---------------
+
+    case "session_expired": {
+      // The maintenance lane's announcement: the row's status flips to
+      // expired in place (the badge renders immediately — an in-page
+      // reminder, never a modal), and the page's own refresh re-queries
+      // the audit facts. An unknown id (a row deleted between the
+      // invalidation and the event) is a no-op.
+      return {
+        ...state,
+        accounts: state.accounts.map((account) =>
+          account.account_id === event.account_id
+            ? { ...account, status: "expired" as const }
+            : account,
+        ),
+      };
+    }
+
+    // -- the FR-AC-06-A2 re-login entry --------------------------------
+
+    case "relogin_started":
+      // The expired card's re-login button: the busy face shows on that
+      // row until the login flow's own end event clears it.
+      return { ...state, reloginInFlight: event.account_id, editing: null };
+
+    case "relogin_window_failed":
+      // The window could not open (the page-level error shows); the
+      // busy face clears, the row stays expired.
+      return { ...state, reloginInFlight: null };
 
     // -- the paste dialog (FR-AC-02, the J4 variant) -------------------
 

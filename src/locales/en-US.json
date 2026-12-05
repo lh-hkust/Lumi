@@ -243,6 +243,8 @@
   "accounts": {
     "add_douyin": "Add account (Douyin)",
     "multi_note": "Multiple accounts can coexist on the same platform, each keeping its own login state.",
+    "relogin": "Sign in again",
+    "relogin_note": "The session expired; sign in again to restore it",
     "window_open": "The login window is open; finish logging in there. Closing it abandons the login.",
     "empty": {
       "title": "No accounts yet",
@@ -276,7 +278,8 @@
       "label_invalid": "The label cannot be empty or longer than 64 characters.",
       "not_found": "The account no longer exists; it may have been deleted.",
       "unavailable": "The account service is unavailable. Restart the app and retry.",
-      "delete_failed": "The action did not complete. Try again."
+      "delete_failed": "The action did not complete. Try again.",
+      "relogin_invalid": "This account does not need a re-login right now (use Add for a new account)"
     },
     "add_paste": "Paste cookies",
     "placeholder": {

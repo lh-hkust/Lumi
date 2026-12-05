@@ -275,7 +275,12 @@ const RunRow = memo(function RunRow({
           </span>
         ) : null}
         {row.failure_code ? (
-          <span className="text-destructive" data-task-failure>
+          // The row's failure reason (errors.<code>): the login-expiry
+          // marker rides the same surface (ACC-02's task-center half —
+          // the expired-session copy renders with its own key, never a
+          // modal); the attribute carries the code for the
+          // parity/evidence checks.
+          <span className="text-destructive" data-task-failure={row.failure_code}>
             {t(errorKey(row.failure_code))}
           </span>
         ) : null}

@@ -125,6 +125,39 @@ describe("J2 step 5: the listing loads and partitions", () => {
 // IA-03 — the partial update (row identity)
 // ---------------------------------------------------------------------------
 
+describe("the login-expiry marker (T 3.3 / ACC-02, the task-center half)", () => {
+  it("a login_expired run row flows through loaded and row updates with its code intact", () => {
+    // FR-AC-06-H1's row half: the failed run carries the
+    // `login_expired` reason the row renders from (errors.login_expired
+    // — the expired-session copy, never a modal); the code must survive
+    // the row-level partial updates the event bridge pushes.
+    const blocked = runRow({
+      run_id: 3,
+      state: "failed",
+      failure_code: "login_expired",
+      stats: { discovered: 4, completed: 2, skipped: 0, failed: 0, rejected: 0, retries: 0 },
+      live: null,
+      finished_at: "2026-12-04T12:00:40Z",
+    });
+    const state = drive([{ type: "loaded", rows: [blocked] }]);
+    expect(state.rows[0].failure_code).toBe("login_expired");
+
+    // A row-level refresh (the event bridge's single-row update) keeps
+    // every other row's identity — the marker rides the row it failed on.
+    const updated = runRow({
+      run_id: 3,
+      state: "failed",
+      failure_code: "login_expired",
+      stats: { discovered: 4, completed: 2, skipped: 0, failed: 0, rejected: 0, retries: 0 },
+      live: null,
+      finished_at: "2026-12-04T12:00:41Z",
+    });
+    const next = tasksReducer(state, { type: "row-updated", row: updated });
+    expect(next.rows[0].failure_code).toBe("login_expired");
+    expect(next.rows[0]).not.toBe(state.rows[0]);
+  });
+});
+
 describe("IA-03: row updates are row-level (the partial-update contract)", () => {
   it("a row-updated event replaces exactly one row object; the others keep identity", () => {
     // Delivered newest-first (the IPC's order).

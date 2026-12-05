@@ -683,7 +683,12 @@ pub fn seed_task_runs(store: &TaskModelStore, count: usize) {
         TargetKind::AuthorLikes,
         TargetKind::AuthorCollections,
     ];
-    let failures = ["network", "rate_limited", "target_not_found"];
+    let failures = [
+        "network",
+        "rate_limited",
+        "target_not_found",
+        "login_expired",
+    ];
     let seeded = std::time::Instant::now();
     for index in 0..count {
         let kind = kinds[index % kinds.len()];
@@ -729,11 +734,65 @@ pub fn seed_task_runs(store: &TaskModelStore, count: usize) {
             return;
         }
     }
+    // T 3.3's L4 lane (LUMICATCH_DEV_LOGIN_EXPIRED_RUN=1): one extra
+    // run row carrying the ACC-02 marker — a run-level login-expiry
+    // block, exactly the shape the hard rule pins (failed,
+    // `login_expired`, its landed items' attempt counts zero — the
+    // retryless terminal). Dev-only; never a shipped path.
+    if std::env::var("LUMICATCH_DEV_LOGIN_EXPIRED_RUN")
+        .ok()
+        .as_deref()
+        == Some("1")
+    {
+        if let Err(error) = seed_login_expired_run(store) {
+            tracing::warn!(%error, "dev task seed: the login-expired marker row failed");
+        }
+    }
     tracing::info!(
         count,
         elapsed_ms = seeded.elapsed().as_millis(),
         "dev task seed registered (LUMICATCH_DEV_TASK_SEED)"
     );
+}
+
+/// Seeds the T 3.3 marker row: one manual fixture task whose single
+/// run blocked run-level with `login_expired` (§3.2's Run 级阻断 face —
+/// the same shape the batch suite pins: the fetch refused, the items
+/// that landed keep their terminals, the retry counts stay zero).
+fn seed_login_expired_run(
+    store: &TaskModelStore,
+) -> Result<(), crate::core::acquisition::task::TaskModelError> {
+    use crate::core::acquisition::task::{ItemState, RunState};
+    use crate::platform::contract::TargetRef;
+
+    let options = crate::core::acquisition::DownloadOptions::default();
+    let target = ParsedTarget {
+        platform: FIXTURE_PLATFORM,
+        kind: TargetKind::AuthorPosts,
+        reference: TargetRef::Author {
+            author_id: crate::platform::contract::AuthorId::new("seed-login-expired".to_owned()),
+        },
+    };
+    let task_id = store.insert_manual_task(
+        "https://fixture.local/author/seed-login-expired",
+        &options,
+        Some("登录失效·示例"),
+    )?;
+    store.resolve_task_target(task_id, &target)?;
+    let run_id = store.insert_run(task_id)?;
+    store.transition_run(run_id, RunState::Running)?;
+    // Two landed items keep their terminals (the freeze §3.2 pins);
+    // their attempt counts stay zero — the walk stopped at the page
+    // fetch, never a retry.
+    for item_index in 0..2 {
+        let work_id = format!("seed-login-expired-{item_index}");
+        let item_id = store.insert_item(run_id, "fixture", &work_id)?;
+        store.transition_item(item_id, ItemState::FetchingMeta, None)?;
+        store.transition_item(item_id, ItemState::Downloading, None)?;
+        store.transition_item(item_id, ItemState::Succeeded, None)?;
+    }
+    store.finish_run(run_id, RunState::Failed, Some("login_expired"))?;
+    Ok(())
 }
 
 /// One seeded run's lifecycle walk: `queued → running`, its items
@@ -1029,17 +1088,39 @@ pub fn seed_accounts(service: &crate::account::AccountService, count: usize) {
             }
         };
         let created_at = format!("2026-12-01T08:{index:02}:00Z");
-        if let Err(error) = service.store.insert_active(
+        let account_id = match service.store.insert_active(
             &crate::account::store::NewAccount {
-                account_id,
+                account_id: account_id.clone(),
                 platform: "douyin".to_owned(),
                 label: (*label).to_owned(),
                 created_at,
             },
             &sealed,
         ) {
-            tracing::warn!(%error, "dev account seed: the insert failed");
-            return;
+            Ok(()) => account_id,
+            Err(error) => {
+                tracing::warn!(%error, "dev account seed: the insert failed");
+                return;
+            }
+        };
+        // T 3.3's L4 lane (LUMICATCH_DEV_ACCOUNT_EXPIRED=1): the LAST
+        // seeded card lands expired — the maintenance lane's own
+        // transition primitive drives the flip (the same edge the
+        // inspector writes), so the accounts page's expired badge and
+        // the FR-AC-06-A2 re-login entry render from the real state.
+        // Dev-only; never a shipped path.
+        if index + 1 == labels.len()
+            && std::env::var("LUMICATCH_DEV_ACCOUNT_EXPIRED")
+                .ok()
+                .as_deref()
+                == Some("1")
+        {
+            if let Err(error) = service.apply_session_event(
+                &account_id,
+                crate::account::SessionEvent::SessionInvalidated,
+            ) {
+                tracing::warn!(%error, "dev account seed: the expiry flip failed");
+            }
         }
     }
     tracing::info!(

@@ -232,6 +232,70 @@ describe("the J4 login placeholder (FR-AC-01 step 2)", () => {
   });
 });
 
+describe("the session_expired reminder (T 3.3 / ACC-02, FR-AC-05-A3)", () => {
+  it("flips the named row's status to expired in place — no modal, no round trip", () => {
+    const state = drive([
+      {
+        type: "accounts_loaded",
+        accounts: [account("a-1"), account("a-2")],
+      },
+      { type: "session_expired", account_id: "a-1", platform: "douyin" },
+    ]);
+    // The badge's own data: the row flipped, its neighbors untouched
+    // (the event names one account — the payload contract is
+    // account_id + platform, nothing else).
+    expect(state.accounts[0]).toMatchObject({ account_id: "a-1", status: "expired" });
+    expect(state.accounts[1]).toMatchObject({ account_id: "a-2", status: "active" });
+    // The rest of the row survived (identity, label, audit).
+    expect(state.accounts[0].label).toBe("Personal");
+  });
+
+  it("an event for an unknown id (a row deleted in flight) is a no-op", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "session_expired", account_id: "gone", platform: "douyin" },
+    ]);
+    expect(state.accounts[0].status).toBe("active");
+  });
+});
+
+describe("the re-login entry (FR-AC-06-A2, the expired card's recovery)", () => {
+  it("marks the one expired row busy; the flow's active end clears it", () => {
+    const state = drive([
+      {
+        type: "accounts_loaded",
+        accounts: [account("a-1", { status: "expired" }), account("a-2")],
+      },
+      { type: "relogin_started", account_id: "a-1" },
+    ]);
+    expect(state.reloginInFlight).toBe("a-1");
+
+    const recovered = drive([
+      { type: "relogin_started", account_id: "a-1" },
+      // The landed recovery: the login flow's own end event (the
+      // refresh's accounts_loaded then carries the recovered card).
+      { type: "login_flow_ended", status: "active" },
+    ]);
+    expect(recovered.reloginInFlight).toBeNull();
+  });
+
+  it("an abandoned recovery clears the busy face and keeps the row expired", () => {
+    const state = drive([
+      { type: "relogin_started", account_id: "a-1" },
+      { type: "login_flow_ended", status: "aborted" },
+    ]);
+    expect(state.reloginInFlight).toBeNull();
+  });
+
+  it("a window that could not open clears the busy face (the row stays expired)", () => {
+    const state = drive([
+      { type: "relogin_started", account_id: "a-1" },
+      { type: "relogin_window_failed" },
+    ]);
+    expect(state.reloginInFlight).toBeNull();
+  });
+});
+
 describe("the paste-Cookie dialog (FR-AC-02 / the J4 paste variant)", () => {
   it("opens with an empty draft and clears the last landing's note", () => {
     const state = drive([

@@ -339,6 +339,59 @@ impl AccountStore {
         }
     }
 
+    /// Stamps `last_validated_at` on one **active** row — the T 3.3
+    /// maintenance lane's A1 write (FR-AC-05-A1: 巡检时 Session 实际有效 →
+    /// 保持 active 且 last_validated_at 更新). The status guard is the
+    /// CAS half: an account that concurrently fell to `expired` is left
+    /// alone (a stale stamp must never refresh an expired row's audit),
+    /// and an unknown id reports `false` instead of a silent success.
+    pub fn touch_validated(
+        &self,
+        account_id: &str,
+        validated_at: &str,
+    ) -> Result<bool, AccountStoreError> {
+        self.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE account SET last_validated_at = ?2 \
+                     WHERE account_id = ?1 AND status = 'active'",
+                    params![account_id, validated_at],
+                )
+                .map_err(DbError::from)
+            })
+            .map_err(AccountStoreError::Query)
+            .map(|changed| changed > 0)
+    }
+
+    /// Rewrites one account's sealed cookie set — the FR-AC-06-A2
+    /// recovery's credential half (重新登录 → the *same* row keeps its
+    /// identity, its session material is replaced). The cipher seals
+    /// under the row's own account id, so the per-record key (and
+    /// INV-ACC-02's isolation) survives the replacement; the status
+    /// transition (`expired → active`) is **not** this write's concern —
+    /// the recovery use case applies it through
+    /// [`AccountService::apply_session_event`] after the cookies land.
+    ///
+    /// Returns whether a row changed — `false` means the account id is
+    /// unknown (the caller maps that onto its not-found error).
+    pub fn replace_cookies(
+        &self,
+        account_id: &str,
+        sealed: &SealedCookies,
+    ) -> Result<bool, AccountStoreError> {
+        self.db
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE account SET cookie_ciphertext = ?2, cookie_nonce = ?3 \
+                     WHERE account_id = ?1",
+                    params![account_id, sealed.ciphertext, &sealed.nonce[..]],
+                )
+                .map_err(DbError::from)
+            })
+            .map_err(AccountStoreError::Query)
+            .map(|changed| changed > 0)
+    }
+
     /// Reads one record's sealed cookie set straight off the row — for
     /// the unsealing path (Phase 3 adapters) and the ciphertext
     /// assertions. Ciphertext only; never plaintext.
@@ -654,5 +707,127 @@ mod tests {
             .set_status("acc-x", SessionStatus::Active, SessionStatus::Expired, None)
             .expect("the guarded write runs");
         assert_eq!(missing, StatusWrite::Missing);
+    }
+
+    /// The A1 stamp (T 3.3 / FR-AC-05-A1): `touch_validated` rewrites
+    /// `last_validated_at` only on an **active** row — an expired row
+    /// keeps its last stamp (a failed validation never refreshes the
+    /// audit column), and an unknown id reports `false`.
+    #[test]
+    fn touch_validated_stamps_only_active_rows() {
+        let store = AccountStore::open_in_memory().expect("store");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher");
+        let sealed = sealed_for(&cipher, "acc-1");
+        store
+            .insert_active(
+                &NewAccount {
+                    account_id: "acc-1".to_owned(),
+                    platform: "douyin".to_owned(),
+                    label: "douyin".to_owned(),
+                    created_at: "2026-12-04T01:00:00Z".to_owned(),
+                },
+                &sealed,
+            )
+            .expect("insert");
+
+        // Active: the stamp lands.
+        assert!(store
+            .touch_validated("acc-1", "2026-12-05T09:00:00Z")
+            .expect("the stamp write runs"));
+        assert_eq!(
+            store
+                .get("acc-1")
+                .expect("get")
+                .expect("row")
+                .last_validated_at
+                .as_deref(),
+            Some("2026-12-05T09:00:00Z")
+        );
+
+        // Expired: the guard refuses — the login-time stamp survives.
+        store
+            .set_status("acc-1", SessionStatus::Active, SessionStatus::Expired, None)
+            .expect("the guarded write runs");
+        assert!(!store
+            .touch_validated("acc-1", "2026-12-06T09:00:00Z")
+            .expect("the stamp write runs"));
+        assert_eq!(
+            store
+                .get("acc-1")
+                .expect("get")
+                .expect("row")
+                .last_validated_at
+                .as_deref(),
+            Some("2026-12-05T09:00:00Z")
+        );
+
+        // Unknown id: false, never a silent success.
+        assert!(!store
+            .touch_validated("acc-x", "2026-12-06T09:00:00Z")
+            .expect("the stamp write runs"));
+    }
+
+    /// The A2 credential half (FR-AC-06-A2): `replace_cookies` swaps the
+    /// sealed set on the row while the identity (and the per-record key,
+    /// which derives from the account id) stays — the new ciphertext
+    /// opens under the same record identity and never under another's.
+    #[test]
+    fn replace_cookies_swaps_the_sealed_set_in_place() {
+        let store = AccountStore::open_in_memory().expect("store");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher");
+        let sealed = sealed_for(&cipher, "acc-1");
+        store
+            .insert_active(
+                &NewAccount {
+                    account_id: "acc-1".to_owned(),
+                    platform: "douyin".to_owned(),
+                    label: "douyin".to_owned(),
+                    created_at: "2026-12-04T01:00:00Z".to_owned(),
+                },
+                &sealed,
+            )
+            .expect("insert");
+
+        // A second account: the replacement must never leak onto it.
+        let other = sealed_for(&cipher, "acc-2");
+        store
+            .insert_active(
+                &NewAccount {
+                    account_id: "acc-2".to_owned(),
+                    platform: "douyin".to_owned(),
+                    label: "工作号".to_owned(),
+                    created_at: "2026-12-04T02:00:00Z".to_owned(),
+                },
+                &other,
+            )
+            .expect("insert");
+
+        let resealed = cipher
+            .seal("acc-1", "douyin", "sessionid=fresh; ttwid=fresh-device")
+            .expect("re-seal");
+        assert!(store
+            .replace_cookies("acc-1", &resealed)
+            .expect("the replacement write runs"));
+        // The new set reads back and opens to the fresh values under the
+        // same record identity.
+        let read_back = store.sealed_cookies("acc-1").expect("read").expect("row");
+        assert_eq!(read_back, resealed);
+        assert_eq!(
+            cipher.open("acc-1", "douyin", &read_back).expect("open"),
+            "sessionid=fresh; ttwid=fresh-device"
+        );
+        // The neighbor is untouched (INV-ACC-02 isolation).
+        assert_eq!(
+            store.sealed_cookies("acc-2").expect("read").expect("row"),
+            other
+        );
+        // The row's identity columns survived the replacement.
+        let record = store.get("acc-1").expect("get").expect("row");
+        assert_eq!(record.platform, "douyin");
+        assert_eq!(record.status, SessionStatus::Active);
+        // An unknown id reports false.
+        assert!(!store
+            .replace_cookies("acc-x", &resealed)
+            .expect("the replacement write runs"));
     }
 }

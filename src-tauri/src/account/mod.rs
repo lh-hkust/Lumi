@@ -20,7 +20,10 @@
 //! * [`login`] — the WebView login flow: the independent login window,
 //!   the cookie-store polling detector, and the abort semantics (J4);
 //! * [`mock_login`] — the loopback mock login page the automated
-//!   scenarios drive.
+//!   scenarios drive;
+//! * [`maintenance`] — the T 3.3 lane: the session inspection primitive
+//!   (ACC-01's two detection moments), the `session_expired` domain
+//!   event channel, and the daily inspection loop.
 //!
 //! Multi-account (INV-ACC-02) is the T 3.1 upgrade over M1's
 //! single-login surface: same-platform accounts coexist, each sealed
@@ -30,6 +33,7 @@
 pub mod cookies;
 pub mod crypto;
 pub mod login;
+pub mod maintenance;
 pub mod manage;
 pub mod mock_login;
 pub mod paste;
@@ -40,11 +44,19 @@ pub mod store;
 use std::path::Path;
 use std::sync::Arc;
 
+use crate::account::cookies::KeyCookies;
+
 pub use crypto::{
     AccountCipher, CryptoError, KeyProvider, KeyringKeyProvider, MasterKeyError, SealedCookies,
     StaticKeyProvider,
 };
-pub use login::{LoginDetection, LoginError, LoginStateEvent, LoginWatch, LOGIN_WINDOW_LABEL};
+pub use login::{
+    complete_login, recover_session, LoginDetection, LoginError, LoginStateEvent, LoginWatch,
+    ReloginError, LOGIN_WINDOW_LABEL,
+};
+pub use maintenance::{
+    InspectionOutcome, InspectorConfig, InspectorHandle, MaintenanceError, SessionExpiredEvent,
+};
 pub use manage::{
     AccountBindingError, AccountBindings, BoundTaskRef, DeleteOutcome, DeletePreview, LabelRule,
     ManageError, NoAccountBindings, LABEL_MAX_CHARS,
@@ -72,7 +84,10 @@ pub const MASTER_KEY_ACCOUNT: &str = "account-master-key";
 /// table's binding column (see [`manage`]'s docs for the seam's scope
 /// split). The probe is [`DouyinSessionProbe`] in production and a
 /// scripted mock in the automated suites (the paste flow's 验证 step
-/// and T 3.3's maintenance lane share it).
+/// and T 3.3's maintenance lane share it). The `session_events`
+/// channel is the `session_expired` domain event's bus (§3): the
+/// maintenance lane sends, the app-side forwarder subscribes — see
+/// [`maintenance`]'s docs.
 pub struct AccountService {
     /// The account store (ciphertext + nonce rows).
     pub store: Arc<AccountStore>,
@@ -84,6 +99,10 @@ pub struct AccountService {
     /// The session validation probe (the paste flow now; T 3.3's
     /// ACC-01 detection lane next — one seam, both callers).
     pub probe: Arc<dyn SessionProbe>,
+    /// The `session_expired` domain events (the maintenance lane's
+    /// `active → expired` announcements; the payload is account_id +
+    /// platform only, never session material).
+    session_events: tokio::sync::broadcast::Sender<SessionExpiredEvent>,
 }
 
 impl AccountService {
@@ -112,11 +131,29 @@ impl AccountService {
         bindings: Arc<dyn AccountBindings>,
         probe: Arc<dyn SessionProbe>,
     ) -> Self {
+        let (session_events, _) =
+            tokio::sync::broadcast::channel(maintenance::SESSION_EVENT_CAPACITY);
         Self {
             store,
             cipher,
             bindings,
             probe,
+            session_events,
+        }
+    }
+
+    /// Clones the service's shared parts into a new value the blocking
+    /// pool can own (every field is an `Arc` or a clonable channel
+    /// sender — the clone shares state, it does not copy it). Private
+    /// to the account context: the IPC and maintenance lanes are the
+    /// only callers that move a service across an await.
+    pub(crate) fn clone_parts(&self) -> Self {
+        Self {
+            store: Arc::clone(&self.store),
+            cipher: Arc::clone(&self.cipher),
+            bindings: Arc::clone(&self.bindings),
+            probe: Arc::clone(&self.probe),
+            session_events: self.session_events.clone(),
         }
     }
 
@@ -138,6 +175,20 @@ impl AccountService {
     /// A2's delete: unbind the affected tasks, then remove the row.
     pub fn delete(&self, account_id: &str) -> Result<DeleteOutcome, ManageError> {
         manage::delete_account(&self.store, self.bindings.as_ref(), account_id)
+    }
+
+    /// FR-AC-06-A2's use case at the service level: recover one
+    /// **expired** account with a freshly landed login (see
+    /// [`login::recover_session`] — the free function the landing lane
+    /// drives; this method is the IPC-side entry over the same parts).
+    /// Blocking SQLite work on the caller's behalf: callers wrap this
+    /// in `spawn_blocking`.
+    pub fn recover_session(
+        &self,
+        account_id: &str,
+        cookies: &KeyCookies,
+    ) -> Result<crate::account::store::AccountRecord, ReloginError> {
+        login::recover_session(&self.store, &self.cipher, account_id, cookies)
     }
 
     /// Applies one Session state transition to a persisted account —

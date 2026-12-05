@@ -51,8 +51,8 @@
 use serde_json::Value;
 
 use super::meta::{
-    encode_query, is_login_required, network_error, normalize_detail, retry_after_hint,
-    sign_failure_str, sign_web_query, with_audit, BodyRead, WebSession, WEB_HEADERS,
+    encode_query, is_login_required, network_error, normalize_detail, sign_failure_str,
+    sign_web_query, web_send_soft_refresh, with_audit, WebSendAnswer, WebSession,
 };
 use super::sign::config::SignConfig;
 use super::PLATFORM;
@@ -117,7 +117,7 @@ pub(crate) async fn list_page(
     let route = route_of(target)?;
     let config = SignConfig::load_default()
         .map_err(|error| sign_failure_str(&format!("the sign config failed to load: {error}")))?;
-    let web = WebSession::from_session(session);
+    let mut web = WebSession::from_session(session);
 
     // — the request: the shared web param table plus the listing's own
     //   key params, signed exactly like the detail chain —
@@ -160,53 +160,60 @@ pub(crate) async fn list_page(
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
     params.extend(key_params);
-    let pairs: Vec<(&str, &str)> = params
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.as_str()))
-        .collect();
-    let query = encode_query(&pairs);
-    let unsigned = format!("{endpoint}?{query}");
-    let signed = sign_web_query(unsigned, &query, &config, &web)
-        .map_err(|error| sign_failure_str(&format!("the listing sign failed: {error}")))?;
 
-    let mut request = client.get(&signed);
-    for (name, value) in WEB_HEADERS {
-        request = request.header(name, value);
-    }
-    if let Some(cookie_header) = web.cookie_header.as_deref() {
-        request = request.header("Cookie", cookie_header);
-    }
-    if !web.uifid.is_empty() {
-        request = request.header("uifid", web.uifid.as_str());
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| network_error(&error.to_string()))?;
-
-    let status = response.status().as_u16();
-    if status == 429 {
-        return Err(AdapterError::RateLimited {
-            platform: PLATFORM,
-            retry_after: retry_after_hint(&response),
-        });
-    }
-    if status != 200 {
-        // ASSUMPTION (module doc): no App fallback for listings — the
-        // retryable sign family (ERR-01) carries 403/5xx.
-        return Err(sign_failure_str(&format!(
-            "the listing endpoint answered {status}"
-        )));
-    }
-    let body = match super::meta::read_body_capped(response, LIST_BODY_CAP).await {
-        BodyRead::Complete(body) => body,
-        BodyRead::TooLarge | BodyRead::Transport => {
-            return Err(sign_failure_str("the listing body was unreadable"))
+    // — the send (ACC-03's soft refresh rides inside: an empty-200
+    //   anti-bot marker silently refreshes the msToken and retries the
+    //   same page once) —
+    let answer = web_send_soft_refresh(
+        client,
+        &mut web,
+        |web| {
+            let pairs: Vec<(&str, &str)> = params
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect();
+            let query = encode_query(&pairs);
+            let unsigned = format!("{endpoint}?{query}");
+            sign_web_query(unsigned, &query, &config, web)
+        },
+        LIST_BODY_CAP,
+    )
+    .await
+    .map_err(|error| sign_failure_str(&format!("the listing sign failed: {error}")))?;
+    let data: Value = match answer {
+        WebSendAnswer::Status {
+            status: 429,
+            retry_after,
+        } => {
+            return Err(AdapterError::RateLimited {
+                platform: PLATFORM,
+                retry_after,
+            });
         }
-    };
-    let data: Value = match serde_json::from_slice::<Value>(&body) {
-        Ok(data) if data.is_object() => data,
-        _ => return Err(sign_failure_str("the listing answered non-JSON")),
+        WebSendAnswer::Status { status, .. } => {
+            // ASSUMPTION (module doc): no App fallback for listings — the
+            // retryable sign family (ERR-01) carries 403/5xx.
+            return Err(sign_failure_str(&format!(
+                "the listing endpoint answered {status}"
+            )));
+        }
+        WebSendAnswer::Transport => {
+            return Err(network_error("the listing transport failed"));
+        }
+        WebSendAnswer::Unreadable => {
+            return Err(sign_failure_str("the listing body was unreadable"));
+        }
+        WebSendAnswer::EmptyBody => {
+            // The anti-bot marker persisted past ACC-03's refresh retry —
+            // the original non-answer classification (ERR-01).
+            return Err(sign_failure_str(
+                "the listing kept answering an empty body after the msToken refresh",
+            ));
+        }
+        WebSendAnswer::Body(body) => match serde_json::from_slice::<Value>(&body) {
+            Ok(data) if data.is_object() => data,
+            _ => return Err(sign_failure_str("the listing answered non-JSON")),
+        },
     };
 
     if is_login_required(&data) {

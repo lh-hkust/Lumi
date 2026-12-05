@@ -66,7 +66,8 @@ use url::Url;
 use crate::account::cookies::KeyCookies;
 use crate::account::crypto::{AccountCipher, CryptoError, MasterKeyError};
 use crate::account::mock_login;
-use crate::account::store::{AccountStore, AccountStoreError, NewAccount};
+use crate::account::session::{SessionEvent, SessionStatus};
+use crate::account::store::{AccountStore, AccountStoreError, NewAccount, StatusWrite};
 
 /// The login window's label (the window-event router matches it).
 pub const LOGIN_WINDOW_LABEL: &str = "login";
@@ -125,8 +126,10 @@ pub struct LoginStateEvent {
     pub status: &'static str,
     /// The account the login landed on, when one did.
     pub account_id: Option<String>,
-    /// The platform that was logged into.
-    pub platform: &'static str,
+    /// The platform that was logged into (the row's own platform for a
+    /// recovery; the constant for the J4 添加 lane, where douyin is the
+    /// only adapter).
+    pub platform: String,
 }
 
 /// The login flow's failure surface.
@@ -362,6 +365,131 @@ pub fn complete_login(
     Ok(account_id)
 }
 
+/// Recovers one **expired** account with a freshly landed login —
+/// FR-AC-06-A2's use case (验证恢复): the *same* row keeps its identity
+/// and gets the new sealed cookie set (`replace_cookies` — the
+/// per-record key derives from the account id, so the replacement
+/// seals under the record's own key, INV-ACC-02), then the
+/// `expired → active` transition lands through the T 3.2 primitive
+/// (stamping `last_validated_at`: a landed re-login *is* a passing
+/// validation).
+///
+/// Scope split against the 添加 lane: this entry refuses a row that is
+/// not `expired` ([`ReloginError::NotExpired`]) — the recovery is a
+/// transition of an existing row, never a duplicate-creating landing.
+/// **Known behavior (T 3.2's 交接挂账, recorded)**: re-logging in
+/// through the *添加* entry (WebView or paste) on an expired account
+/// lands a **new** active row instead of recovering the old one — the
+/// correct path is this entry (the expired card's 重新登录 button).
+///
+/// Blocking SQLite work on the caller's behalf: callers wrap this in
+/// `spawn_blocking` (the IPC layer's convention).
+pub fn recover_session(
+    store: &AccountStore,
+    cipher: &AccountCipher,
+    account_id: &str,
+    cookies: &KeyCookies,
+) -> Result<crate::account::store::AccountRecord, ReloginError> {
+    let record = store.get(account_id)?.ok_or(ReloginError::NotFound {
+        account_id: account_id.to_owned(),
+    })?;
+    if record.status != SessionStatus::Expired {
+        return Err(ReloginError::NotExpired {
+            account_id: account_id.to_owned(),
+            status: record.status,
+        });
+    }
+    // The credential half: seal under the row's own identity.
+    let sealed = cipher
+        .seal(account_id, &record.platform, &cookies.to_cookie_header())
+        .map_err(LoginError::from)?;
+    store.replace_cookies(account_id, &sealed)?;
+    // The state half: the 验证恢复 edge (CAS-guarded; a row that moved
+    // concurrently refuses here with the cookies already replaced —
+    // harmless: fresher credentials on a row whose own writer stands).
+    let recovered = apply_recover(store, account_id)?;
+    tracing::info!(
+        account_id,
+        platform = %record.platform,
+        keys = %cookies.names().collect::<Vec<_>>().join(","),
+        "expired account recovered by re-login (FR-AC-06-A2)"
+    );
+    Ok(recovered)
+}
+
+/// The `expired → active` edge applied straight over the store —
+/// `AccountService::apply_session_event`'s storage half, extracted so
+/// the landing lane (which holds the store, not a service) drives the
+/// same guarded write.
+fn apply_recover(
+    store: &AccountStore,
+    account_id: &str,
+) -> Result<crate::account::store::AccountRecord, ReloginError> {
+    let record = store.get(account_id)?.ok_or(ReloginError::NotFound {
+        account_id: account_id.to_owned(),
+    })?;
+    let target = record
+        .status
+        .transition(SessionEvent::SessionRecovered)
+        .map_err(ReloginError::Illegal)?;
+    let validated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    match store.set_status(account_id, record.status, target, Some(&validated_at))? {
+        StatusWrite::Changed => Ok(store.get(account_id)?.ok_or(ReloginError::NotFound {
+            account_id: account_id.to_owned(),
+        })?),
+        StatusWrite::Missing => Err(ReloginError::NotFound {
+            account_id: account_id.to_owned(),
+        }),
+        StatusWrite::Guarded { actual } => Err(ReloginError::Guarded {
+            account_id: account_id.to_owned(),
+            expected: record.status,
+            actual,
+        }),
+    }
+}
+
+/// The re-login use case's failure surface (see [`recover_session`]).
+#[derive(Debug, thiserror::Error)]
+pub enum ReloginError {
+    /// No account row carries the id.
+    #[error("no account with id {account_id}")]
+    NotFound {
+        /// The unknown account id.
+        account_id: String,
+    },
+    /// The row is not `expired` — the recovery targets expired rows
+    /// (the 添加 lane is the new-row flow).
+    #[error(
+        "the account {account_id} is {status:?}, not expired (the recovery targets expired rows)"
+    )]
+    NotExpired {
+        /// The account id.
+        account_id: String,
+        /// The row's actual state.
+        status: SessionStatus,
+    },
+    /// The row's state does not accept the recovery edge (the pure
+    /// machine's refusal; the row is untouched).
+    #[error(transparent)]
+    Illegal(#[from] crate::account::IllegalSessionTransition),
+    /// The row moved between the read and the guarded write.
+    #[error("the account {account_id} moved to {actual:?} before the recovery write (expected {expected:?})")]
+    Guarded {
+        /// The account id.
+        account_id: String,
+        /// The state the use case based its transition on.
+        expected: SessionStatus,
+        /// The state the row actually held at write time.
+        actual: SessionStatus,
+    },
+    /// The store read or write failed.
+    #[error(transparent)]
+    Store(#[from] crate::account::AccountStoreError),
+    /// The sealing failed.
+    #[error(transparent)]
+    Sealing(#[from] LoginError),
+}
+
 // ---------------------------------------------------------------------------
 // The window orchestration
 // ---------------------------------------------------------------------------
@@ -412,6 +540,37 @@ pub fn start_login_window<R: Runtime>(
     store: Arc<AccountStore>,
     cipher: Arc<AccountCipher>,
 ) -> Result<(), LoginError> {
+    spawn_login_flow(app, store, cipher, Landing::NewRow)
+}
+
+/// Opens the login window in **recovery mode** (FR-AC-06-A2): the same
+/// J4 window and detector, but a landed login recovers the named
+/// **expired** row instead of inserting a new one —
+/// [`recover_session`] replaces its cookies and applies the
+/// `expired → active` edge. The account's row is untouched on an
+/// abandonment or timeout (it stays expired; no ghost, no event
+/// beyond the page's `aborted`).
+///
+/// The wrong-state guard lives in the use case (a row that is not
+/// `expired` refuses the recovery) and again in the landing (the race
+/// window between the guard and the land is closed by the transition's
+/// CAS).
+pub fn start_relogin_window<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    store: Arc<AccountStore>,
+    cipher: Arc<AccountCipher>,
+    account_id: String,
+) -> Result<(), LoginError> {
+    spawn_login_flow(app, store, cipher, Landing::Recover(account_id))
+}
+
+/// The shared window-open + detect spawn both entries funnel through.
+fn spawn_login_flow<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    store: Arc<AccountStore>,
+    cipher: Arc<AccountCipher>,
+    landing: Landing,
+) -> Result<(), LoginError> {
     if let Some(existing) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
         let _ = existing.set_focus();
         return Ok(());
@@ -436,9 +595,21 @@ pub fn start_login_window<R: Runtime>(
     tauri::async_runtime::spawn(async move {
         let detection =
             detect_login(source, closed, POLL_INTERVAL, LOGIN_DEADLINE, POLL_TIMEOUT).await;
-        land_login_outcome(app, store, cipher, detection).await;
+        land_outcome(app, store, cipher, landing, detection).await;
     });
     Ok(())
+}
+
+/// Which row a landed login materializes into — the J4 添加 lane
+/// (`start_login_window`) vs the FR-AC-06-A2 recovery lane
+/// (`start_relogin_window`).
+enum Landing {
+    /// A brand-new account row: `complete_login` inserts `active`
+    /// (J4).
+    NewRow,
+    /// The named **expired** row recovers: `recover_session` replaces
+    /// its cookies and applies `expired → active` (FR-AC-06-A2).
+    Recover(String),
 }
 
 /// Lands one detector outcome — the J4 flow's second half, extracted
@@ -447,45 +618,63 @@ pub fn start_login_window<R: Runtime>(
 ///
 /// * `LoggedIn` — the window-scoped `logging_in → active` edge
 ///   materialized: seal → store (a blocking task) → emit `active` →
-///   close the window (读取 → 加密 → 入库 → 关窗);
+///   close the window (读取 → 加密 → 入库 → 关窗). In
+///   [`Landing::Recover`] the same shape recovers the expired row
+///   (replace cookies + the `expired → active` edge) — the event and
+///   the window close are identical, only the row the landing touches
+///   differs;
 /// * `Aborted` — the user closed the window (J4-E): emit `aborted`,
-///   **no row**;
+///   **no row** (in recovery mode: the expired row stays exactly as it
+///   was);
 /// * `Timeout` — the deadline passed with the window still open
 ///   (放弃/超时 → aborted): close the window first (the detector is
 ///   dead — a user finishing after the deadline would never be
 ///   noticed), then emit the same `aborted` outcome, **no row**.
 ///
 /// A store failure on the landing arm also reports `aborted`: no row
-/// exists either way, and the page's refresh shows the honest state
-/// (nothing landed).
-pub async fn land_login_outcome<R: Runtime>(
+/// changes either way, and the page's refresh shows the honest state.
+async fn land_outcome<R: Runtime>(
     app: tauri::AppHandle<R>,
     store: Arc<AccountStore>,
     cipher: Arc<AccountCipher>,
+    landing: Landing,
     detection: LoginDetection,
 ) {
     match detection {
         LoginDetection::LoggedIn(cookies) => {
             // Blocking SQLite work off the async worker, then land
-            // the outcome (J4 step 2: 读取 → 加密 → 入库 → 关窗).
-            let joined = tauri::async_runtime::spawn_blocking(move || {
-                complete_login(&store, &cipher, "douyin", "douyin", &cookies)
+            // the outcome (J4 step 2: 读取 → 加密 → 入库 → 关窗; the
+            // recovery lane swaps 入库 for the row's replace+recover).
+            let account_id = match &landing {
+                Landing::NewRow => None,
+                Landing::Recover(account_id) => Some(account_id.clone()),
+            };
+            let joined = tauri::async_runtime::spawn_blocking(move || match landing {
+                Landing::NewRow => complete_login(&store, &cipher, "douyin", "douyin", &cookies)
+                    .map(|id| (id, "douyin".to_owned()))
+                    .map_err(|error| error.to_string()),
+                Landing::Recover(account_id) => {
+                    recover_session(&store, &cipher, &account_id, &cookies)
+                        .map(|record| (record.account_id, record.platform))
+                        .map_err(|error| error.to_string())
+                }
             })
             .await;
-            let landed: Result<String, LoginError> = match joined {
+            let landed: Result<(String, String), String> = match joined {
                 Ok(result) => result,
-                Err(error) => Err(LoginError::Task(error.to_string())),
+                Err(error) => Err(error.to_string()),
             };
             match landed {
-                Ok(account_id) => {
+                Ok((account_id, platform)) => {
                     // Key names of the sealed set were already logged
-                    // by complete_login; the event carries ids only.
+                    // by the landing use cases; the event carries ids
+                    // only.
                     let _ = app.emit(
                         "account_state_changed",
                         LoginStateEvent {
                             status: "active",
                             account_id: Some(account_id),
-                            platform: "douyin",
+                            platform,
                         },
                     );
                     close_login_window(&app);
@@ -496,8 +685,8 @@ pub async fn land_login_outcome<R: Runtime>(
                         "account_state_changed",
                         LoginStateEvent {
                             status: "aborted",
-                            account_id: None,
-                            platform: "douyin",
+                            account_id,
+                            platform: "douyin".to_owned(),
                         },
                     );
                     close_login_window(&app);
@@ -506,14 +695,19 @@ pub async fn land_login_outcome<R: Runtime>(
         }
         LoginDetection::Aborted => {
             // J4-E: 放弃登录 → aborted, no ghost account (no row was
-            // ever written; only the event tells the page).
+            // ever written; only the event tells the page). In
+            // recovery mode the expired row is untouched.
             tracing::info!("login aborted by the user (window closed)");
+            let account_id = match &landing {
+                Landing::NewRow => None,
+                Landing::Recover(account_id) => Some(account_id.clone()),
+            };
             let _ = app.emit(
                 "account_state_changed",
                 LoginStateEvent {
                     status: "aborted",
-                    account_id: None,
-                    platform: "douyin",
+                    account_id,
+                    platform: "douyin".to_owned(),
                 },
             );
         }
@@ -522,22 +716,52 @@ pub async fn land_login_outcome<R: Runtime>(
             // still open. Close it first — the detector is gone, so a
             // login finishing after the deadline would never be
             // noticed; leaving the window open would trap the user.
-            // No row either way (J4-E discipline).
+            // No row changes either way (J4-E discipline; the recovery
+            // row stays expired).
             tracing::warn!(
                 deadline_secs = LOGIN_DEADLINE.as_secs(),
                 "login deadline passed — closing the login window"
             );
             close_login_window(&app);
+            let account_id = match &landing {
+                Landing::NewRow => None,
+                Landing::Recover(account_id) => Some(account_id.clone()),
+            };
             let _ = app.emit(
                 "account_state_changed",
                 LoginStateEvent {
                     status: "aborted",
-                    account_id: None,
-                    platform: "douyin",
+                    account_id,
+                    platform: "douyin".to_owned(),
                 },
             );
         }
     }
+}
+
+/// Lands one detector outcome for a **new** account row (J4 添加) —
+/// the extracted public entry the original flow and its mock-runtime
+/// suite drive; see [`land_outcome`] for the outcome matrix.
+pub async fn land_login_outcome<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    store: Arc<AccountStore>,
+    cipher: Arc<AccountCipher>,
+    detection: LoginDetection,
+) {
+    land_outcome(app, store, cipher, Landing::NewRow, detection).await;
+}
+
+/// Lands one detector outcome for an **expired** row's recovery
+/// (FR-AC-06-A2 重新登录) — the recovery lane's extracted public entry
+/// (the mock-runtime suite's drive; see [`land_outcome`]).
+pub async fn land_relogin_outcome<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    store: Arc<AccountStore>,
+    cipher: Arc<AccountCipher>,
+    account_id: String,
+    detection: LoginDetection,
+) {
+    land_outcome(app, store, cipher, Landing::Recover(account_id), detection).await;
 }
 
 /// Closes the login window (the success path of J4 step 2).
@@ -929,5 +1153,154 @@ mod tests {
         let emitted = events.lock().expect("event sink").clone();
         assert_eq!(emitted.len(), 1);
         assert_eq!(emitted[0].status, "aborted");
+    }
+
+    // -----------------------------------------------------------------
+    // FR-AC-06-A2 — the re-login recovery lane
+    // -----------------------------------------------------------------
+
+    /// One expired row to recover: lands an account, then forces the
+    /// `active → expired` edge the maintenance lane owns.
+    fn expired_account(store: &AccountStore, cipher: &AccountCipher) -> String {
+        let cookies = KeyCookies::from_pairs([
+            ("sessionid".to_owned(), "relogin-old".to_owned()),
+            ("ttwid".to_owned(), "relogin-old-ttwid".to_owned()),
+        ]);
+        let account_id =
+            complete_login(store, cipher, "douyin", "douyin", &cookies).expect("landing");
+        store
+            .set_status(
+                &account_id,
+                SessionStatus::Active,
+                SessionStatus::Expired,
+                None,
+            )
+            .expect("expire the row");
+        account_id
+    }
+
+    /// FR-AC-06-A2: a landed re-login recovers the **same row** — the
+    /// sealed cookie set is replaced (the fresh values open under the
+    /// same record identity), the row returns to `active` with
+    /// `last_validated_at` re-stamped, and the event announces `active`
+    /// for the existing account id (no new row: count stays one).
+    #[tokio::test]
+    async fn a_landed_relogin_recovers_the_expired_row() {
+        let (app, events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        let account_id = expired_account(&store, &cipher);
+
+        land_relogin_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            account_id.clone(),
+            LoginDetection::LoggedIn(KeyCookies::from_pairs([
+                ("sessionid".to_owned(), "relogin-fresh".to_owned()),
+                ("ttwid".to_owned(), "relogin-fresh-ttwid".to_owned()),
+            ])),
+        )
+        .await;
+
+        // The same row, active again, re-stamped.
+        assert_eq!(store.count().expect("count"), 1, "the recovery adds no row");
+        let record = store.get(&account_id).expect("get").expect("row");
+        assert_eq!(record.status, SessionStatus::Active);
+        let stamp = record.last_validated_at.expect("the recovery re-stamps");
+        assert!(
+            stamp.ends_with('Z'),
+            "the stamp is the store's RFC3339 shape"
+        );
+
+        // The credential half: the fresh values open under the same
+        // record identity (the old sessionid is gone).
+        let sealed = store
+            .sealed_cookies(&account_id)
+            .expect("read")
+            .expect("row");
+        let opened = cipher.open(&account_id, "douyin", &sealed).expect("open");
+        assert!(opened.contains("sessionid=relogin-fresh"));
+        assert!(!opened.contains("relogin-old"));
+
+        // The event: `active` on the *existing* account id.
+        let emitted = events.lock().expect("event sink").clone();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].status, "active");
+        assert_eq!(emitted[0].account_id.as_deref(), Some(account_id.as_str()));
+    }
+
+    /// An abandoned re-login leaves the expired row exactly as it was
+    /// — still `expired`, still the old sealed set — and the event
+    /// says `aborted` for that account id.
+    #[tokio::test]
+    async fn an_abandoned_relogin_leaves_the_row_expired() {
+        let (app, events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        let account_id = expired_account(&store, &cipher);
+        let before = store
+            .sealed_cookies(&account_id)
+            .expect("read")
+            .expect("row");
+
+        land_relogin_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            account_id.clone(),
+            LoginDetection::Aborted,
+        )
+        .await;
+
+        let record = store.get(&account_id).expect("get").expect("row");
+        assert_eq!(
+            record.status,
+            SessionStatus::Expired,
+            "no recovery without a landing"
+        );
+        assert_eq!(
+            store
+                .sealed_cookies(&account_id)
+                .expect("read")
+                .expect("row"),
+            before,
+            "the sealed set is untouched"
+        );
+        let emitted = events.lock().expect("event sink").clone();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].status, "aborted");
+        assert_eq!(emitted[0].account_id.as_deref(), Some(account_id.as_str()));
+    }
+
+    /// The use case's own guard: a row that is not `expired` refuses
+    /// (the 添加 lane is the new-row flow), an unknown id refuses, and
+    /// both leave the store untouched.
+    #[test]
+    fn recover_session_refuses_rows_that_are_not_expired() {
+        let store = AccountStore::open_in_memory().expect("store");
+        let cipher = AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher");
+        let cookies = KeyCookies::from_pairs([
+            ("sessionid".to_owned(), "relogin-fresh".to_owned()),
+            ("ttwid".to_owned(), "relogin-fresh-ttwid".to_owned()),
+        ]);
+        let active = complete_login(&store, &cipher, "douyin", "douyin", &cookies)
+            .expect("land an active row");
+        let refusal = recover_session(&store, &cipher, &active, &cookies).expect_err("not expired");
+        assert!(
+            matches!(refusal, ReloginError::NotExpired { .. }),
+            "got {refusal:?}"
+        );
+        assert_eq!(
+            store.get(&active).expect("get").expect("row").status,
+            SessionStatus::Active,
+            "the refusal leaves the row untouched"
+        );
+        let missing =
+            recover_session(&store, &cipher, "no-such-account", &cookies).expect_err("unknown id");
+        assert!(
+            matches!(missing, ReloginError::NotFound { .. }),
+            "got {missing:?}"
+        );
     }
 }

@@ -39,7 +39,8 @@ use lumicatch_lib::account::{
     AccountBindingError, AccountBindings, AccountService, BoundTaskRef, SessionStatus,
 };
 use lumicatch_lib::ui::account::{
-    delete_account, list_accounts, paste_cookie, preview_delete_account, rename_account_label,
+    delete_account, list_accounts, paste_cookie, preview_delete_account, relogin_account,
+    rename_account_label,
 };
 use tauri::Manager;
 
@@ -366,4 +367,44 @@ fn ipc_paste_cookie_refusals_are_distinguishable() {
             .expect_err("the unverifiable probe refuses");
     assert_eq!(refusal.code, "account_paste_unverifiable");
     assert_eq!(harness.store.count().expect("count"), before);
+}
+
+// ---------------------------------------------------------------------------
+// FR-AC-06-A2 — the re-login entry's guard (the IPC level)
+// ---------------------------------------------------------------------------
+
+/// The re-login entry's wrong-state guard: a row that is not expired
+/// refuses with `account_relogin_invalid` (the 添加 lane is the
+/// new-row flow) and an unknown id with `account_not_found` — neither
+/// opens a window nor touches the row. The recovery landing itself is
+/// `login`'s suite (the mock runtime cannot host a WebView window, so
+/// the IPC test pins the guard that runs before any window exists).
+#[test]
+fn ipc_relogin_account_refuses_rows_that_are_not_expired() {
+    // An active row: the guard refuses.
+    let harness = Harness::with_bindings(Vec::new());
+    let handle = harness.handle();
+    let refusal =
+        tauri::async_runtime::block_on(relogin_account(handle, harness.account_id.clone()))
+            .expect_err("an active row refuses the re-login entry");
+    assert_eq!(refusal.code, "account_relogin_invalid");
+    assert_eq!(
+        harness
+            .store
+            .get(&harness.account_id)
+            .expect("get")
+            .expect("row")
+            .status,
+        SessionStatus::Active,
+        "the refusal leaves the row untouched"
+    );
+
+    // An unknown id: the not-found refusal.
+    let harness = Harness::with_bindings(Vec::new());
+    let refusal = tauri::async_runtime::block_on(relogin_account(
+        harness.handle(),
+        "no-such-account".to_owned(),
+    ))
+    .expect_err("an unknown id refuses the re-login entry");
+    assert_eq!(refusal.code, "account_not_found");
 }

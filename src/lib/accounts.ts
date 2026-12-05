@@ -37,6 +37,19 @@ export interface LoginStateEvent {
   platform: string;
 }
 
+/**
+ * The `session_expired` domain event's payload (T 3.3 / ACC-02): the
+ * maintenance lane's `active → expired` announcement — account_id +
+ * platform, nothing else (INV-ACC-01's payload contract). The accounts
+ * page refreshes its card list on it (the expired badge is the page's
+ * own status rendering); the task center's marker rides the failed
+ * run rows' own `login_expired` reason.
+ */
+export interface SessionExpiredEvent {
+  account_id: string;
+  platform: string;
+}
+
 /** The paste command's outcome (FR-AC-02): the landed card plus the
  * ignored-lines note. */
 export interface PasteLoginResult {
@@ -150,9 +163,37 @@ export async function pasteCookie(text: string): Promise<PasteLoginResult> {
   }
 }
 
+/**
+ * FR-AC-06-A2's entry (T 3.3): re-logs into one **expired** account —
+ * the same J4 login window, but a landed login recovers the named row
+ * (its sealed cookies replaced, `expired → active` applied) instead of
+ * inserting a new one. Outcomes arrive as `account_state_changed`
+ * events; the command itself returns once the window is up. A row
+ * that is not expired refuses with `account_relogin_invalid` (the
+ * add-account lane is the new-row flow).
+ */
+export async function reloginAccount(accountId: string): Promise<void> {
+  try {
+    await invoke("relogin_account", { accountId });
+  } catch (error) {
+    throw commandError(error, "account_relogin_invalid");
+  }
+}
+
 /** Subscribes to login state transitions; returns the unlisten. */
 export function onAccountStateChanged(
   listener: (event: LoginStateEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<LoginStateEvent>("account_state_changed", (event) => listener(event.payload));
+}
+
+/**
+ * Subscribes to `session_expired` domain events (the maintenance lane's
+ * invalidation announcements — ACC-02's non-modal reminder signal);
+ * returns the unlisten.
+ */
+export function onSessionExpired(
+  listener: (event: SessionExpiredEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<SessionExpiredEvent>("session_expired", (event) => listener(event.payload));
 }

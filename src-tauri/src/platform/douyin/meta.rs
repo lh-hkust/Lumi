@@ -194,6 +194,18 @@ pub(super) struct WebSession {
 
 impl WebSession {
     /// Derives the web-chain inputs from an optional session's cookies.
+    ///
+    /// ACC-03 (T 3.3): the cookie's msToken is short-lived, and its
+    /// validity gate is the reference's own shape rule
+    /// (`ms_token::is_valid_ms_token`) — an empty **or malformed**
+    /// cookie value (the token expired away to nothing, or a truncated
+    /// export) silently composes a fresh fallback token instead of
+    /// riding the request. This is the composition-time half of the
+    /// soft refresh; the request-side half (the anti-bot marker →
+    /// refresh → retry) lives in [`web_send_soft_refresh`]. Neither
+    /// half ever touches the Session's stored state — the account
+    /// context's `active` row is a *login* fact, and an msToken expiry
+    /// is a request-token fact (ACC-03: 不改 active，不需用户感知).
     pub(super) fn from_session(session: Option<&AdapterSession>) -> Self {
         let cookies = session
             .map(|session| parse_cookie_header(session.as_cookie_header()))
@@ -203,7 +215,7 @@ impl WebSession {
             .map(|(name, value)| (name.as_str(), value.as_str()))
             .collect();
         let ms_token = match cookie_value(&cookies, "msToken") {
-            Some(token) if !token.is_empty() => token.to_owned(),
+            Some(token) if ms_token::is_valid_ms_token(token) => token.to_owned(),
             _ => ms_token::gen_false_ms_token(&mut rand::rng()),
         };
         let uifid = websign::uifid_from_cookies(&cookie_pairs);
@@ -217,6 +229,30 @@ impl WebSession {
             verify_fp,
             cookie_header,
         }
+    }
+
+    /// The msToken riding the current requests (the adapter-internal
+    /// read the composition test keys on; never logged).
+    #[cfg(test)]
+    pub(super) fn ms_token(&self) -> &str {
+        &self.ms_token
+    }
+
+    /// ACC-03's refresh: compose a fresh fallback token in place — the
+    /// silent replacement an expired short-lived token gets. The value
+    /// never crosses a log line and the account store is never
+    /// consulted (the session's `active` state is a login fact; this
+    /// is a request-token fact).
+    ///
+    /// ASSUMPTION (L5): the reference fetches a *real* token from the
+    /// mssdk endpoint when its manager refreshes; that network fetch
+    /// is deliberately not implemented here (an offline-verifiable
+    /// composition keeps the contract testable — the reference's own
+    /// fallback path when the msskd fetch fails is exactly this
+    /// composition). The real-endpoint lane is the L5 smoke's to
+    /// verify.
+    pub(super) fn refresh_ms_token(&mut self) {
+        self.ms_token = ms_token::gen_false_ms_token(&mut rand::rng());
     }
 }
 
@@ -232,9 +268,9 @@ pub(crate) async fn fetch_work_meta(
     // is a hard stop surfaced as SignFailure (the salts are load-bearing for
     // both signature flavors, so there is no fallback chain left to try).
     let config = SignConfig::load_default().map_err(sign_failure)?;
-    let web = WebSession::from_session(session);
+    let mut web = WebSession::from_session(session);
 
-    match web_detail(client, work_id, &config, &web).await {
+    match web_detail(client, work_id, &config, &mut web).await {
         WebOutcome::Detail(detail, body) | WebOutcome::AppDetail(detail, body) => {
             normalize_detail(&detail, work_id).map(|meta| with_audit(meta, &body))
         }
@@ -278,7 +314,7 @@ async fn web_detail(
     client: &reqwest::Client,
     work_id: &WorkId,
     config: &SignConfig,
-    web: &WebSession,
+    web: &mut WebSession,
 ) -> WebOutcome {
     for aid in WEB_AID_CANDIDATES {
         match web_attempt(client, work_id, config, web, aid).await {
@@ -313,11 +349,18 @@ async fn web_attempt(
     client: &reqwest::Client,
     work_id: &WorkId,
     config: &SignConfig,
-    web: &WebSession,
+    web: &mut WebSession,
     aid: &str,
 ) -> WebAttempt {
-    let signed = match sign_web_detail_url(work_id, config, web, aid) {
-        Ok(signed) => signed,
+    let answer = match web_send_soft_refresh(
+        client,
+        web,
+        |web| sign_web_detail_url(work_id, config, web, aid),
+        DETAIL_BODY_CAP,
+    )
+    .await
+    {
+        Ok(answer) => answer,
         // a_bogus AND X-Bogus both failed: SignFailure triggers the App
         // fallback by design (the task ruling) — X-Gorgon signs differently
         // and may still work.
@@ -326,88 +369,184 @@ async fn web_attempt(
             return WebAttempt::AppFallback;
         }
     };
-
-    let mut request = client.get(&signed);
-    for (name, value) in WEB_HEADERS {
-        request = request.header(name, value);
-    }
-    // The session's raw Cookie header rides the request verbatim (the
-    // reference client sends its cookie jar on every call); the uifid
-    // must also ride the request headers when the gate signature is in
-    // play (reference field notes, `utils/websign.py`).
-    if let Some(cookie_header) = web.cookie_header.as_deref() {
-        request = request.header("Cookie", cookie_header);
-    }
-    if !web.uifid.is_empty() {
-        request = request.header("uifid", web.uifid.as_str());
-    }
-    let response = match request.send().await {
-        Ok(response) => response,
-        Err(error) => {
-            tracing::debug!(work_id = %work_id, error = %error, "douyin web transport failure");
-            return WebAttempt::AppFallback;
-        }
-    };
-
-    let status = response.status().as_u16();
-    if status == 403 {
-        // Argus gate / WAF rejection of the request shape.
-        tracing::debug!(work_id = %work_id, "douyin web detail answered 403");
-        return WebAttempt::AppFallback;
-    }
-    if status == 429 {
-        return WebAttempt::Terminal(AdapterError::RateLimited {
+    match answer {
+        WebSendAnswer::Status {
+            status: 429,
+            retry_after,
+        } => WebAttempt::Terminal(AdapterError::RateLimited {
             platform: PLATFORM,
-            retry_after: retry_after_hint(&response),
-        });
-    }
-    if status != 200 {
-        // Any other non-200 is rejection-shaped too (5xx included — the
-        // module doc's trigger table); the App chain is a different host.
-        tracing::debug!(work_id = %work_id, status, "douyin web detail answered non-200");
-        return WebAttempt::AppFallback;
-    }
-
-    let body = match read_body_capped(response, DETAIL_BODY_CAP).await {
-        BodyRead::Complete(body) => body,
-        // Either failure mode takes the App chain (a different host may
-        // read fine): a broken stream is transport, an oversized body is
-        // a rejection-shaped answer.
-        BodyRead::TooLarge | BodyRead::Transport => return WebAttempt::AppFallback,
-    };
-    if body.is_empty() {
-        // The reference's anti-bot signal: a 200 with an empty body.
-        tracing::debug!(work_id = %work_id, "douyin web detail answered an empty 200");
-        return WebAttempt::AppFallback;
-    }
-    let data: Value = match serde_json::from_slice::<Value>(&body) {
-        Ok(data) if data.is_object() => data,
-        _ => {
-            // Non-JSON 200 degrades to no-data in the reference; for Lumi it
-            // is rejection-shaped (documented divergence) — the App chain
-            // decides whether the work is collectible at all.
-            tracing::debug!(work_id = %work_id, "douyin web detail answered non-JSON");
-            return WebAttempt::AppFallback;
-        }
-    };
-
-    if is_login_required(&data) {
-        return WebAttempt::Terminal(AdapterError::LoginExpired { platform: PLATFORM });
-    }
-
-    let detail = &data["aweme_detail"];
-    if detail.is_object() {
-        return WebAttempt::Detail(detail.clone(), String::from_utf8_lossy(&body).into_owned());
-    }
-
-    match filter_reason(&data).as_deref() {
-        Some(STORY_FILTER_REASON) => {
-            // 日常 (Story25) work: the web endpoint filters it for everyone;
-            // only the App endpoint serves the detail (reference ruling).
+            retry_after,
+        }),
+        WebSendAnswer::Status { status, .. } => {
+            // 403 (the Argus gate / WAF's rejection of the request
+            // shape) and every other non-200 are rejection-shaped (5xx
+            // included — the module doc's trigger table); the App chain
+            // is a different host.
+            tracing::debug!(work_id = %work_id, status, "douyin web detail answered non-200");
             WebAttempt::AppFallback
         }
-        Some(_) => WebAttempt::FilteredNextAid,
-        None => WebAttempt::Empty,
+        // Either transport level (send) or body-read failure takes the
+        // App chain (a different host may read fine): a broken stream is
+        // transport, an oversized body is a rejection-shaped answer.
+        WebSendAnswer::Transport | WebSendAnswer::Unreadable => {
+            tracing::debug!(work_id = %work_id, "douyin web transport failure");
+            WebAttempt::AppFallback
+        }
+        // The anti-bot marker persisted past the soft-refresh retry
+        // (ACC-03's degrade: the original App-fallback semantics).
+        WebSendAnswer::EmptyBody => {
+            tracing::debug!(
+                work_id = %work_id,
+                "douyin web detail kept answering an empty 200 after the msToken refresh"
+            );
+            WebAttempt::AppFallback
+        }
+        WebSendAnswer::Body(body) => {
+            let data: Value = match serde_json::from_slice::<Value>(&body) {
+                Ok(data) if data.is_object() => data,
+                _ => {
+                    // Non-JSON 200 degrades to no-data in the reference; for
+                    // Lumi it is rejection-shaped (documented divergence) —
+                    // the App chain decides whether the work is collectible
+                    // at all.
+                    tracing::debug!(work_id = %work_id, "douyin web detail answered non-JSON");
+                    return WebAttempt::AppFallback;
+                }
+            };
+
+            if is_login_required(&data) {
+                return WebAttempt::Terminal(AdapterError::LoginExpired { platform: PLATFORM });
+            }
+
+            let detail = &data["aweme_detail"];
+            if detail.is_object() {
+                return WebAttempt::Detail(
+                    detail.clone(),
+                    String::from_utf8_lossy(&body).into_owned(),
+                );
+            }
+
+            match filter_reason(&data).as_deref() {
+                Some(STORY_FILTER_REASON) => {
+                    // 日常 (Story25) work: the web endpoint filters it for
+                    // everyone; only the App endpoint serves the detail
+                    // (reference ruling).
+                    WebAttempt::AppFallback
+                }
+                Some(_) => WebAttempt::FilteredNextAid,
+                None => WebAttempt::Empty,
+            }
+        }
+    }
+}
+
+/// One web request's transport-level answer — the classification of
+/// everything below the JSON body (the caller classifies the body).
+#[derive(Debug)]
+pub(super) enum WebSendAnswer {
+    /// A non-200 status, with the 429 hint read off the headers.
+    Status {
+        /// The HTTP status the endpoint answered.
+        status: u16,
+        /// The server's wait hint when it sent one (429).
+        retry_after: Option<Duration>,
+    },
+    /// A 200 whose body read complete and is non-empty.
+    Body(Vec<u8>),
+    /// A 200 whose body is empty **after** ACC-03's soft-refresh retry
+    /// (the persistent anti-bot marker — the caller's degrade path).
+    EmptyBody,
+    /// The request itself failed at the transport level (connect,
+    /// timeout, read) — the ERR-01 `network` family, never a
+    /// token-expiry marker, never refreshed.
+    Transport,
+    /// The 200 body read failed (a broken stream or an oversized body).
+    Unreadable,
+}
+
+/// Sends one signed web request (the shared web-header block, the
+/// session's Cookie header, the uifid header) and reads its capped
+/// body, with **ACC-03's soft refresh** (T 3.3) in the middle: a 200
+/// whose body is empty — the reference's anti-bot marker, the typical
+/// answer for an expired short-lived token — silently composes a fresh
+/// msToken and retries the same request exactly once (re-signed: the
+/// token rides the query). A second empty answer degrades to the
+/// caller's original semantics ([`WebSendAnswer::EmptyBody`] — 失败
+/// 降级); non-200 statuses and body-read failures never trigger the
+/// refresh (they are not token-expiry markers).
+///
+/// The whole lane is silent by contract: no user surface, no state
+/// change, no log line carrying the token (the debug log names the
+/// refresh event only). The signing is the caller's closure so the
+/// detail and listing chains share this seam without sharing their
+/// parameter tables.
+pub(super) async fn web_send_soft_refresh<S>(
+    client: &reqwest::Client,
+    web: &mut WebSession,
+    sign: S,
+    cap: usize,
+) -> Result<WebSendAnswer, super::sign::SignError>
+where
+    S: Fn(&WebSession) -> Result<String, super::sign::SignError>,
+{
+    let mut refresh_budget: u8 = 1;
+    loop {
+        let signed = sign(web)?;
+        let mut request = client.get(&signed);
+        for (name, value) in WEB_HEADERS {
+            request = request.header(name, value);
+        }
+        // The session's raw Cookie header rides the request verbatim (the
+        // reference client sends its cookie jar on every call); the uifid
+        // must also ride the request headers when the gate signature is
+        // in play (reference field notes, `utils/websign.py`).
+        if let Some(cookie_header) = web.cookie_header.as_deref() {
+            request = request.header("Cookie", cookie_header);
+        }
+        if !web.uifid.is_empty() {
+            request = request.header("uifid", web.uifid.as_str());
+        }
+        let response = match request.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                // A send-level transport failure is the ERR-01 network
+                // family — never a token-expiry marker, never refreshed.
+                tracing::debug!(error = %error, "the web transport failed");
+                return Ok(WebSendAnswer::Transport);
+            }
+        };
+        let status = response.status().as_u16();
+        if status != 200 {
+            return Ok(WebSendAnswer::Status {
+                status,
+                retry_after: if status == 429 {
+                    retry_after_hint(&response)
+                } else {
+                    None
+                },
+            });
+        }
+        match read_body_capped(response, cap).await {
+            BodyRead::Complete(body) if !body.is_empty() => {
+                return Ok(WebSendAnswer::Body(body));
+            }
+            // The reference's anti-bot marker: a 200 with an empty body.
+            BodyRead::Complete(_) => {
+                if refresh_budget > 0 {
+                    refresh_budget -= 1;
+                    // ACC-03: silently refresh the short-lived token and
+                    // retry the same request once (no state change, no
+                    // user perception, no token in the log).
+                    web.refresh_ms_token();
+                    tracing::debug!(
+                        "the web answer was an empty 200 (the anti-bot marker); the msToken was soft-refreshed, retrying once (ACC-03)"
+                    );
+                    continue;
+                }
+                return Ok(WebSendAnswer::EmptyBody);
+            }
+            BodyRead::TooLarge | BodyRead::Transport => return Ok(WebSendAnswer::Unreadable),
+        }
     }
 }
 
@@ -1421,6 +1560,63 @@ mod tests {
     use std::borrow::Cow;
 
     use super::*;
+
+    /// A 164-char token of one letter — the reference's valid fallback
+    /// length (`_is_valid_ms_token` accepts 164/184), distinct from the
+    /// 184-char composed fallback.
+    fn stale_token_164() -> String {
+        "s".repeat(164)
+    }
+
+    /// ACC-03, the composition-time half: a **valid-shaped** cookie
+    /// msToken rides the requests verbatim; an empty or malformed
+    /// (expired) value silently composes the fallback instead — and
+    /// `refresh_ms_token` swaps a fresh fallback in place, never the
+    /// stale value.
+    #[test]
+    fn the_ms_token_validity_gate_composes_the_fallback_only_for_expired_shapes() {
+        // A valid-shaped cookie token rides as-is.
+        let session = AdapterSession::new(format!(
+            "msToken={}; sessionid=a; ttwid=t",
+            stale_token_164()
+        ));
+        let web = WebSession::from_session(Some(&session));
+        assert_eq!(web.ms_token(), stale_token_164());
+
+        // A malformed cookie token (the 22-char export the guardrail
+        // fixture used to pin verbatim riding — now the expiry shape):
+        // the fallback composes, silently.
+        let session = AdapterSession::new("msToken=short-token; sessionid=a; ttwid=t");
+        let web = WebSession::from_session(Some(&session));
+        let composed = web.ms_token().to_owned();
+        assert_eq!(composed.len(), 184, "the T 1.2 fallback shape");
+        assert!(composed.ends_with("=="));
+        assert!(super::ms_token::is_valid_ms_token(&composed));
+
+        // An empty value composes too (the cookie expired away).
+        let session = AdapterSession::new("msToken=; sessionid=a; ttwid=t");
+        assert_eq!(
+            WebSession::from_session(Some(&session)).ms_token().len(),
+            184
+        );
+
+        // The anonymous shape (no session): the fallback, as ever.
+        assert_eq!(WebSession::from_session(None).ms_token().len(), 184);
+
+        // The refresh swaps a fresh fallback in place (a different
+        // draw), keeping the rest of the session untouched.
+        let session = AdapterSession::new(format!(
+            "msToken={}; UIFID_TEMP=u1; sessionid=a",
+            stale_token_164()
+        ));
+        let mut web = WebSession::from_session(Some(&session));
+        let before = web.ms_token().to_owned();
+        web.refresh_ms_token();
+        assert_ne!(web.ms_token(), before, "the refresh composes a fresh draw");
+        assert_eq!(web.ms_token().len(), 184);
+        assert_eq!(web.uifid, "u1", "the refresh touches the token only");
+        assert!(web.cookie_header.is_some(), "the cookie header survives");
+    }
 
     #[test]
     fn cookie_header_parses_pairs_and_drops_malformed() {

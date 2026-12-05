@@ -77,6 +77,7 @@ pub fn run() {
             crate::ui::account::list_accounts,
             crate::ui::account::paste_cookie,
             crate::ui::account::rename_account_label,
+            crate::ui::account::relogin_account,
             crate::ui::account::preview_delete_account,
             crate::ui::account::delete_account
         ])
@@ -386,6 +387,25 @@ fn init_account_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
             None
         }
     };
+    // T 3.3 (ACC-01/02): the maintenance lane rides with the service —
+    // the `session_expired` forwarder relays the domain events onto
+    // the Tauri event of the same name (the Shell's two reminder
+    // surfaces key on it), and the daily inspection loop walks the
+    // active rows through the probe seam once per period. A degraded
+    // service (vault failure) starts neither: there are no accounts to
+    // inspect and no events to forward.
+    if let Some(service) = service.as_ref() {
+        spawn_session_expired_forwarder(handle.clone(), Arc::clone(service));
+        // The inspector's tokio::spawn needs an ambient runtime handle;
+        // the setup callback runs on the main thread, outside tauri's
+        // runtime (the scheduler's own `block_on` wrap pattern).
+        tauri::async_runtime::block_on(async {
+            crate::account::maintenance::start_inspector(
+                Arc::clone(service),
+                crate::account::maintenance::InspectorConfig::default(),
+            )
+        });
+    }
     app.manage(service);
     // The mock login page (debug builds, LUMICATCH_MOCK_LOGIN=1): serve
     // the FR-AC-01 fixture page on loopback and point the login window
@@ -489,6 +509,39 @@ fn spawn_entry_forwarder<R: Runtime>(
             match entries.recv().await {
                 Ok(payload) => {
                     let _ = app.emit("library_entry_created", &payload);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+/// Relays the account context's `session_expired` domain events into
+/// `session_expired` Tauri events (the domain event table §3's spelling;
+/// T 3.3 / ACC-02) — the single bridge between the maintenance lane and
+/// the Shell's two reminder surfaces (账号页 badge + 任务行 marker), the
+/// same forwarder pattern `run_progress` / `library_entry_created` ride.
+///
+/// Broadcast semantics mirror the other relays: a consumer falling
+/// behind skips the missed payloads (the surfaces re-query the account
+/// rows on the next one, so a gap self-heals); only the channel's close
+/// ends the relay. The payload is account_id + platform, never session
+/// material (INV-ACC-01) — the domain event's own contract.
+///
+/// Public for the subscription-assertion suite (the `tauri::test::mock`
+/// runtime drives the same bridge the app wiring starts); `init`'s
+/// account step is the only production caller.
+pub fn spawn_session_expired_forwarder<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    service: Arc<crate::account::AccountService>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut events = service.subscribe_session_events();
+        loop {
+            match events.recv().await {
+                Ok(payload) => {
+                    let _ = app.emit("session_expired", &payload);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

@@ -84,6 +84,21 @@ impl KeyCookies {
         Self { entries: collected }
     }
 
+    /// Parses a stored Cookie header (`name=value; name2=value2`) back
+    /// into the whitelist-filtered set — the maintenance lane's
+    /// unseal-and-probe half (the row stores the header the landing
+    /// sealed; the probe consumes the set). The same
+    /// whitelist/last-value-wins/empty-drop rules as [`Self::from_pairs`]
+    /// apply, so the round trip `from_cookie_header(to_cookie_header())`
+    /// is the identity on any set this type produces.
+    pub fn from_cookie_header(header: &str) -> Self {
+        let pairs = header
+            .split(';')
+            .filter_map(|segment| segment.trim().split_once('='))
+            .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()));
+        Self::from_pairs(pairs)
+    }
+
     /// Whether the login markers are present: any one
     /// [`LOGIN_COOKIE_KEYS`] entry with a non-empty value (the
     /// reference's login-detection rule).
@@ -139,6 +154,29 @@ impl std::fmt::Debug for KeyCookies {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The stored-header round trip: `from_cookie_header` re-derives
+    /// exactly the set `to_cookie_header` rendered (the maintenance
+    /// lane's unseal-and-probe path relies on the identity), and a
+    /// header with extra pairs still filters to the whitelist.
+    #[test]
+    fn the_header_round_trip_is_the_identity() {
+        let set = KeyCookies::from_pairs([
+            ("sessionid", "a-session"),
+            ("ttwid", "a-device"),
+            ("odin_tt", "an-odin"),
+        ]);
+        assert_eq!(KeyCookies::from_cookie_header(&set.to_cookie_header()), set);
+        // A header the landing never produced (extra names, dupes, blanks)
+        // still lands on the whitelist-filtered, last-value-wins set.
+        let parsed = KeyCookies::from_cookie_header(
+            "unknown=x; sessionid=first; sessionid=second; ttwid=t; empty=",
+        );
+        assert_eq!(
+            parsed,
+            KeyCookies::from_pairs([("sessionid", "second"), ("ttwid", "t")])
+        );
+    }
 
     /// The whitelist stays exactly the reference's key set — the login
     /// capture contract this module pins.

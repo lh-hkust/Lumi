@@ -45,7 +45,8 @@ pub struct AccountCommandError {
     /// `account_unavailable` (the service did not start),
     /// `account_not_found`, `account_label_invalid`,
     /// `account_task_failed` (a management task did not complete),
-    /// `account_delete_failed`, or the paste family —
+    /// `account_delete_failed`, `account_relogin_invalid` (the
+    /// re-login entry's wrong-state refusal), or the paste family —
     /// `account_paste_empty` / `account_paste_unparseable` /
     /// `account_paste_missing_keys` / `account_paste_invalid` /
     /// `account_paste_unverifiable` / `account_paste_failed`.
@@ -286,4 +287,76 @@ pub async fn delete_account<R: Runtime>(
     account_id: String,
 ) -> Result<DeleteOutcome, AccountCommandError> {
     run_manage(app, move |service| service.delete(&account_id)).await
+}
+
+/// Re-logs into one **expired** account (FR-AC-06-A2 重新登录): opens
+/// the same J4 login window in recovery mode — a landed login replaces
+/// the row's sealed cookie set and applies the `expired → active`
+/// recovery edge, instead of inserting a new row. The outcome arrives
+/// as `account_state_changed` events (`active` on the same
+/// account id, `aborted` when the user gives up — the row then stays
+/// expired, exactly as it was).
+///
+/// The wrong-state guard answers before any window opens: an unknown
+/// id (`account_not_found`) or a row that is not expired
+/// (`account_relogin_invalid` — the 添加 lane is the new-row flow; a
+/// row that races to another state mid-flow is re-guarded by the
+/// landing's transition CAS) refuses without side effects.
+#[tauri::command]
+pub async fn relogin_account<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    account_id: String,
+) -> Result<(), AccountCommandError> {
+    let service = service(&app)?;
+    // The guard: the row must exist and be expired (a read on the
+    // blocking pool, the storage convention).
+    let service_for_guard = Arc::clone(&service);
+    let guard_account_id = account_id.clone();
+    let joined = tauri::async_runtime::spawn_blocking(move || {
+        service_for_guard
+            .store
+            .get(&guard_account_id)
+            .map(|row| row.map(|row| row.status))
+    })
+    .await
+    .map_err(|error| AccountCommandError {
+        code: "account_task_failed",
+        message: error.to_string(),
+    })?;
+    let status = match joined {
+        Ok(status) => status,
+        Err(error) => {
+            return Err(AccountCommandError {
+                code: "account_task_failed",
+                message: error.to_string(),
+            });
+        }
+    };
+    match status {
+        Some(crate::account::SessionStatus::Expired) => {}
+        Some(other) => {
+            tracing::warn!(
+                account_id,
+                status = other.code(),
+                "the re-login entry refuses a row that is not expired"
+            );
+            return Err(AccountCommandError {
+                code: "account_relogin_invalid",
+                message: format!("the account is {other}, not expired"),
+            });
+        }
+        None => {
+            return Err(AccountCommandError {
+                code: "account_not_found",
+                message: format!("no account with id {account_id}"),
+            });
+        }
+    }
+    crate::account::login::start_relogin_window(
+        &app,
+        Arc::clone(&service.store),
+        Arc::clone(&service.cipher),
+        account_id,
+    )
+    .map_err(AccountCommandError::from)
 }

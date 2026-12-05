@@ -18,9 +18,11 @@ import {
   deleteAccount,
   listAccounts,
   onAccountStateChanged,
+  onSessionExpired,
   openLoginWindow,
   pasteCookie,
   previewDeleteAccount,
+  reloginAccount,
   renameAccountLabel,
   type AccountCommandError,
   type AccountRecord,
@@ -53,7 +55,8 @@ type AccountErrorKey =
   | "accounts.errors.not_found"
   | "accounts.errors.unavailable"
   | "accounts.errors.delete_failed"
-  | "accounts.errors.window_failed";
+  | "accounts.errors.window_failed"
+  | "accounts.errors.relogin_invalid";
 
 /** Maps a command failure code onto the page's inline-error key. */
 function accountErrorKey(code: string): AccountErrorKey {
@@ -67,6 +70,8 @@ function accountErrorKey(code: string): AccountErrorKey {
     case "account_delete_failed":
     case "account_task_failed":
       return "accounts.errors.delete_failed";
+    case "account_relogin_invalid":
+      return "accounts.errors.relogin_invalid";
     default:
       return "accounts.errors.window_failed";
   }
@@ -131,8 +136,20 @@ export function AccountsPage() {
       dispatch({ type: "login_flow_ended", status: event.status });
       refresh();
     });
+    // The maintenance lane's invalidation announcements (T 3.3 /
+    // ACC-02): the expired badge flips in place on the event and the
+    // refresh re-queries the audit facts — a reminder, never a modal.
+    const expired = onSessionExpired((event) => {
+      dispatch({
+        type: "session_expired",
+        account_id: event.account_id,
+        platform: event.platform,
+      });
+      refresh();
+    });
     return () => {
       void promise.then((unlisten) => unlisten());
+      void expired.then((unlisten) => unlisten());
     };
   }, [refresh]);
 
@@ -146,6 +163,20 @@ export function AccountsPage() {
       setPageError(t("accounts.errors.window_failed"));
     });
   }, [t]);
+
+  // -- the FR-AC-06-A2 re-login entry (the expired card's recovery) ---
+
+  const handleRelogin = useCallback(
+    (account: AccountRecord) => {
+      setPageError(null);
+      dispatch({ type: "relogin_started", account_id: account.account_id });
+      reloginAccount(account.account_id).catch((error: AccountCommandError) => {
+        dispatch({ type: "relogin_window_failed" });
+        setPageError(t(accountErrorKey(error.code)));
+      });
+    },
+    [t],
+  );
 
   // -- the paste dialog (FR-AC-02, the J4 variant) ---------------------
 
@@ -262,6 +293,7 @@ export function AccountsPage() {
             <AccountCard
               key={account.account_id}
               account={account}
+              reloginBusy={state.reloginInFlight === account.account_id}
               editing={
                 state.editing?.account_id === account.account_id ? state.editing : null
               }
@@ -270,6 +302,7 @@ export function AccountsPage() {
               onCancel={() => dispatch({ type: "label_edit_canceled" })}
               onStartEdit={() => startEdit(account)}
               onRequestDelete={() => requestDelete(account)}
+              onRequestRelogin={() => handleRelogin(account)}
             />
           ))}
         </div>
@@ -402,23 +435,30 @@ function LoginPlaceholderCard() {
   );
 }
 
-/** One account card: platform badge, label (inline edit), status, audit. */
+/** One account card: platform badge, label (inline edit), status, audit.
+ * An expired card carries the FR-AC-06-A2 re-login entry — the recovery
+ * lane that transitions the existing row back to active (the add
+ * entries land a *new* row instead; T 3.2's recorded behavior). */
 function AccountCard({
   account,
+  reloginBusy,
   editing,
   onDraftChange,
   onCommit,
   onCancel,
   onStartEdit,
   onRequestDelete,
+  onRequestRelogin,
 }: {
   account: AccountRecord;
+  reloginBusy: boolean;
   editing: LabelEditState | null;
   onDraftChange: (value: string) => void;
   onCommit: () => void;
   onCancel: () => void;
   onStartEdit: () => void;
   onRequestDelete: () => void;
+  onRequestRelogin: () => void;
 }) {
   const { t } = useTranslation();
   const platformLabelKey = platformKey(account.platform);
@@ -490,6 +530,18 @@ function AccountCard({
           <AppBadge tone={statusTone(account.status)} data-account-status={account.status}>
             {t(STATUS_KEYS[account.status])}
           </AppBadge>
+          {/* — the FR-AC-06-A2 recovery entry (the window reopens in
+              recovery mode; its end events clear the busy face) — */}
+          {account.status === "expired" ? (
+            <AppButton
+              size="sm"
+              onClick={onRequestRelogin}
+              disabled={reloginBusy}
+              data-account-relogin={account.account_id}
+            >
+              {t("accounts.relogin")}
+            </AppButton>
+          ) : null}
           <AppButton
             variant="danger"
             size="sm"
@@ -501,6 +553,11 @@ function AccountCard({
           </AppButton>
         </div>
       </div>
+      {account.status === "expired" ? (
+        <p className="text-muted-foreground text-xs" data-account-expired-note>
+          {t("accounts.relogin_note")}
+        </p>
+      ) : null}
       {editing?.error ? (
         <p className="text-destructive text-xs" role="alert">
           {t(accountErrorKey(editing.error))}

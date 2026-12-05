@@ -104,6 +104,12 @@ fn tls_server_config() -> Arc<rustls::ServerConfig> {
 // The mock douyin backend (std::net only — no new dev-dependencies)
 // ---------------------------------------------------------------------------
 
+/// A valid-shaped (164-char) session msToken — the length the
+/// reference's `_is_valid_ms_token` rule (and ours) accepts, so the
+/// cookie value rides the requests verbatim; the ACC-03 suite uses it
+/// as the "stale but well-formed" token the anti-bot marker rejects.
+const STALE_MS_TOKEN: &str = "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm";
+
 /// The endpoints the adapter contacts.
 const WEB_DETAIL_HOST: &str = "www.douyin.com";
 const WEB_DETAIL_PATH: &str = "/aweme/v1/web/aweme/detail/";
@@ -596,9 +602,14 @@ async fn web_detail_without_session_sends_the_anonymous_shape() {
 async fn session_cookies_shape_the_web_request() {
     let server = MockServer::start(web_serves(DETAIL_VIDEO_CLEAN));
     // A cookie set a logged-in browser would export, synthetic values.
-    let session = AdapterSession::new(
-        "msToken=session-ms-token-0001; UIFID_TEMP=synthetic-uifid-0001; s_v_web_id=verify_synthetic_0001",
-    );
+    // The msToken is a valid-shaped (164-char) value — ACC-03's
+    // composition gate rides cookie tokens verbatim only while their
+    // shape is valid, so the fixture pins the riding with the shape the
+    // reference's own rule accepts (a shorter value would now be
+    // silently replaced by the composed fallback).
+    let session = AdapterSession::new(format!(
+        "msToken={STALE_MS_TOKEN}; UIFID_TEMP=synthetic-uifid-0001; s_v_web_id=verify_synthetic_0001"
+    ));
 
     fetch(
         mock_client(server.addr),
@@ -612,7 +623,7 @@ async fn session_cookies_shape_the_web_request() {
     // The session's msToken rides the parameter, not the fallback.
     let query = request.query_pairs();
     let ms_token = query.get("msToken").expect("msToken param");
-    assert_eq!(ms_token, "session-ms-token-0001");
+    assert_eq!(ms_token, STALE_MS_TOKEN);
     assert_eq!(
         query.get("uifid").map(String::as_str),
         Some("synthetic-uifid-0001")
@@ -637,7 +648,7 @@ async fn session_cookies_shape_the_web_request() {
     );
     // The Cookie header carries the session verbatim.
     let cookie = request.header("cookie").expect("Cookie header");
-    assert!(cookie.contains("msToken=session-ms-token-0001"));
+    assert!(cookie.contains(&format!("msToken={STALE_MS_TOKEN}")));
     assert!(cookie.contains("UIFID_TEMP=synthetic-uifid-0001"));
     assert!(cookie.contains("s_v_web_id=verify_synthetic_0001"));
 
@@ -660,6 +671,106 @@ async fn session_cookies_shape_the_web_request() {
         ),
         "the recorded websign must recompute from the recorded query"
     );
+}
+
+// ---------------------------------------------------------------------------
+// ACC-03 (T 3.3) — the msToken soft refresh
+// ---------------------------------------------------------------------------
+
+/// FR-AC-05-A2: the short-lived token expires and the adapter
+/// **silently refreshes and retries** — a well-formed (164-char) cookie
+/// msToken whose request the mock answers with the anti-bot marker (a
+/// 200 with an empty body) is replaced by a freshly composed fallback
+/// and the same request is retried once; the retry's answer (the clean
+/// detail) lands the work. The session's own state is never consulted
+/// — the adapter holds no store, so `active` cannot move (ACC-03: 不改
+/// active，不需用户感知). Two web requests total, no App-chain detour.
+#[tokio::test]
+async fn an_expired_ms_token_is_silently_refreshed_and_the_retry_lands() {
+    // The stale token's request answers the anti-bot marker; every
+    // other request (the refreshed fallback token's) serves the clean
+    // detail — first match wins, so the stale-specific rule fronts the
+    // generic one.
+    let server = MockServer::start(vec![
+        Rule::json(WEB_DETAIL_HOST, WEB_DETAIL_PATH, "")
+            .with_query_contains("msToken", STALE_MS_TOKEN),
+        Rule::json(WEB_DETAIL_HOST, WEB_DETAIL_PATH, DETAIL_VIDEO_CLEAN),
+    ]);
+
+    let session = AdapterSession::new(format!(
+        "msToken={STALE_MS_TOKEN}; sessionid=acc-03-a; ttwid=acc-03-t"
+    ));
+    let meta = fetch(
+        mock_client(server.addr),
+        "7350000000000000001",
+        Some(&session),
+    )
+    .await
+    .expect("the soft-refreshed retry collects the work");
+
+    // The work landed through the web chain (the clean fixture's
+    // facts) — no App detour.
+    assert_eq!(meta.work_id.as_str(), "7350000000000000001");
+    assert_eq!(meta.title.as_deref(), Some("示例视频：城市夜景延时摄影"));
+    let web = server.requests_for(WEB_DETAIL_HOST);
+    assert_eq!(web.len(), 2, "the anti-bot marker cost exactly one retry");
+    assert!(server.requests_for(APP_REGISTER_HOST).is_empty());
+    assert!(server.requests_for(APP_DETAIL_HOST).is_empty());
+
+    // The first request rode the stale token; the retry rode a fresh
+    // fallback (a different, valid, 184-char composition) — the refresh
+    // was silent and in place.
+    let first = web[0].query_pairs();
+    assert_eq!(
+        first.get("msToken").map(String::as_str),
+        Some(STALE_MS_TOKEN),
+        "the stale cookie token rode the first request"
+    );
+    let retry = web[1].query_pairs();
+    let refreshed = retry.get("msToken").expect("the retry carries an msToken");
+    assert_ne!(refreshed.as_str(), STALE_MS_TOKEN);
+    assert_eq!(refreshed.len(), 184, "the composed fallback shape");
+    assert!(refreshed.ends_with("=="));
+}
+
+/// The degrade half (ACC-03: 失败降级): an anti-bot marker that
+/// **persists** past the one refresh-retry keeps the original
+/// semantics — the detail chain fails over to the App chain exactly as
+/// an empty 200 did before the refresh existed. Two web requests (the
+/// original plus the one retry), then the App chain serves the work.
+#[tokio::test]
+async fn a_persistent_anti_bot_marker_degrades_to_the_app_chain() {
+    let server = MockServer::start(vec![
+        // Both web answers are the empty-200 marker: the refresh retry
+        // fires once and the second marker degrades.
+        Rule::json(WEB_DETAIL_HOST, WEB_DETAIL_PATH, ""),
+        Rule::json(APP_REGISTER_HOST, APP_REGISTER_PATH, APP_DEVICE_REGISTER),
+        Rule::json(APP_DETAIL_HOST, APP_DETAIL_PATH, APP_DETAIL_STORY),
+    ]);
+
+    let session = AdapterSession::new(format!(
+        "msToken={STALE_MS_TOKEN}; sessionid=acc-03-b; ttwid=acc-03-t"
+    ));
+    let meta = fetch(
+        mock_client(server.addr),
+        "7350000000000000006",
+        Some(&session),
+    )
+    .await
+    .expect("the App chain serves what the web chain could not");
+
+    assert_eq!(meta.work_id.as_str(), "7350000000000000006");
+    assert_eq!(
+        meta.title.as_deref(),
+        Some("示例日常作品：仅 App 接口返回详情")
+    );
+    // Exactly one soft-refresh retry happened before the degrade.
+    assert_eq!(
+        server.requests_for(WEB_DETAIL_HOST).len(),
+        2,
+        "the marker retried once, then degraded"
+    );
+    assert_eq!(server.requests_for(APP_DETAIL_HOST).len(), 1);
 }
 
 // ---------------------------------------------------------------------------

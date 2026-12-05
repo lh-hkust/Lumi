@@ -70,7 +70,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use lumicatch_lib::core::acquisition::task::{ItemState, RunState, SpawnOutcome, TaskModelStore};
+use lumicatch_lib::core::acquisition::task::{
+    ItemState, RunState, SpawnOutcome, TaskModelError, TaskModelStore,
+};
 use lumicatch_lib::core::acquisition::throttle::{Access, BREAKER_COOLDOWN};
 use lumicatch_lib::core::acquisition::{
     DownloadOptions, ListingFilters, OptionsSource, WorkEngine,
@@ -105,6 +107,9 @@ enum WorkBehavior {
     Paid,
     /// Fail with a retryable network error (failed, 可重试).
     Network,
+    /// Fail as an expired session (final — the ACC-02 专项's injection:
+    /// 登录失效 lands the item `rejected`, never the retry loop).
+    LoginExpired,
     /// Hold the fetch until the gate fires, then serve.
     Gate(Arc<Notify>),
 }
@@ -397,6 +402,9 @@ impl PlatformAdapter for ListingMockAdapter {
             WorkBehavior::Network => Err(AdapterError::Network {
                 platform: self.platform,
                 detail: "injected network failure".to_owned(),
+            }),
+            WorkBehavior::LoginExpired => Err(AdapterError::LoginExpired {
+                platform: self.platform,
             }),
             WorkBehavior::Gate(gate) => {
                 gate.notified().await;
@@ -1624,6 +1632,110 @@ async fn login_expired_mid_run_blocks_the_run() {
     assert_eq!(items.len(), 2);
     assert!(items.iter().all(|item| item.state == ItemState::Succeeded));
     assert_eq!(terminal.stats.succeeded, 2);
+}
+
+// ---------------------------------------------------------------------------
+// ACC-02 专项 (T 3.3) — 失效不重试: the login-expired failure never
+// enters any retry machinery, item or page
+// ---------------------------------------------------------------------------
+
+/// The hard rule's page half: a login-expiry answer from the platform
+/// blocks the run **without a single retry attempt** — the page fetch
+/// loop treats `LoginExpired` as terminal (ERR-02/04), so the platform
+/// sees exactly the one request (防风控优先于完成率; a retryable failure
+/// like the network's would have re-fetched up to the page budget).
+#[tokio::test]
+async fn login_expired_never_retries_the_page_fetch() {
+    let harness = harness("login-noretry").await;
+    let key = ListingKey::Author("author-1".into(), TargetKind::AuthorPosts);
+    harness
+        .adapter
+        .program(key.clone(), vec![ListingStep::LoginExpired]);
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_id = spawn(&harness, task_id).await;
+
+    let terminal = await_run_state(&harness, run_id, RunState::Failed).await;
+    assert_eq!(terminal.failure_code.as_deref(), Some("login_expired"));
+    // Exactly one page fetch: the terminal answer never entered the
+    // TSK-11 backoff loop (a Network step would have fetched up to
+    // 1 + PAGE_RETRY_BUDGET times).
+    assert_eq!(
+        harness.adapter.fetch_count(&key),
+        1,
+        "the login-expired page was fetched once — no backoff, no retry"
+    );
+    // No item was even created (the walk stopped at the first page).
+    assert_eq!(terminal.stats.total_items, 0);
+}
+
+/// The hard rule's item half (FR-AC-06-A1, the phase's acceptance
+/// supplement): a discovered work whose metadata fetch answers
+/// 登录失效 lands the item `rejected` with the `login_expired` code —
+/// the ERR-02 final bucket, not the retryable `failed` — so the
+/// item's `attempt_count` stays **zero** (no backjump ever ran) and
+/// the retry entry refuses it outright (`rejected` never retries,
+/// §3.3). The affected task's recovery path is the re-login + a fresh
+/// run (FR-AC-06-A2), never an in-place retry.
+#[tokio::test]
+async fn login_expired_item_is_rejected_with_zero_attempts_and_retry_refused() {
+    let harness = harness("login-item").await;
+    harness
+        .adapter
+        .set("w-logged-out", WorkBehavior::LoginExpired);
+    harness.adapter.program(
+        ListingKey::Author("author-1".into(), TargetKind::AuthorPosts),
+        vec![ListingStep::Page {
+            works: vec![("w-logged-out".into(), 1_733_241_600)],
+            next: None,
+        }],
+    );
+    let task_id = list_task(&harness, "tpipe://author/author-1/posts").await;
+    let run_id = spawn(&harness, task_id).await;
+
+    // The item's terminal: rejected, the login_expired reason, and the
+    // retry counters untouched.
+    let terminal = await_run_state(&harness, run_id, RunState::Failed).await;
+    assert_eq!(terminal.failure_code.as_deref(), Some("login_expired"));
+    let items = harness.store.items_of_run(run_id).unwrap();
+    let item = items
+        .iter()
+        .find(|item| item.work_id == "w-logged-out")
+        .expect("the login-expired item");
+    assert_eq!(
+        item.state,
+        ItemState::Rejected,
+        "登录失效 is final, not retryable"
+    );
+    assert_eq!(item.failure_code.as_deref(), Some("login_expired"));
+    assert_eq!(
+        item.attempt_count, 0,
+        "no automatic retry ever ran (不静默重试)"
+    );
+    assert_eq!(
+        terminal.stats.retries, 0,
+        "the run's retry statistic stays zero"
+    );
+
+    // The retry entry refuses: a rejected item never retries (§3.3).
+    let refusal = harness
+        .engine
+        .retry_item(item.id)
+        .await
+        .expect_err("the retry entry refuses a login-expired rejection");
+    assert!(
+        matches!(refusal, TaskModelError::ItemNotRetryable { .. }),
+        "got {refusal:?}"
+    );
+    // The refusal left the row untouched — still rejected, still zero.
+    let after = harness.store.items_of_run(run_id).unwrap();
+    let item = after
+        .iter()
+        .find(|item| item.work_id == "w-logged-out")
+        .expect("the item row");
+    assert_eq!(item.state, ItemState::Rejected);
+    assert_eq!(item.attempt_count, 0);
+    // And no new run was spawned by the refused retry.
+    assert_eq!(harness.store.runs_of_task(task_id).unwrap().len(), 1);
 }
 
 // ---------------------------------------------------------------------------
