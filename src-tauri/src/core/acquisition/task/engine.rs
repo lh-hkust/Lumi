@@ -57,7 +57,7 @@ use crate::core::acquisition::state::{RunId, WorkEngine};
 use crate::platform::contract::{ParsedTarget, TargetKind, WorkId};
 
 use super::model::{
-    judge_terminal, ItemId, ItemState, RunState, TaskId, TaskModelError, TriggerKind,
+    judge_terminal, ItemId, ItemState, RunState, TaskId, TaskModelError, TaskState, TriggerKind,
     MAX_ITEM_RETRIES,
 };
 use super::recovery::{sweep_interrupted_runs, sweep_orphan_part_files, SweepReport};
@@ -987,5 +987,95 @@ impl WorkEngine {
     pub async fn run_items(&self, run_id: RunId) -> Result<Vec<ItemRecord>, TaskModelError> {
         let store = Arc::clone(&self.tasks);
         blocking(move || store.items_of_run(run_id)).await
+    }
+
+    // -- the schedules surface (T 3.8, FR-SC-07) -----------------------------
+
+    /// Persists a new **scheduled listing** task (J5 step 3 — the J2 card's
+    /// "保存为定时任务"): the same creation-time target resolution as
+    /// [`Self::create_list_task`] (the parsed link's identity plus the
+    /// selected mode tab — the mode lives in the task row, not the URL),
+    /// but with the scheduled trigger and **no first run spawned here**:
+    /// the scheduler's first-fire-immediate semantics (无 Run 的调度任务
+    /// 首次评估即到期, task-model §4's 2026-12 read) means the run the
+    /// journey expects appears on the kicked evaluation right after the
+    /// save — TSK-16's 首跑全量, one code path for every scheduled fire.
+    /// TSK-01 is enforced at the store boundary exactly like
+    /// [`Self::create_scheduled_task`].
+    pub async fn create_list_scheduled_task(
+        &self,
+        url: &str,
+        kind: TargetKind,
+        options: &DownloadOptions,
+        display_name: Option<&str>,
+        trigger: &TriggerKind,
+    ) -> Result<TaskId, PipelineError> {
+        if options.switches.none_enabled() {
+            return Err(PipelineError::NoContentSelected);
+        }
+        let target = self.registry.parse_url(url).await?;
+        let target = target.with_kind(kind);
+        let store = Arc::clone(&self.tasks);
+        let url = url.to_owned();
+        let options = options.clone();
+        let display_name = display_name.map(str::to_owned);
+        let trigger = *trigger;
+        blocking(move || {
+            let task_id =
+                store.insert_scheduled_task(&url, &options, display_name.as_deref(), &trigger)?;
+            store.resolve_task_target(task_id, &target)?;
+            Ok(task_id)
+        })
+        .await
+        .map_err(PipelineError::from)
+    }
+
+    /// Rewrites one scheduled task's trigger (FR-SC-07-A1: 保存后重算
+    /// next_run_at): the store boundary validates TSK-01 (an interval
+    /// below 1 hour answers `InvalidTrigger` — the 模型层 half; the edit
+    /// dialog applies the same floor first), refuses a manual row, and
+    /// clears the stale projection. The **kick** that makes the recompute
+    /// immediate is the command layer's (the engine owns no scheduler
+    /// handle — the wiring keeps the two loops decoupled).
+    pub async fn update_scheduled_trigger(
+        &self,
+        task_id: TaskId,
+        trigger: &TriggerKind,
+    ) -> Result<(), TaskModelError> {
+        let store = Arc::clone(&self.tasks);
+        let trigger = *trigger;
+        blocking(move || store.update_task_schedule(task_id, &trigger)).await
+    }
+
+    /// Toggles one task between `active` and `disabled` (§3.1, TSK-04:
+    /// 禁用即停触发 — 已有 Run 跑完). The gated transition rejects an
+    /// out-of-table pair (an already-disabled task's disable, say — the
+    /// schedules row's state moved under the click).
+    pub async fn set_task_enabled(
+        &self,
+        task_id: TaskId,
+        enabled: bool,
+    ) -> Result<(), TaskModelError> {
+        let next = if enabled {
+            TaskState::Active
+        } else {
+            TaskState::Disabled
+        };
+        let store = Arc::clone(&self.tasks);
+        blocking(move || store.set_task_state(task_id, next)).await
+    }
+
+    /// The `/schedules` listing (T 3.8): every scheduled task plus its
+    /// active-run flag — one blocking pass.
+    pub async fn schedule_rows(&self) -> Result<Vec<(TaskRecord, bool)>, TaskModelError> {
+        let store = Arc::clone(&self.tasks);
+        blocking(move || store.scheduled_task_summaries()).await
+    }
+
+    /// One scheduled task's runs (J5 step 4's 运行历史): oldest-first from
+    /// the store, the projection layer orders newest-first.
+    pub async fn task_runs_of(&self, task_id: TaskId) -> Result<Vec<RunRecord>, TaskModelError> {
+        let store = Arc::clone(&self.tasks);
+        blocking(move || store.runs_of_task(task_id)).await
     }
 }

@@ -23,7 +23,7 @@
     },
     "schedules": {
       "title": "Schedules",
-      "description": "Schedules placeholder — scheduled task management arrives in a later phase."
+      "description": "Scheduled task management: the list, enable/disable, next runs, and run history."
     },
     "settings": {
       "title": "Settings",
@@ -173,7 +173,11 @@
       "create": "Create archive task",
       "creating": "Creating…",
       "toast_created": "Archive task created · {{title}}",
-      "view_tasks": "View tasks"
+      "view_tasks": "View tasks",
+      "scheduled": "Scheduled incremental",
+      "save_scheduled": "Save as scheduled task",
+      "toast_scheduled": "Scheduled task saved · {{title}}",
+      "view_schedules": "View schedules"
     },
     "run": {
       "phase_pending": "Queued",
@@ -327,7 +331,8 @@
     "cancelled": "This collection was cancelled.",
     "page_limit_exceeded": "The listing exceeded the safe page limit; this run was stopped.",
     "interrupted": "The last run was interrupted before it finished (the app exited or crashed). You can run the task again.",
-    "task_state_changed": "The run's state changed; the action was not applied"
+    "task_state_changed": "The run's state changed; the action was not applied",
+    "invalid_interval": "The schedule interval cannot be under 1 hour. Adjust it and retry."
   },
   "tasks": {
     "section_active": "In progress",
@@ -386,5 +391,61 @@
     },
     "load_failed": "Failed to load the task list, please retry",
     "retry_load": "Retry"
+  },
+  "schedules": {
+    "new": "New schedule",
+    "loading": "Loading schedules…",
+    "load_failed": "Failed to load the schedules, please retry",
+    "retry_load": "Retry",
+    "badge": {
+      "running": "Running"
+    },
+    "mode": {
+      "interval": "Every {{hours}}h",
+      "idle": "Idle · min gap {{hours}}h",
+      "card_interval": "Fixed interval",
+      "card_idle": "Idle hours"
+    },
+    "next_run": "Next run",
+    "next": {
+      "merged": "Previous run in progress; this trigger merged",
+      "due": "Due now",
+      "waiting_idle": "Waiting for idle",
+      "disabled": "Disabled"
+    },
+    "toggle": {
+      "aria": "Enable or disable this schedule"
+    },
+    "edit": "Edit",
+    "expand_runs": "View run history",
+    "collapse_runs": "Collapse run history",
+    "runs": {
+      "title": "Run history ({{count}})",
+      "loading": "Loading run history…",
+      "empty": "No runs yet.",
+      "error": "Failed to load the run history, please retry"
+    },
+    "empty": {
+      "title": "Create a schedule — new works archive themselves",
+      "action": "New schedule"
+    },
+    "picker": {
+      "mode": "Schedule mode",
+      "every": "Frequency",
+      "min_gap": "Minimum gap",
+      "presets": "Presets",
+      "preset": "{{hours}}h",
+      "custom": "Custom",
+      "custom_placeholder": "hours",
+      "hours_unit": "hours",
+      "min_reason": "The minimum interval is 1 hour — more frequent runs risk platform rate limiting",
+      "number_reason": "Enter a valid number of hours",
+      "idle_note": "Idle hours: runs only while the computer is idle (no input for ≥15 minutes and low CPU load); a started run is never interrupted by leaving idle."
+    },
+    "edit_dialog": {
+      "title": "Edit schedule",
+      "description": "Adjust “{{title}}”'s mode and interval; the next run recomputes the moment you save.",
+      "save": "Save"
+    }
   }
 }

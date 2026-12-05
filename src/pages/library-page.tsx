@@ -61,6 +61,8 @@ import {
   type NamingSample,
   type PreviewCard,
 } from "@/lib/acquisition";
+import { pickerTrigger } from "@/lib/schedule-picker";
+import { createScheduledTask } from "@/lib/schedules";
 
 // The library page (T 1.9 / J1 → T 2.8 → T 2.6): the home page — the
 // resident smart bar with its two card forms (the J1 preview card for
@@ -198,15 +200,38 @@ export function LibraryPage() {
   // tasks link answer (IA-01: the page frees immediately). The variant
   // card's single listing is posts semantics — the create passes the
   // parse's own kind, whatever tab shape presented it.
+  //
+  // T 3.8 (J5 step 3): with the "scheduled incremental" switch on the same action
+  // saves the **scheduled** task instead — the picker's resolved
+  // trigger rides along, no run spawns here (the scheduler's first
+  // fire is immediate), and the schedule-saved toast + the plan link
+  // answer. The manual path is untouched when the switch is off.
   const startBatchCreate = useCallback(() => {
     if (state.bar.kind !== "author-card") return;
-    const { url, probe, selectedMode, creating } = state.bar;
+    const { url, probe, selectedMode, creating, schedule } = state.bar;
     if (selectedMode === null || creating) return;
     const mode = isVariantProbe(probe) ? "author_posts" : selectedMode;
     const title = probeTitle(probe, url);
     dispatch({ type: "create-submitted" });
     // T 2.7 (review item 1): the probe title seeds the task row — the task
     // center's run rows render it instead of the reference id.
+    if (schedule !== null) {
+      const trigger = pickerTrigger(schedule);
+      if (trigger === null) {
+        // The button already guards this; the state machine half keeps
+        // the busy face from latching on an unsaveable value.
+        dispatch({ type: "create-failed", code: "invalid_interval" });
+        return;
+      }
+      createScheduledTask(url, mode, state.options, title, trigger.kind, trigger.secs)
+        .then((taskId) => {
+          dispatch({ type: "schedule-create-resolved", taskId, title });
+        })
+        .catch((error: { code?: string }) => {
+          dispatch({ type: "create-failed", code: error.code ?? "network" });
+        });
+      return;
+    }
     createListTask(url, mode, state.options, title)
       .then((start) => {
         dispatch({
@@ -520,6 +545,10 @@ export function LibraryPage() {
               onSelectMode={(kind) => dispatch({ type: "mode-selected", kind })}
               onToggleDrawer={() => dispatch({ type: "batch-drawer-toggled" })}
               onOptionsChange={(options) => dispatch({ type: "options-changed", options })}
+              onToggleSchedule={() => dispatch({ type: "schedule-toggled" })}
+              onScheduleModeSelect={(mode) => dispatch({ type: "schedule-mode-selected", mode })}
+              onSchedulePresetSelect={(secs) => dispatch({ type: "schedule-preset-selected", secs })}
+              onScheduleCustomInput={(value) => dispatch({ type: "schedule-custom-input", value })}
               onCreate={startBatchCreate}
             />
           ) : null}
@@ -551,8 +580,9 @@ export function LibraryPage() {
         <LibraryBrowser />
       </div>
 
-      {/* — the completion toasts (J1 step 3) and the task-created
-          toasts (J2 step 4), corner stack — */}
+      {/* — the completion toasts (J1 step 3), the task-created toasts
+          (J2 step 4), and the schedule-saved toasts (J5 step 3), corner
+          stack — */}
       <div className="pointer-events-none fixed right-4 bottom-4 z-50 flex flex-col gap-2">
         {state.toasts.map((toast) =>
           toast.kind === "task-created" ? (
@@ -566,6 +596,22 @@ export function LibraryPage() {
                 {
                   label: t("library.batch.view_tasks"),
                   onClick: () => navigate("/tasks"),
+                },
+              ]}
+              onDismiss={() => dispatch({ type: "toast-dismissed", toastId: toast.toast_id })}
+            />
+          ) : toast.kind === "schedule-created" ? (
+            // J5 step 3 (IA-01): the scheduled task is saved and the
+            // scheduler's immediate first fire starts the run — the
+            // link jumps to the plan page (T 3.8's surface), where the
+            // new row carries name/target/mode/next-run/toggle.
+            <AppToast
+              key={toast.toast_id}
+              message={t("library.batch.toast_scheduled", { title: toast.title })}
+              actions={[
+                {
+                  label: t("library.batch.view_schedules"),
+                  onClick: () => navigate("/schedules"),
                 },
               ]}
               onDismiss={() => dispatch({ type: "toast-dismissed", toastId: toast.toast_id })}
@@ -587,7 +633,9 @@ export function LibraryPage() {
                   : []),
                 {
                   label: t("library.toast.view_details"),
-                  onClick: () => setDetailsRunId(toast.run_id),
+                  onClick: () => {
+                    if (toast.run_id !== null) setDetailsRunId(toast.run_id);
+                  },
                 },
               ]}
               onDismiss={() => dispatch({ type: "toast-dismissed", toastId: toast.toast_id })}

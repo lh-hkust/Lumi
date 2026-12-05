@@ -29,8 +29,8 @@ use crate::storage::database::{Database, DbError};
 
 use super::model::{
     apply_item_transition, apply_run_transition, apply_task_transition, validate_interval, ItemId,
-    ItemState, ResolvedTarget, RunId, RunState, TaskId, TaskModelError, TaskState, TriggerKind,
-    MAX_ITEM_RETRIES,
+    ItemState, ResolvedTarget, RunId, RunState, TaskId, TaskModelError, TaskState,
+    TransitionSubject, TriggerKind, MAX_ITEM_RETRIES,
 };
 
 /// Wraps a raw SQLite failure into the store's error surface (the
@@ -331,6 +331,98 @@ impl TaskModelStore {
             if changed == 0 {
                 return Err(TaskModelError::TaskNotFound { task_id });
             }
+            Ok(())
+        })
+    }
+
+    /// Every scheduled task joined with whether it currently holds a
+    /// non-terminal run (T 3.8, FR-SC-07 — the `/schedules` listing's one
+    /// query): the task rows (both states — the disabled ones render their
+    /// own presentation) plus the active-run flag the page's 运行中 badge
+    /// and the merged-wait presentation (TSK-03) read. One connection
+    /// hold; the flag is a per-task EXISTS probe, so the listing is one
+    /// pass, not one-query-per-task-per-connection.
+    pub fn scheduled_task_summaries(&self) -> Result<Vec<(TaskRecord, bool)>, TaskModelError> {
+        self.db.with_conn(|conn| {
+            let mut statement = conn
+                .prepare(&format!(
+                    "SELECT {} FROM task
+                     WHERE trigger_kind IN ('interval', 'idle') ORDER BY id",
+                    Self::TASK_COLUMNS
+                ))
+                .map_err(db)?;
+            let rows = statement
+                .query_map([], task_columns_of_row)
+                .map_err(db)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db)?;
+            let mut summaries = Vec::with_capacity(rows.len());
+            for row in rows {
+                let task = decode_task_row(row)?;
+                let active: Option<i64> = conn
+                    .query_row(
+                        "SELECT id FROM run
+                         WHERE task_id = ?1 AND state IN ('queued', 'running', 'finishing')
+                         LIMIT 1",
+                        params![task.id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(db)?;
+                summaries.push((task, active.is_some()));
+            }
+            Ok(summaries)
+        })
+    }
+
+    /// Rewrites one scheduled task's trigger (T 3.8, FR-SC-07-A1: 修改
+    /// interval/min_gap 保存): the kind code and its `schedule_json`
+    /// params, TSK-01 validated at this boundary exactly like
+    /// [`Self::insert_scheduled_task`] (the 模型层 half of the double
+    /// restriction — the T 3.8 dialog applies the same floor first).
+    /// The stale `next_run_at` projection is **cleared by the write**:
+    /// the projection is the scheduler's alone, and the kicked
+    /// evaluation that follows re-derives it under the new trigger —
+    /// a saved edit therefore never renders the old trigger's time.
+    ///
+    /// Only a scheduled row (`interval` / `idle`) may be rewritten — a
+    /// manual task is the task center's surface, never the schedules
+    /// page's; a manual (or missing) id answers the typed action-level
+    /// error the command layer maps to `task_state_changed`.
+    pub fn update_task_schedule(
+        &self,
+        task_id: TaskId,
+        trigger: &TriggerKind,
+    ) -> Result<(), TaskModelError> {
+        if let TriggerKind::Interval { seconds } = *trigger {
+            validate_interval(seconds)?;
+        }
+        let schedule_json = trigger.schedule_json();
+        self.db.with_conn(|conn| {
+            let current: Option<String> = conn
+                .query_row(
+                    "SELECT trigger_kind FROM task WHERE id = ?1",
+                    params![task_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(db)?;
+            let current = current.ok_or(TaskModelError::TaskNotFound { task_id })?;
+            if current == "manual" {
+                return Err(TaskModelError::IllegalTransition {
+                    subject: TransitionSubject::Task,
+                    from: current,
+                    to: trigger.kind_code().to_owned(),
+                });
+            }
+            let changed = conn
+                .execute(
+                    "UPDATE task SET trigger_kind = ?2, schedule_json = ?3, next_run_at = NULL
+                     WHERE id = ?1",
+                    params![task_id, trigger.kind_code(), schedule_json],
+                )
+                .map_err(db)?;
+            assert!(changed == 1, "the task row was just read");
             Ok(())
         })
     }

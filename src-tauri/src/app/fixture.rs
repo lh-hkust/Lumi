@@ -821,6 +821,165 @@ fn walk_seeded_run(
 }
 
 // ---------------------------------------------------------------------------
+// The schedules seed (T 3.8's L4 evidence)
+// ---------------------------------------------------------------------------
+
+/// The seeded schedule display-name marker (the skip check reads it back).
+const SEED_SCHEDULE_PREFIX: &str = "示例定时";
+
+/// Seeds deterministic scheduled tasks with run history through the
+/// task-model store's own public writes (the same rows a real save +
+/// real fires would have produced). The matrix the plan page's
+/// screenshots need, cycling every 5 tasks:
+///
+/// * `interval 6h` / `interval 24h` — the readable mode + a future
+///   `next_run_at` projection and one walked terminal run (history row
+///   with statistics);
+/// * `idle 4h` (min_gap) — the idle mode's presentation over a walked
+///   run and a future projection;
+/// * a **disabled** task (§3.1) — the 启停-off face, projection cleared
+///   (TSK-04);
+/// * the **merged-wait** task (TSK-03): an interval task whose newest
+///   run is deliberately non-terminal (a zombie running row — store
+///   rows only, no executor behind it) and whose `next_run_at` is
+///   seeded wall-past, so the real scheduler's startup wall scan
+///   latches it into the catch-up wave and the ~30s release coalesces
+///   onto the active run — the live "上轮进行中，本次已合并" the L4
+///   drive waits for (the mechanism is the production one, not a
+///   faked projection).
+///
+/// Called from the engine wiring when
+/// `LUMICATCH_DEV_SCHEDULE_SEED=<n>` is set alongside
+/// `LUMICATCH_DEV_FIXTURES=1`, AFTER the crash-recovery sweep (the
+/// seeded zombie run must not be swept) and BEFORE the scheduler
+/// starts (the startup wall scan reads the seeded past projection) —
+/// dev lanes only, never a shipped path.
+pub fn seed_schedules(store: &TaskModelStore, count: usize) {
+    use crate::core::acquisition::task::{TaskState, TriggerKind};
+    use crate::core::scheduler::format_wall_utc;
+
+    // The skip: one marker read short-circuits the repeat runs.
+    if let Ok(tasks) = store.scheduled_tasks() {
+        if tasks.iter().any(|task| {
+            task.display_name
+                .as_deref()
+                .is_some_and(|name| name.starts_with(SEED_SCHEDULE_PREFIX))
+        }) {
+            tracing::debug!("dev schedule seed skipped: already populated");
+            return;
+        }
+    }
+
+    let options = crate::core::acquisition::DownloadOptions::default();
+    let seeded = std::time::Instant::now();
+    for index in 0..count {
+        let author = format!("seed-schedule-{index}");
+        let display_name = format!("{SEED_SCHEDULE_PREFIX}·{index:04}");
+        let source_url = format!("https://fixture.local/author/{author}");
+        // The matrix (i % 5): interval 6h, interval 24h, idle 4h,
+        // disabled interval 12h, merged interval 1h.
+        let (trigger, face) = match index % 5 {
+            0 => (TriggerKind::Interval { seconds: 6 * 3600 }, "interval-6h"),
+            1 => (TriggerKind::Interval { seconds: 24 * 3600 }, "interval-24h"),
+            2 => (
+                TriggerKind::Idle {
+                    min_gap_secs: 4 * 3600,
+                },
+                "idle-4h",
+            ),
+            3 => (TriggerKind::Interval { seconds: 12 * 3600 }, "disabled-12h"),
+            _ => (TriggerKind::Interval { seconds: 3600 }, "merged-1h"),
+        };
+        let task_id =
+            match store.insert_scheduled_task(&source_url, &options, Some(&display_name), &trigger)
+            {
+                Ok(task_id) => task_id,
+                Err(error) => {
+                    tracing::warn!(%error, "dev schedule seed: the task insert failed");
+                    return;
+                }
+            };
+        let target = ParsedTarget {
+            platform: FIXTURE_PLATFORM,
+            kind: TargetKind::AuthorPosts,
+            reference: TargetRef::Author {
+                author_id: AuthorId::new(author),
+            },
+        };
+        if let Err(error) = store.resolve_task_target(task_id, &target) {
+            tracing::warn!(%error, "dev schedule seed: the target resolve failed");
+            return;
+        }
+        // The history row: one walked terminal run (per-face item
+        // spread rides the index, exactly like the task seed's walk).
+        let run_id = match store.insert_run(task_id) {
+            Ok(run_id) => run_id,
+            Err(error) => {
+                tracing::warn!(%error, "dev schedule seed: the run insert failed");
+                return;
+            }
+        };
+        if let Err(error) = walk_seeded_run(store, run_id, index, &["network", "rate_limited"]) {
+            tracing::warn!(%error, "dev schedule seed: the run walk failed");
+            return;
+        }
+        match face {
+            // The steady faces: a future projection one period out.
+            "interval-6h" | "interval-24h" | "idle-4h" => {
+                let period = match face {
+                    "interval-6h" => 6 * 3600,
+                    "interval-24h" => 24 * 3600,
+                    _ => 4 * 3600,
+                };
+                let stamp = format_wall_utc(
+                    std::time::SystemTime::now() + std::time::Duration::from_secs(period),
+                );
+                if let Err(error) = store.set_next_run_at(task_id, Some(&stamp)) {
+                    tracing::warn!(%error, "dev schedule seed: the projection write failed");
+                    return;
+                }
+            }
+            // The disabled face: TSK-04 — no projection, no triggers.
+            "disabled-12h" => {
+                if let Err(error) = store.set_task_state(task_id, TaskState::Disabled) {
+                    tracing::warn!(%error, "dev schedule seed: the disable failed");
+                    return;
+                }
+            }
+            // The merged-wait face: a zombie running run (store rows
+            // only) + a wall-past projection the startup scan latches.
+            _ => {
+                let zombie = match store.insert_run(task_id) {
+                    Ok(run_id) => run_id,
+                    Err(error) => {
+                        tracing::warn!(%error, "dev schedule seed: the zombie insert failed");
+                        return;
+                    }
+                };
+                if let Err(error) =
+                    store.transition_run(zombie, crate::core::acquisition::task::RunState::Running)
+                {
+                    tracing::warn!(%error, "dev schedule seed: the zombie walk failed");
+                    return;
+                }
+                let past = format_wall_utc(
+                    std::time::SystemTime::now() - std::time::Duration::from_secs(3600),
+                );
+                if let Err(error) = store.set_next_run_at(task_id, Some(&past)) {
+                    tracing::warn!(%error, "dev schedule seed: the past projection failed");
+                    return;
+                }
+            }
+        }
+    }
+    tracing::info!(
+        count,
+        elapsed_ms = seeded.elapsed().as_millis(),
+        "dev schedule seed registered (LUMICATCH_DEV_SCHEDULE_SEED)"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // The account seed (T 3.1's L4 evidence)
 // ---------------------------------------------------------------------------
 

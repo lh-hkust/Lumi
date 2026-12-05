@@ -23,7 +23,7 @@
     },
     "schedules": {
       "title": "计划",
-      "description": "计划占位页——定时任务管理在后续阶段实现。"
+      "description": "定时任务管理：列表、启停、下次运行与运行历史。"
     },
     "settings": {
       "title": "设置",
@@ -173,7 +173,11 @@
       "create": "创建归档任务",
       "creating": "创建中…",
       "toast_created": "已创建归档任务 · {{title}}",
-      "view_tasks": "查看任务"
+      "view_tasks": "查看任务",
+      "scheduled": "定时增量",
+      "save_scheduled": "保存为定时任务",
+      "toast_scheduled": "已保存定时任务 · {{title}}",
+      "view_schedules": "查看计划"
     },
     "run": {
       "phase_pending": "排队中",
@@ -327,7 +331,8 @@
     "cancelled": "本次收藏已取消",
     "page_limit_exceeded": "列表翻页超出安全上限，本次任务已停止",
     "interrupted": "上次运行因应用中断未完成，可重新执行该任务",
-    "task_state_changed": "作业状态已变化，操作未执行"
+    "task_state_changed": "作业状态已变化，操作未执行",
+    "invalid_interval": "定时间隔不能小于 1 小时，请调整后重试"
   },
   "tasks": {
     "section_active": "进行中",
@@ -386,5 +391,61 @@
     },
     "load_failed": "任务列表读取失败，请重试",
     "retry_load": "重试"
+  },
+  "schedules": {
+    "new": "新建",
+    "loading": "正在读取计划…",
+    "load_failed": "计划读取失败，请重试",
+    "retry_load": "重试",
+    "badge": {
+      "running": "运行中"
+    },
+    "mode": {
+      "interval": "每 {{hours}} 小时",
+      "idle": "闲时 · 最小间隔 {{hours}} 小时",
+      "card_interval": "固定间隔",
+      "card_idle": "闲时自动"
+    },
+    "next_run": "下次运行",
+    "next": {
+      "merged": "上轮进行中，本次已合并",
+      "due": "即将运行",
+      "waiting_idle": "等待闲时",
+      "disabled": "已禁用"
+    },
+    "toggle": {
+      "aria": "启停该定时任务"
+    },
+    "edit": "编辑",
+    "expand_runs": "查看运行记录",
+    "collapse_runs": "收起运行记录",
+    "runs": {
+      "title": "运行记录（{{count}}）",
+      "loading": "正在读取运行记录…",
+      "empty": "还没有运行记录。",
+      "error": "运行记录读取失败，请重试"
+    },
+    "empty": {
+      "title": "创建定时任务，新作品自动归档",
+      "action": "新建定时任务"
+    },
+    "picker": {
+      "mode": "调度模式",
+      "every": "运行频率",
+      "min_gap": "最小间隔",
+      "presets": "预设",
+      "preset": "{{hours}} 小时",
+      "custom": "自定义",
+      "custom_placeholder": "小时",
+      "hours_unit": "小时",
+      "min_reason": "最小间隔为 1 小时——更频繁的定时运行会带来平台风控风险",
+      "number_reason": "请输入有效的小时数",
+      "idle_note": "闲时自动：仅在电脑空闲（无键鼠输入 ≥15 分钟且 CPU 占用低）时运行；已开始的运行不会因退出闲时被中止。"
+    },
+    "edit_dialog": {
+      "title": "编辑定时任务",
+      "description": "调整“{{title}}”的调度模式与间隔，保存后下次运行时间立即重算。",
+      "save": "保存"
+    }
   }
 }

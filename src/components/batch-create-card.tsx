@@ -5,11 +5,13 @@ import { AppBadge } from "@/components/app/app-badge";
 import { AppButton } from "@/components/app/app-button";
 import { AppInput } from "@/components/app/app-input";
 import { AppSwitch } from "@/components/app/app-switch";
+import { SchedulePicker } from "@/components/schedule-picker";
 import { errorKey, SWITCH_ROWS } from "@/lib/journey-copy";
 import {
   isVariantProbe,
   type SmartBarState,
 } from "@/lib/journey-state";
+import { pickerTrigger } from "@/lib/schedule-picker";
 import type { DownloadOptions, ListingProbe, ModeProbe, NamingPreview } from "@/lib/acquisition";
 import { cn } from "@/lib/utils";
 
@@ -27,6 +29,13 @@ import { cn } from "@/lib/utils";
 //   time range / count cap / naming preview — no information overload) — step 3;
 // - the create action with its FB-03 busy state — step 4 (the page owns
 //   the IPC; this card only reports state and raise intents).
+//
+// T 3.8 adds J5's "scheduled incremental" lane between the drawer and the create
+// action: the switch (J5 step 1) expands the schedule picker (the mode
+// cards + presets + custom with TSK-01's floor); the create action's
+// meaning flips with it — "create archive task" (manual, unchanged) when off,
+// "save as scheduled task" (the scheduled save) when on. The manual behavior
+// never regresses: the switch defaults off.
 //
 // No progress anywhere: the probe and the create are sub-3s operations
 // (spinner-level feedback, FB 1.1) — the run's progress is the task
@@ -73,7 +82,15 @@ export interface BatchCreateCardProps {
   onToggleDrawer: () => void;
   /** The drawer edited the session options. */
   onOptionsChange: (options: DownloadOptions) => void;
-  /** The create action was clicked (step 4). */
+  /** The "scheduled incremental" switch toggled (J5 step 1). */
+  onToggleSchedule: () => void;
+  /** A schedule mode card was clicked (J5 steps 1–2). */
+  onScheduleModeSelect: (mode: "interval" | "idle") => void;
+  /** A schedule preset card was clicked (J5 step 2). */
+  onSchedulePresetSelect: (secs: number) => void;
+  /** The schedule custom input changed. */
+  onScheduleCustomInput: (value: string) => void;
+  /** The create action was clicked (step 4 — manual or scheduled by the switch). */
   onCreate: () => void;
 }
 
@@ -85,12 +102,18 @@ export function BatchCreateCard({
   onSelectMode,
   onToggleDrawer,
   onOptionsChange,
+  onToggleSchedule,
+  onScheduleModeSelect,
+  onSchedulePresetSelect,
+  onScheduleCustomInput,
   onCreate,
 }: BatchCreateCardProps) {
   const { t } = useTranslation();
   const probe = bar.probe;
   const variant = isVariantProbe(probe);
   const refusedModes = probe.modes.filter((mode) => mode.refusal !== null);
+  const scheduled = bar.schedule !== null;
+  const scheduleReady = bar.schedule === null || pickerTrigger(bar.schedule) !== null;
 
   return (
     <div
@@ -150,8 +173,31 @@ export function BatchCreateCard({
         ) : null}
       </div>
 
-      {/* — the create action (J2 step 4): FB-03 busy while the IPC is
-          in flight; failures render inline below, never a dialog — */}
+      {/* — the "scheduled incremental" lane (J5 step 1, T 3.8): the switch expands
+          the schedule picker below; the create action's meaning flips
+          with it — the manual create (create archive task) never regresses
+          while the switch is off. — */}
+      <div className="flex flex-col gap-2">
+        <label className="text-muted-foreground flex items-center gap-2 text-xs">
+          <AppSwitch
+            data-batch-schedule-toggle="true"
+            checked={scheduled}
+            onCheckedChange={() => onToggleSchedule()}
+          />
+          <span className="font-medium">{t("library.batch.scheduled")}</span>
+        </label>
+        {bar.schedule ? (
+          <div className="bg-secondary/30 rounded-md border p-2">
+            <SchedulePicker
+              state={bar.schedule}
+              onModeSelect={onScheduleModeSelect}
+              onPresetSelect={onSchedulePresetSelect}
+              onCustomInput={onScheduleCustomInput}
+            />
+          </div>
+        ) : null}
+      </div>
+
       {bar.createError !== null ? (
         <p className="text-destructive text-xs" role="alert">
           {t(errorKey(bar.createError))}
@@ -160,14 +206,18 @@ export function BatchCreateCard({
       <div>
         <AppButton
           size="sm"
-          disabled={bar.selectedMode === null || bar.creating}
+          disabled={bar.selectedMode === null || bar.creating || !scheduleReady}
           data-batch-create="true"
           onClick={onCreate}
         >
           {bar.creating ? (
             <LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
           ) : null}
-          {bar.creating ? t("library.batch.creating") : t("library.batch.create")}
+          {bar.creating
+            ? t("library.batch.creating")
+            : scheduled
+              ? t("library.batch.save_scheduled")
+              : t("library.batch.create")}
         </AppButton>
       </div>
     </div>

@@ -65,6 +65,11 @@ pub fn run() {
             crate::ui::tasks::task_run_items,
             crate::ui::tasks::retry_task_item,
             crate::ui::tasks::cancel_task_run,
+            crate::ui::schedules::list_schedules,
+            crate::ui::schedules::schedule_runs,
+            crate::ui::schedules::set_schedule_enabled,
+            crate::ui::schedules::update_schedule,
+            crate::ui::schedules::create_scheduled_task,
             crate::ui::library::query_library,
             crate::ui::library::library_facets,
             crate::ui::library::read_library_file,
@@ -262,14 +267,32 @@ fn init_engine_state(
     // BEFORE the engine is managed (the first query already sees the
     // seed — no screenshot race). Dev-only; a no-op when the newest
     // run already carries the seed marker.
+    //
+    // T 3.8's dev schedule seed (LUMICATCH_DEV_SCHEDULE_SEED=<n>): the
+    // same slot and the same reasons, plus one ordering fact of its
+    // own — the seed's merged-wait task carries a wall-past
+    // `next_run_at` the scheduler's startup wall scan latches, so the
+    // seed must land BEFORE the scheduler starts (the scan is the
+    // first evaluation pass; a seed after it would leave the past
+    // projection until the next rescan tick).
     if fixture::enabled() {
         if let Ok(requested) = std::env::var("LUMICATCH_DEV_TASK_SEED") {
             if let Ok(count) = requested.trim().parse::<usize>() {
-                let tasks = tasks_for_seed;
+                let tasks = Arc::clone(&tasks_for_seed);
                 tauri::async_runtime::block_on(async move {
                     tokio::task::spawn_blocking(move || fixture::seed_task_runs(&tasks, count))
                         .await
                         .expect("the dev task seed task joins")
+                });
+            }
+        }
+        if let Ok(requested) = std::env::var("LUMICATCH_DEV_SCHEDULE_SEED") {
+            if let Ok(count) = requested.trim().parse::<usize>() {
+                let tasks = Arc::clone(&tasks_for_seed);
+                tauri::async_runtime::block_on(async move {
+                    tokio::task::spawn_blocking(move || fixture::seed_schedules(&tasks, count))
+                        .await
+                        .expect("the dev schedule seed task joins")
                 });
             }
         }

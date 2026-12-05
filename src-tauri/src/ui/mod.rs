@@ -20,12 +20,16 @@
 //! (`list_task_runs` / `get_task_run` / `task_run_items` /
 //! `retry_task_item` / `cancel_task_run` — `tasks`); T 3.1 adds the
 //! account management trio (`rename_account_label` /
-//! `preview_delete_account` / `delete_account` — `account`).
+//! `preview_delete_account` / `delete_account` — `account`); T 3.8 adds
+//! the schedules surface (`list_schedules` / `schedule_runs` /
+//! `set_schedule_enabled` / `update_schedule` /
+//! `create_scheduled_task` — `schedules`).
 
 pub mod account;
 pub mod acquisition;
 pub mod library;
 pub mod logging;
+pub mod schedules;
 pub mod settings;
 pub mod tasks;
 pub mod tray;

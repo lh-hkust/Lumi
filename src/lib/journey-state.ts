@@ -47,6 +47,11 @@ import type {
   WorkRunSnapshot,
   WorkStatus,
 } from "@/lib/acquisition";
+import {
+  initialPickerState,
+  schedulePickerReducer,
+  type SchedulePickerState,
+} from "@/lib/schedule-picker";
 
 // ---------------------------------------------------------------------------
 // The bar and its two card forms
@@ -83,6 +88,14 @@ export type SmartBarState =
       creating: boolean;
       /** The create action's failure code, inline (never a dialog). */
       createError: string | null;
+      /**
+       * The "scheduled incremental" schedule picker (J5 steps 1–2, T 3.8): `null`
+       * while the switch is off (the J2 card's manual create stands,
+       * never regressed); the picker's state while on — the create action then
+       * saves the scheduled task (the switch flips the action's
+       * meaning, the two entries never both fire).
+       */
+      schedule: SchedulePickerState | null;
     }
   /** The listing probe was refused (J2 probe failure): inline copy, no card. */
   | { kind: "listing-rejected"; url: string; code: string };
@@ -122,12 +135,19 @@ export type ToastKind =
   /** J1 step 3: collected · open folder / view details. */
   | "collected"
   /** J2 step 4: task created · view tasks (IA-01's task-center link). */
-  | "task-created";
+  | "task-created"
+  /** J5 step 3: schedule saved · view schedules (IA-01's plan-page link). */
+  | "schedule-created";
 
-/** One completion toast (J1 step 3) or task-created toast (J2 step 4). */
+/** One completion toast (J1 step 3), task-created toast (J2 step 4), or
+ * schedule-saved toast (J5 step 3). */
 export interface ToastView {
   toast_id: string;
-  run_id: number;
+  /** The run the toast reports, when it has one (the J1/J2 toasts); a
+   * schedule-saved toast has no run yet — the scheduler's immediate
+   * first fire starts one after the fact (task-model §4's 2026-12
+   * read), the plan page shows it. */
+  run_id: number | null;
   /** The display name (the card's title, or the url). */
   title: string;
   /** The work directory's root-relative path (the open-folder target). */
@@ -204,6 +224,18 @@ export type JourneyEvent =
   | { type: "create-resolved"; taskId: number; runId: number; title: string }
   /** The create action failed (no task was created — inline reason). */
   | { type: "create-failed"; code: string }
+  /** The J2 card's "scheduled incremental" switch toggled (J5 step 1: checking it expands the schedule area). */
+  | { type: "schedule-toggled" }
+  /** A schedule mode card was clicked (J5 steps 1–2: fixed interval / idle hours). */
+  | { type: "schedule-mode-selected"; mode: "interval" | "idle" }
+  /** A schedule preset card was clicked (J5 step 2: the single-select presets). */
+  | { type: "schedule-preset-selected"; secs: number }
+  /** The schedule custom input changed (TSK-01's UI floor validates on save). */
+  | { type: "schedule-custom-input"; value: string }
+  /** The scheduled save resolved (J5 step 3): the task exists, the
+   * scheduler fires the first run immediately after — the bar
+   * collapses and the schedule-saved toast appears. */
+  | { type: "schedule-create-resolved"; taskId: number; title: string }
   /** The drawer opened/closed. */
   | { type: "drawer-toggled" }
   /** The drawer's options changed (switches/quality/template). */
@@ -288,6 +320,7 @@ export function journeyReducer(state: JourneyState, event: JourneyEvent): Journe
           drawerOpen: false,
           creating: false,
           createError: null,
+          schedule: null,
         },
       };
     }
@@ -365,6 +398,88 @@ export function journeyReducer(state: JourneyState, event: JourneyEvent): Journe
       // The create failed (no task was created): the card stays with
       // the inline reason — the busy state clears, retry is enabled.
       return { ...state, bar: { ...state.bar, creating: false, createError: event.code } };
+    }
+
+    // — the J5 schedule picker (T 3.8): the scheduled-incremental switch and the
+    //    mode/preset/custom events delegate to the picker's own pure
+    //    reducer (one form, the edit dialog the other mount) —
+    case "schedule-toggled": {
+      if (state.bar.kind !== "author-card") return state;
+      return {
+        ...state,
+        bar: {
+          ...state.bar,
+          // On: the picker's initial state (the interval card with its
+          // default preset); off: the manual create stands (never regressed).
+          schedule: state.bar.schedule === null ? initialPickerState() : null,
+        },
+      };
+    }
+
+    case "schedule-mode-selected": {
+      if (state.bar.kind !== "author-card" || state.bar.schedule === null) return state;
+      return {
+        ...state,
+        bar: {
+          ...state.bar,
+          schedule: schedulePickerReducer(state.bar.schedule, {
+            type: "mode-selected",
+            mode: event.mode,
+          }),
+        },
+      };
+    }
+
+    case "schedule-preset-selected": {
+      if (state.bar.kind !== "author-card" || state.bar.schedule === null) return state;
+      return {
+        ...state,
+        bar: {
+          ...state.bar,
+          schedule: schedulePickerReducer(state.bar.schedule, {
+            type: "preset-selected",
+            secs: event.secs,
+          }),
+        },
+      };
+    }
+
+    case "schedule-custom-input": {
+      if (state.bar.kind !== "author-card" || state.bar.schedule === null) return state;
+      return {
+        ...state,
+        bar: {
+          ...state.bar,
+          schedule: schedulePickerReducer(state.bar.schedule, {
+            type: "custom-input",
+            value: event.value,
+          }),
+        },
+      };
+    }
+
+    case "schedule-create-resolved": {
+      if (state.bar.kind !== "author-card" || !state.bar.creating) return state;
+      // J5 step 3 (IA-01: the save frees the page): the scheduled task
+      // exists; the scheduler's first fire is immediate (task-model
+      // §4's 2026-12 read — a scheduled task with no run yet is due on its first evaluation), so the
+      // first run follows without this page's help. The bar collapses, the
+      // schedule-saved toast appears with the plan link.
+      const toast: ToastView = {
+        toast_id: `schedule-${event.taskId}`,
+        run_id: null,
+        title: event.title,
+        dir: null,
+        kind: "schedule-created",
+      };
+      return {
+        ...state,
+        input: "",
+        bar: { kind: "idle" },
+        drawerOpen: false,
+        runs: state.runs,
+        toasts: [...state.toasts, toast],
+      };
     }
 
     case "drawer-toggled":
