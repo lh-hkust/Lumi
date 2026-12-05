@@ -21,9 +21,9 @@
 
 ## 当前状态 / Current Status
 
-**v0.3.0（M2 批量与增量）已交付**：粘贴作者链接 → 选模式（作品/点赞/收藏夹，不可见置灰）→ 创建归档任务——可追踪的批量作业带翻页退避、平台熔断、崩溃恢复与增量判重（重复执行零重复文件）；任务中心呈现进度/重试/取消/限流倒计时；收藏库可浏览、筛选与搜索（1000 条 <100ms）。全部引擎语义离线可测（497 Rust + 107 前端测试）；L5 真实冒烟验证应用侧全链路（平台侧免 Cookie 列表被拒，登录态为下一阶段交付）。变更明细见 [CHANGELOG.md](CHANGELOG.md)。
+**v0.5.0（M3 账号与调度）已交付**：多账号加密登录态（粘贴 Cookie / WebView 登录 / 失效巡检与重登恢复）；调度器（间隔/闲时/错过补跑/触发合并，全部模拟时钟验证）；绑定账号的"我的"点赞/收藏夹下载与关注列表批量追踪；定时计划页（J5）；清单导入恢复与库对账（J6）。670 Rust + 205 前端测试；Cookie 全程密文存储、日志零明文（安全抽查实证）。真实平台登录链路验证入口就绪（见 L5 记录）。变更明细见 [CHANGELOG.md](CHANGELOG.md)。
 
-**v0.3.0 (M2 batch and incremental) delivered**: paste an author link → pick a mode (posts/likes/collections, invisible ones greyed) → create the archive task — tracked batch runs with paged backoff, platform circuit breaking, crash recovery, and incremental dedup (repeated executions leave zero duplicate files); the task center shows progress/retry/cancel/the rate-limit countdown; the library is browsable, filterable, and searchable (1000 entries under 100ms). All engine semantics offline-testable (497 Rust + 107 frontend tests); the L5 real smoke verified the app-side chain end-to-end (the platform refuses cookie-less listings — login state is next phase's deliverable). See [CHANGELOG.md](CHANGELOG.md).
+**v0.5.0 (M3 accounts and scheduling) delivered**: multi-account encrypted login states (paste-Cookie / WebView login / expiry patrols with re-login recovery); the scheduler (interval / idle / missed catch-up / coalescing, all verified on a paused clock); the account-bound my-likes/my-collections downloads and the following-list bulk tracking; the schedules page (J5); the manifest restore and library verification (J6). 670 Rust + 205 frontend tests; cookies ciphertext at rest and absent from logs (verified by direct spot-checks). The real-platform login smoke entries are live (see the L5 record). See [CHANGELOG.md](CHANGELOG.md).
 
 ## 三条上手路径
 
