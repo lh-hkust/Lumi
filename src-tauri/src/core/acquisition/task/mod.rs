@@ -32,7 +32,7 @@ pub mod store;
 
 pub use bindings::TaskAccountBindings;
 pub(crate) use engine::RunLedger;
-pub use engine::{ListTaskStart, SpawnOutcome};
+pub use engine::{FollowingAuthorSelection, FollowingPage, ListTaskStart, SpawnOutcome};
 pub use model::{
     judge_terminal, validate_interval, InvalidInterval, ItemId, ItemState, ResolvedTarget, RunId,
     RunState, TaskId, TaskModelError, TaskState, TriggerKind, DEFAULT_IDLE_MIN_GAP_SECS,

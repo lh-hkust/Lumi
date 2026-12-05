@@ -243,6 +243,35 @@ export interface ListTaskStart {
 }
 
 // ---------------------------------------------------------------------------
+// The J7 following-selection path (T 3.5: pull + expansion)
+// ---------------------------------------------------------------------------
+
+/** One followed author's card in the following listing (J7 step 1):
+ * the avatar/nickname/bio data plus the canonical posts link. */
+export interface FollowedAuthor {
+  /** The author's card data (avatar/nickname/bio). */
+  profile: AuthorProfile;
+  /** The canonical link to the author's posts listing — the URL the
+   * expansion's `author_posts` task stores. */
+  posts_url: string;
+}
+
+/** One following-listing page's answer (J7 step 1): the loaded authors
+ * plus the continuation cursor the next pull passes back. */
+export interface FollowingPage {
+  authors: FollowedAuthor[];
+  next_cursor: string | null;
+}
+
+/** One checked author the expansion creates a task for (J7 step 4):
+ * the following card's own data echoed back. */
+export interface FollowingAuthorSelection {
+  author_id: string;
+  display_name: string;
+  posts_url: string;
+}
+
+// ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
 
@@ -346,6 +375,46 @@ export async function createAccountTask(
       options: null,
       displayName,
     });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/**
+ * Pulls one page of the account's following listing (T 3.5, J7 step 1
+ * / FR-DL-07): the selection dialog's paged read — the avatar/nickname/bio
+ * cards plus the continuation cursor the next call passes back.
+ *
+ * The session chain runs inside: a not-active bound session — or a
+ * platform login-required answer — rejects with `login_expired` (the
+ * J7-E banner's signal; the loaded pages stay client-side).
+ */
+export async function listFollowingPage(
+  accountId: string,
+  cursor: string | null,
+): Promise<FollowingPage> {
+  try {
+    return await invoke<FollowingPage>("list_following_page", { accountId, cursor });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/**
+ * Creates and starts one `author_posts` task per checked author (T 3.5,
+ * J7 step 4 / FR-DL-07-A1: the following_selection expansion). Every
+ * task row's `display_name` is the author's name; the options freeze
+ * once for the whole batch. The tasks are public author listings — no
+ * account binding (the account was the discovery context only).
+ *
+ * Answers the started tasks' ids — the toast's count and the task
+ * center's rows (N checked → N tasks).
+ */
+export async function createFollowingTasks(
+  authors: FollowingAuthorSelection[],
+): Promise<ListTaskStart[]> {
+  try {
+    return await invoke<ListTaskStart[]>("create_following_tasks", { authors });
   } catch (error) {
     throw toCommandError(error);
   }

@@ -21,7 +21,15 @@
 //! doc; acceptance is mock contract-driven (the delivery workflow's
 //! rule), real chains verify at L5. No app wiring registers this
 //! adapter yet — the M2 UI tasks (T 2.6) add the registration.
+//!
+//! T 3.5 lands the following listing ([`following`] module, FR-DL-07 /
+//! J7): the logged-in account's followed authors, paged for the
+//! selection dialog, each entry carrying the canonical posts link the
+//! expansion's `author_posts` tasks store. The same ASSUMPTION rule —
+//! the endpoint facts the reference does not pin are flagged in the
+//! [`following`] module doc, acceptance is mock-driven, L5 verifies.
 
+pub mod following;
 pub mod list;
 pub mod meta;
 pub mod sign;
@@ -30,8 +38,8 @@ pub mod url;
 pub use url::{recognize, RecognizedLink, UrlParser};
 
 use crate::platform::contract::{
-    AdapterError, AdapterSession, CapabilityFlags, ListRequest, PageBatch, PageCursor,
-    ParsedTarget, PlatformId, WorkId, WorkMeta,
+    AdapterError, AdapterSession, CapabilityFlags, FollowingBatch, ListRequest, PageBatch,
+    PageCursor, ParsedTarget, PlatformId, WorkId, WorkMeta,
 };
 use crate::platform::PlatformAdapter;
 use async_trait::async_trait;
@@ -40,10 +48,11 @@ use async_trait::async_trait;
 pub const PLATFORM: PlatformId = PlatformId::new("douyin");
 
 /// The douyin adapter (T 1.3 — URL parsing; T 1.4 — work metadata; T 2.2
-/// — paged listings). Parsing is stateless and IO-free except short-link
-/// expansion; metadata collection and listings ride the same injected
-/// client, and signing parameters belong to the sign engine's
-/// `sign_config.toml`, never here.
+/// — paged listings; T 3.5 — the following listing). Parsing is
+/// stateless and IO-free except short-link expansion; metadata
+/// collection and listings ride the same injected client, and signing
+/// parameters belong to the sign engine's `sign_config.toml`, never
+/// here.
 pub struct DouyinAdapter {
     capabilities: CapabilityFlags,
     parser: UrlParser,
@@ -78,12 +87,14 @@ impl Default for DouyinAdapter {
 }
 
 /// The capability declaration (T 2.2's author kinds + T 3.4's own
-/// kinds): the single-work link, the three author listing kinds — the
-/// J2 mode tabs the UI offers against douyin — and the account kinds
-/// `my_likes`/`my_collections` (J3's account-card entries, FR-DL-05/06;
-/// `following_selection` stays T 3.5's). The 合集/音乐页 variants ride
-/// `author_posts` semantics (the [`url`] module's classification
-/// note), so no separate flag exists for them.
+/// kinds + T 3.5's following): the single-work link, the three author
+/// listing kinds — the J2 mode tabs the UI offers against douyin —
+/// the account kinds `my_likes`/`my_collections` (J3's account-card
+/// entries, FR-DL-05/06), and `following_selection` (J7's entry,
+/// FR-DL-07 — the selection dialog's pull, login-required like the
+/// other account kinds). The 合集/音乐页 variants ride `author_posts`
+/// semantics (the [`url`] module's classification note), so no
+/// separate flag exists for them.
 fn listing_capabilities() -> CapabilityFlags {
     CapabilityFlags {
         supports_single_work: true,
@@ -92,10 +103,11 @@ fn listing_capabilities() -> CapabilityFlags {
         supports_collections: true,
         supports_my_likes: true,
         supports_my_collections: true,
+        supports_following_selection: true,
         requires_login_for: crate::platform::contract::TargetKindFlags::EMPTY
             .with(crate::platform::contract::TargetKind::MyLikes)
-            .with(crate::platform::contract::TargetKind::MyCollections),
-        ..CapabilityFlags::default()
+            .with(crate::platform::contract::TargetKind::MyCollections)
+            .with(crate::platform::contract::TargetKind::FollowingSelection),
     }
 }
 
@@ -142,6 +154,17 @@ impl PlatformAdapter for DouyinAdapter {
         // the signed web chain — the [`list`] module doc holds the
         // endpoint table and the ASSUMPTION ledger.
         list::list_page(&self.client, target, cursor, session).await
+    }
+
+    async fn list_following(
+        &self,
+        cursor: Option<PageCursor>,
+        session: Option<&AdapterSession>,
+    ) -> Result<FollowingBatch, AdapterError> {
+        // T 3.5 (FR-DL-07 / J7 step 1): the logged-in account's followed
+        // authors over the same signed web chain — the [`following`]
+        // module doc holds the endpoint ASSUMPTION ledger.
+        following::list_following(&self.client, cursor, session).await
     }
 
     // probe_visibility: the trait's default (first page) is this

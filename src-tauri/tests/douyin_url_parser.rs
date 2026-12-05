@@ -600,7 +600,8 @@ fn m2_capability_declaration_covers_the_three_listing_calibers() {
     // — posts, likes, collections). The 合集/音乐页 variants ride the
     // posts kind (no separate flag). T 3.4: the account kinds join the
     // declaration (FR-DL-05/06 — J3's own listings, login-required);
-    // `following_selection` stays T 3.5's lane.
+    // T 3.5: `following_selection` joins too (FR-DL-07 — the J7
+    // selection's pull, login-required like the other account kinds).
     let offered = [
         TargetKind::SingleWork,
         TargetKind::AuthorPosts,
@@ -608,6 +609,7 @@ fn m2_capability_declaration_covers_the_three_listing_calibers() {
         TargetKind::AuthorCollections,
         TargetKind::MyLikes,
         TargetKind::MyCollections,
+        TargetKind::FollowingSelection,
     ];
     for kind in TargetKind::ALL {
         assert_eq!(caps.supports(kind), offered.contains(&kind), "{kind}");
@@ -621,11 +623,13 @@ fn m2_capability_declaration_covers_the_three_listing_calibers() {
     assert!(!caps.requires_login(TargetKind::AuthorCollections));
     assert!(caps.requires_login(TargetKind::MyLikes));
     assert!(caps.requires_login(TargetKind::MyCollections));
+    assert!(caps.requires_login(TargetKind::FollowingSelection));
     assert_eq!(
         caps.requires_login_for,
         TargetKindFlags::EMPTY
             .with(TargetKind::MyLikes)
             .with(TargetKind::MyCollections)
+            .with(TargetKind::FollowingSelection)
     );
 }
 

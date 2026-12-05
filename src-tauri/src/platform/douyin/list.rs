@@ -344,7 +344,12 @@ fn data_keyed_sec_uid(key_params: &[(String, String)]) -> String {
 /// login-required rule is shared (`is_login_required`, single source);
 /// a body without the sec_uid is the retryable sign family (an
 /// endpoint-shape drift, never a login verdict).
-async fn resolve_own_sec_uid(
+///
+/// T 3.5 shares this resolver with the following listing (its
+/// `following.rs` module): both walks key their first page on the
+/// account's own identity and carry it inside their continuation
+/// cursors afterwards — one resolution rule, one request shape.
+pub(super) async fn resolve_own_sec_uid(
     client: &reqwest::Client,
     web: &WebSession,
 ) -> Result<AuthorId, AdapterError> {
@@ -491,8 +496,9 @@ fn listing_work(aweme: &Value) -> WorkMeta {
 
 /// The web param table every listing shares (the detail chain's table
 /// minus `aweme_id`, plus the browser fingerprint block the reference's
-/// listing clients send).
-fn web_param_table() -> Vec<(&'static str, &'static str)> {
+/// listing clients send). The following walk (T 3.5's `following.rs`)
+/// shares it too — one request shape across every signed web listing.
+pub(super) fn web_param_table() -> Vec<(&'static str, &'static str)> {
     vec![
         ("device_platform", "webapp"),
         ("aid", "6383"),
@@ -545,8 +551,11 @@ mod tests {
         }
     }
 
-    /// The account kinds with no own route (`following_selection`,
-    /// T 3.5's lane) still refuse — the M2 behavior preserved.
+    /// The account kinds with no `list_page` route still refuse —
+    /// `following_selection` has its own lane since T 3.5 (the
+    /// `following.rs` module's `list_following`, never this
+    /// works-listing surface), so reaching it here stays the same
+    /// refusal: the works pipeline never walks a selection kind.
     #[test]
     fn unimplemented_account_kind_refuses() {
         let request = ListRequest::account(TargetKind::FollowingSelection);

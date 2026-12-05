@@ -96,6 +96,36 @@ pub struct ListTaskStart {
     pub run_id: RunId,
 }
 
+/// One following-listing page's answer (T 3.5, J7 step 1 / FR-DL-07):
+/// the loaded authors (头像/昵称/简介 cards) plus the opaque
+/// continuation cursor the selection dialog passes back for the next
+/// pull. A client-side round-trip token only — never persisted (the
+/// works listings' own rule; the cross-run state of an expanded task
+/// belongs to the task, not to the listing that discovered it).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FollowingPage {
+    /// This page's followed authors, in the platform's listing order.
+    pub authors: Vec<crate::platform::contract::FollowedAuthor>,
+    /// The continuation cursor; `None` marks the listing's end.
+    pub next_cursor: Option<String>,
+}
+
+/// One checked author of the following-selection expansion (T 3.5,
+/// J7 step 4 / FR-DL-07-A1): the author the selection dialog reports,
+/// with the data the expansion's task rows need — the author id (the
+/// target's identity reference), the display name (the task row's
+/// seeded title), and the canonical posts URL (the following card's
+/// own `posts_url`, re-parsed here to resolve the task's target).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowingAuthorSelection {
+    /// The author's platform-side id (douyin: sec_uid).
+    pub author_id: crate::platform::contract::AuthorId,
+    /// The author's display name — the task row's `display_name`.
+    pub display_name: String,
+    /// The canonical author-posts URL the following card carried.
+    pub posts_url: String,
+}
+
 // ---------------------------------------------------------------------------
 // The blocking bridge
 // ---------------------------------------------------------------------------
@@ -707,6 +737,174 @@ impl WorkEngine {
                 }))
             }
         }
+    }
+
+    /// Pulls one page of the logged-in account's **following listing**
+    /// (T 3.5, J7 step 1 / FR-DL-07): the selection dialog's read —
+    /// paged 头像/昵称/简介 cards plus the continuation cursor the next
+    /// pull passes back.
+    ///
+    /// **The session chain is the J3 lane's own** (T 3.4's
+    /// `provide_session` contract): every page pull gates on the
+    /// account's session — the persisted status plus the before-use
+    /// inspection (ACC-01) — and the unsealed header rides the
+    /// adapter's request (INV-ACC-01: in-memory, per-call, never a
+    /// log line). A gate refusal and a platform `LoginExpired` answer
+    /// the same stable `login_expired` code: J7-E's banner, with the
+    /// loaded pages staying client-side (the dialog keeps them — the
+    /// engine never held them). An expired-between-pages session is
+    /// caught here, on the next page's gate — the pull is the
+    /// selection flow's whole account dependency (the expansion below
+    /// creates public tasks, no session involved).
+    ///
+    /// The platform is the account's own (the registry's claim check —
+    /// a platform without an adapter cannot serve the listing), and the
+    /// capability must be declared (`supports_following_selection` —
+    /// an undeclared platform answers the recognized refusal, never a
+    /// silent wrong answer).
+    pub async fn list_following_page(
+        &self,
+        account_id: &str,
+        cursor: Option<String>,
+    ) -> Result<FollowingPage, PipelineError> {
+        // The execution gate + supply — T 3.4's own lane, one round per
+        // page pull (the entry check is page 1's; a mid-walk fall is
+        // page N's).
+        let supply = self.sessions.provide_session(account_id).await?;
+        let (account, session) = match supply {
+            crate::account::RunSession::Ready { account, session } => (account, session),
+            crate::account::RunSession::NotUsable { .. }
+            | crate::account::RunSession::Missing { .. } => {
+                // J7-E: the login fact — the banner's own signal.
+                return Err(PipelineError::AccountLoginExpired {
+                    account_id: account_id.to_owned(),
+                });
+            }
+        };
+        let adapter =
+            self.registry
+                .find(&account.platform)
+                .ok_or(PipelineError::AccountTargetInvalid {
+                    platform: account.platform.clone(),
+                    kind: TargetKind::FollowingSelection,
+                })?;
+        if !adapter
+            .capabilities()
+            .supports(TargetKind::FollowingSelection)
+        {
+            // The undeclared platform: the recognized-but-wrong-shape
+            // refusal (the capability is the UI's trim, the engine's
+            // guard).
+            return Err(PipelineError::AccountTargetInvalid {
+                platform: account.platform.clone(),
+                kind: TargetKind::FollowingSelection,
+            });
+        }
+        let batch = adapter
+            .list_following(
+                cursor.map(crate::platform::contract::PageCursor::new),
+                Some(&session),
+            )
+            .await?;
+        Ok(FollowingPage {
+            authors: batch.authors,
+            next_cursor: batch.next_cursor.map(|cursor| cursor.as_str().to_owned()),
+        })
+    }
+
+    /// Creates and starts one `author_posts` task per **checked
+    /// author** of the following selection (T 3.5, J7 step 4 /
+    /// FR-DL-07-A1: the `following_selection` expansion —
+    /// task-model §2's "展开为多个 author_posts 子目标").
+    ///
+    /// **No account binding, and deliberately so** (the design's
+    /// self-consistent reading, documented per the phase brief): the
+    /// expanded tasks are public author listings — an `author_posts`
+    /// walk needs no session, exactly like a J2 task pasted from an
+    /// author link. The account was the *discovery* context (whose
+    /// following list the dialog paged, whose session the pulls
+    /// rode); the created tasks never consult it — no creation gate
+    /// runs here, `provide_session` is never called, and a J7-E state
+    /// (the login died mid-pull) does not doom the expansion: the
+    /// checked authors' works remain publicly collectable. J3's hard
+    /// rule (绝不带着失效 Session 创建注定失败的任务) does not apply,
+    /// because these tasks cannot fail on that session.
+    ///
+    /// Each selection's `posts_url` is re-parsed here — the adapter's
+    /// own canonical spelling, so the created row is exactly a J2
+    /// author task (the run re-parses the same URL; the identity
+    /// never crosses the boundary as anything but the platform's own
+    /// link). A selection whose link parses to a non-author target
+    /// refuses the whole call before any row lands (fail-fast: no
+    /// partial expansion). `display_name` seeds each task row's title
+    /// with the author's name (J7: the task page's N rows read as
+    /// authors). The options snapshot freezes **once for the whole
+    /// batch** (`None` samples the global defaults at this creation
+    /// moment — one moment, one snapshot, N tasks; FR-DL-08).
+    pub async fn start_following_author_tasks(
+        &self,
+        selections: &[FollowingAuthorSelection],
+        options: Option<DownloadOptions>,
+    ) -> Result<Vec<ListTaskStart>, PipelineError> {
+        if selections.is_empty() {
+            // The dialog disables create at zero; the engine guard is
+            // the second half (nothing selected to expand — the
+            // no-content refusal, not a silent empty success).
+            return Err(PipelineError::NoContentSelected);
+        }
+        let options = match options {
+            Some(explicit) => explicit,
+            None => self.sample_defaults().await?,
+        };
+        if options.switches.none_enabled() {
+            return Err(PipelineError::NoContentSelected);
+        }
+        // Fail fast: every link must parse to an author target before
+        // the first row lands — a partial expansion would leave the
+        // task page showing fewer rows than the toast promised.
+        let mut targets = Vec::with_capacity(selections.len());
+        for selection in selections {
+            let target = self.registry.parse_url(&selection.posts_url).await?;
+            if !matches!(target.reference, TargetRef::Author { .. }) {
+                return Err(PipelineError::UnsupportedTarget {
+                    platform: target.platform,
+                    kind: target.kind,
+                });
+            }
+            // The posts semantics, forced (a homepage link parses it
+            // already; the force keeps a future parser drift honest).
+            targets.push(target.with_kind(TargetKind::AuthorPosts));
+        }
+        let mut started = Vec::with_capacity(selections.len());
+        for (selection, target) in selections.iter().zip(targets) {
+            let store = Arc::clone(&self.tasks);
+            let url = selection.posts_url.clone();
+            let display = selection.display_name.clone();
+            let options_for_store = options.clone();
+            let target_for_store = target.clone();
+            let task_id = blocking(move || {
+                let task_id =
+                    store.insert_manual_task(&url, &options_for_store, Some(display.as_str()))?;
+                store.resolve_task_target(task_id, &target_for_store)?;
+                Ok::<TaskId, TaskModelError>(task_id)
+            })
+            .await
+            .map_err(PipelineError::from)?;
+            match self.spawn_run(task_id).await? {
+                SpawnOutcome::Started(run_id) => {
+                    started.push(ListTaskStart { task_id, run_id });
+                }
+                // Unreachable for a just-created task (nothing has run
+                // it yet); surfaced rather than silently coalesced —
+                // the same stance every creation lane takes.
+                SpawnOutcome::Coalesced { .. } => {
+                    return Err(PipelineError::from(TaskModelError::TaskMutexViolation {
+                        task_id,
+                    }));
+                }
+            }
+        }
+        Ok(started)
     }
 
     /// Rebinds one task onto another account (T 3.4, FR-AC-07-H1 换绑):

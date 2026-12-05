@@ -358,6 +358,24 @@
       "name_likes": "My likes",
       "name_collections": "My favorites",
       "login_required": "The login has expired — re-login to archive (this account's tasks are paused)."
+    },
+    "following": {
+      "entry": "Following list",
+      "title": "Choose authors you follow",
+      "description": "Check the authors to track — one archive task is created per author ({{label}}'s following list).",
+      "search_placeholder": "Search nickname or ID",
+      "search_aria": "Search the loaded authors",
+      "skeleton_label": "Loading the following list",
+      "empty": "No authors loaded yet",
+      "no_match": "No matching authors",
+      "load_more": "Load more",
+      "loading_more": "Loading",
+      "end": "All loaded",
+      "selected": "{{count}} selected",
+      "create": "Create archive tasks",
+      "created_notice": "Created {{count}} tasks",
+      "login_expired": "The login has expired — the loaded authors stay selectable; re-login to keep loading.",
+      "relogin": "Re-login"
     }
   },
   "actions": {

@@ -632,6 +632,11 @@ pub struct AuthorMeta {
 /// (best-effort beside the mode probes; never persisted, like the rest
 /// of the probe answer). The per-work [`AuthorMeta`] stays the listing
 /// pipeline's own shape; this is the profile the card renders from.
+///
+/// T 3.5 reuses the shape as the following listing's entry data: one
+/// followed author's card is the same 头像/昵称/简介 triple (J7 step 1),
+/// carried by [`FollowedAuthor`] — the selection dialog's grid renders
+/// from this, not from a work's author block.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AuthorProfile {
     /// The author's platform-side id (douyin: sec_uid).
@@ -737,6 +742,54 @@ impl PageCursor {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+// ---------------------------------------------------------------------------
+// The following listing (T 3.5, J7 step 1)
+// ---------------------------------------------------------------------------
+
+/// One followed author in the logged-in account's following listing
+/// (T 3.5, FR-DL-07 / J7 step 1): the author's card data — 头像/昵称/简介,
+/// the [`AuthorProfile`] shape the selection grid renders from — plus
+/// the **canonical posts link** the expansion's `author_posts` tasks
+/// store.
+///
+/// The link is the adapter's own round-trip spelling: the URL this
+/// entry carries must parse back (through the same adapter's
+/// `parse_url`) into an `author_posts` target for the entry's author —
+/// the expansion (J7 step 4) creates one task per checked author by
+/// parsing exactly this URL, so the adapter, not the core and not the
+/// renderer, owns how a followed author's works listing is addressed
+/// (the anti-corruption rule: no platform URL grammar crosses the
+/// boundary as knowledge).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FollowedAuthor {
+    /// The author's card data (头像/昵称/简介).
+    pub profile: AuthorProfile,
+    /// The canonical link to the author's posts listing — the
+    /// `author_posts` task the expansion creates for this author
+    /// stores and re-parses this URL.
+    pub posts_url: String,
+}
+
+/// One page of the logged-in account's following listing (T 3.5, J7
+/// step 1): the followed authors plus the continuation token, if any.
+///
+/// Distinct from [`PageBatch`] on purpose: the following listing
+/// enumerates *authors*, not works — it never feeds the item pipeline;
+/// its consumer is the selection dialog (J7 step 3's 勾选集) and the
+/// expansion that turns checked authors into `author_posts` tasks. The
+/// page lives only inside the selection flow: the cursor is never
+/// persisted (the cross-run state of an expanded task belongs to the
+/// task, not to the listing that discovered it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowingBatch {
+    /// This page's followed authors, in the platform's listing order.
+    pub authors: Vec<FollowedAuthor>,
+    /// Pass back to the next `list_following` call to continue the
+    /// listing; `None` marks the end. Opaque to every context except
+    /// the adapter that produced it.
+    pub next_cursor: Option<PageCursor>,
 }
 
 // ---------------------------------------------------------------------------

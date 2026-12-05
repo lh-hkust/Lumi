@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router";
-import { HeartIcon, BookmarkIcon, PencilIcon, Trash2Icon } from "lucide-react";
+import { HeartIcon, BookmarkIcon, PencilIcon, Trash2Icon, UsersRoundIcon } from "lucide-react";
 
 import { AppBadge } from "@/components/app/app-badge";
 import { AppButton } from "@/components/app/app-button";
@@ -15,6 +15,7 @@ import {
 } from "@/components/app/app-dialog";
 import { AppInput } from "@/components/app/app-input";
 import { AppTextarea } from "@/components/app/app-textarea";
+import { FollowingSelectDialog } from "@/components/following-select-dialog";
 import {
   deleteAccount,
   listAccounts,
@@ -28,7 +29,11 @@ import {
   type AccountCommandError,
   type AccountRecord,
 } from "@/lib/accounts";
-import { createAccountTask } from "@/lib/acquisition";
+import {
+  createAccountTask,
+  createFollowingTasks,
+  listFollowingPage,
+} from "@/lib/acquisition";
 import {
   accountsReducer,
   auditTimestamp,
@@ -38,18 +43,25 @@ import {
   validateLabelDraft,
   type LabelEditState,
 } from "@/lib/accounts-state";
+import {
+  followingReducer,
+  initialFollowingState,
+  selectedAuthors,
+} from "@/lib/following-state";
 import type { SessionStatus } from "@/lib/accounts";
 import { platformKey } from "@/lib/library";
 
 // The accounts page (T 1.9 / FR-AC-01 entry; T 3.1 / FR-AC-04 cards;
-// T 3.2 / FR-AC-01 J4 complete + FR-AC-02 paste): the two login
-// entries (the WebView window — J4 steps 1-2 with its signing-in
-// placeholder card — and the paste-Cookie dialog — the J4 paste variant), the
-// multi-account card list — platform badge, label (inline-editable,
-// H1), status, audit times — and the delete flow with its IA-05
-// confirmation and the affected-task list (A2). The card flows are the
-// pure state machine in `accounts-state`; this page is thin wiring
-// (IPC in, events out).
+// T 3.2 / FR-AC-01 J4 complete + FR-AC-02 paste; T 3.5 / FR-DL-07 the
+// J7 following entry): the two login entries (the WebView window — J4
+// steps 1-2 with its signing-in placeholder card — and the paste-Cookie
+// dialog — the J4 paste variant), the multi-account card list — platform
+// badge, label (inline-editable, H1), status, audit times — the delete
+// flow with its IA-05 confirmation and the affected-task list (A2), and
+// the account entries: the J3 my-archive buttons and the J7 following-list
+// entry (the following-selection dialog's own state machine in
+// `following-state`). The card flows are the pure state machines; this
+// page is thin wiring (IPC in, events out).
 
 /** The page's inline-error i18n keys, by command failure code. */
 type AccountErrorKey =
@@ -120,6 +132,13 @@ export function AccountsPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [state, dispatch] = useReducer(accountsReducer, undefined, initialAccountsState);
+  // The J7 following-selection dialog's own state machine (T 3.5) —
+  // pure reducer beside the card list's, the same pattern.
+  const [followingState, followingDispatch] = useReducer(
+    followingReducer,
+    undefined,
+    initialFollowingState,
+  );
   // Page-level failures (list/preview/add) — the card flows keep
   // their refusals inline in the reducer's edit/delete states.
   const [pageError, setPageError] = useState<string | null>(null);
@@ -229,6 +248,94 @@ export function AccountsPage() {
     [t, navigate, refresh],
   );
 
+  // -- the J7 entry (T 3.5 / FR-DL-07): the following selection ------
+
+  // J7 steps 1-2: opening the dialog starts the first pull — the
+  // account's session rides it (the same provide_session chain the J3
+  // entries use; the click only enables on an active card, the gate
+  // re-runs inside every page pull). A pull failure lands the
+  // reducer's own faces: login_expired → the J7-E banner (the loaded
+  // pages stay), anything else the inline retryable copy.
+  const pullFollowingPage = useCallback(
+    (accountId: string, cursor: string | null) => {
+      listFollowingPage(accountId, cursor)
+        .then((page) =>
+          followingDispatch({
+            type: "page_loaded",
+            authors: page.authors,
+            next_cursor: page.next_cursor,
+          }),
+        )
+        .catch((error: AccountCommandError) =>
+          followingDispatch({ type: "page_failed", code: error.code }),
+        );
+    },
+    [],
+  );
+
+  const openFollowing = useCallback(
+    (account: AccountRecord) => {
+      setPageError(null);
+      followingDispatch({
+        type: "dialog_opened",
+        account_id: account.account_id,
+        account_label: account.label,
+      });
+      pullFollowingPage(account.account_id, null);
+    },
+    [pullFollowingPage],
+  );
+
+  const loadMoreFollowing = useCallback(() => {
+    // The reducer's canLoadMore guard already gates the button; the
+    // cursor is the walk's own state.
+    followingDispatch({ type: "load_more_started" });
+    const { accountId, cursor } = followingState;
+    if (accountId !== null) {
+      pullFollowingPage(accountId, cursor);
+    }
+  }, [followingState, pullFollowingPage]);
+
+  // J7 step 4: the expansion — one author_posts task per checked
+  // author. The tasks are public (no account binding); the login may
+  // have died mid-pull (J7-E) and the creation still proceeds on the
+  // checked set. Success → the light notice rides the task page (the
+  // jump is immediate; the notice travels as router state), a refusal
+  // lands inline above the bar.
+  const createFollowing = useCallback(() => {
+    followingDispatch({ type: "create_started" });
+    const selections = selectedAuthors(followingState).map((author) => ({
+      author_id: author.profile.author_id,
+      display_name: author.profile.nickname.trim() || author.profile.author_id,
+      posts_url: author.posts_url,
+    }));
+    createFollowingTasks(selections)
+      .then((started) => {
+        const count = started.length;
+        followingDispatch({ type: "create_succeeded", count });
+        // J7 step 4's tail: light notice "Created N tasks" + jump to the task page —
+        // the notice rides the router state (the tasks page renders it
+        // once, then clears it).
+        navigate("/tasks", { state: { followingCreated: count }, replace: false });
+      })
+      .catch((error: AccountCommandError) =>
+        followingDispatch({ type: "create_failed", code: error.code }),
+      );
+  }, [followingState, navigate]);
+
+  // J7-E's recovery: the banner's re-login entry reuses the card's own
+  // lane (the window flow's end events refresh the account list; the
+  // banner stays until a later pull succeeds).
+  const reloginFollowing = useCallback(() => {
+    const accountId = followingState.accountId;
+    if (accountId === null) return;
+    reloginAccount(accountId).catch(() => {
+      // The window failed to open — the account page's own copy is the
+      // recovery note; the banner stays.
+      setPageError(t("accounts.errors.window_failed"));
+    });
+  }, [followingState.accountId, t]);
+
   // -- the label inline edit (H1) --------------------------------------
 
   const startEdit = useCallback((account: AccountRecord) => {
@@ -337,6 +444,7 @@ export function AccountsPage() {
               onRequestDelete={() => requestDelete(account)}
               onRequestRelogin={() => handleRelogin(account)}
               onArchiveMy={(kind) => startMyArchive(account, kind)}
+              onOpenFollowing={() => openFollowing(account)}
             />
           ))}
         </div>
@@ -385,6 +493,19 @@ export function AccountsPage() {
           </AppDialogFooter>
         </AppDialogContent>
       </AppDialog>
+
+      {/* T 3.5 / FR-DL-07: the J7 following-selection dialog — the card
+          entry's surface: the pure state machine renders, and this
+          page owns the IPC. */}
+      <FollowingSelectDialog
+        state={followingState}
+        onToggle={(authorId) => followingDispatch({ type: "author_toggled", author_id: authorId })}
+        onSearch={(value) => followingDispatch({ type: "search_changed", value })}
+        onLoadMore={loadMoreFollowing}
+        onCreate={createFollowing}
+        onRelogin={reloginFollowing}
+        onClose={() => followingDispatch({ type: "dialog_closed" })}
+      />
 
       {/* IA-05: the delete confirmation, with A2's affected-task list. */}
       <AppDialog
@@ -484,6 +605,7 @@ function AccountCard({
   onRequestDelete,
   onRequestRelogin,
   onArchiveMy,
+  onOpenFollowing,
 }: {
   account: AccountRecord;
   reloginBusy: boolean;
@@ -496,6 +618,8 @@ function AccountCard({
   onRequestRelogin: () => void;
   /** The J3 entry (T 3.4): which own-listing to archive. */
   onArchiveMy: (kind: "my_likes" | "my_collections") => void;
+  /** The J7 entry (T 3.5): open the following selection. */
+  onOpenFollowing: () => void;
 }) {
   const { t } = useTranslation();
   const platformLabelKey = platformKey(account.platform);
@@ -510,6 +634,7 @@ function AccountCard({
   return (
     <div
       data-account-card={account.account_id}
+      data-account-platform={account.platform}
       className="bg-card text-card-foreground flex flex-col gap-2 rounded-lg border p-3"
     >
       <div className="flex items-center justify-between gap-3">
@@ -624,6 +749,25 @@ function AccountCard({
         >
           <BookmarkIcon className="size-3.5" aria-hidden />
           {t("accounts.my.collections")}
+        </AppButton>
+        {/* — the J7 entry (T 3.5 / FR-DL-07): the following selection —
+                active card: enabled (the session gate re-runs inside
+                every page pull); other states: disabled with the same
+                login hint. — */}
+        <AppButton
+          size="sm"
+          variant="secondary"
+          disabled={account.status !== "active"}
+          title={
+            account.status === "active"
+              ? undefined
+              : t("accounts.my.login_required")
+          }
+          data-account-following={account.account_id}
+          onClick={onOpenFollowing}
+        >
+          <UsersRoundIcon className="size-3.5" aria-hidden />
+          {t("accounts.following.entry")}
         </AppButton>
       </div>
       {account.status === "expired" ? (

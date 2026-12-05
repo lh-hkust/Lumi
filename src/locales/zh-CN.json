@@ -358,6 +358,24 @@
       "name_likes": "我的点赞",
       "name_collections": "我的收藏夹",
       "login_required": "登录已失效，请重新登录后再归档（该账号的任务已暂停）。"
+    },
+    "following": {
+      "entry": "关注列表",
+      "title": "从关注列表选择作者",
+      "description": "勾选要追踪的作者——每个作者创建一个归档任务（{{label}} 的关注列表）。",
+      "search_placeholder": "搜索昵称或 ID",
+      "search_aria": "搜索已加载的作者",
+      "skeleton_label": "正在加载关注列表",
+      "empty": "还没有加载到作者",
+      "no_match": "没有匹配的作者",
+      "load_more": "加载更多",
+      "loading_more": "正在加载",
+      "end": "已加载全部",
+      "selected": "已选 {{count}} 个",
+      "create": "创建归档任务",
+      "created_notice": "已创建 {{count}} 个任务",
+      "login_expired": "登录已失效，已加载的作者仍可选择；重新登录后可继续拉取。",
+      "relogin": "重新登录"
     }
   },
   "actions": {

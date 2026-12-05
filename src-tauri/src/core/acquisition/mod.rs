@@ -59,9 +59,9 @@ pub use state::{
     ParsedTargetDto, RunId, WorkEngine, WorkOutcome, WorkRun, WorkRunSnapshot, WorkStatus,
 };
 pub use task::{
-    ItemId, ItemRecord, ItemState, ListTaskStart, RunRecord, RunState, RunStats, SpawnOutcome,
-    TaskAccountBindings, TaskId, TaskModelError, TaskModelStore, TaskRecord, TaskState,
-    TriggerKind,
+    FollowingAuthorSelection, FollowingPage, ItemId, ItemRecord, ItemState, ListTaskStart,
+    RunRecord, RunState, RunStats, SpawnOutcome, TaskAccountBindings, TaskId, TaskModelError,
+    TaskModelStore, TaskRecord, TaskState, TriggerKind,
 };
 pub use throttle::{
     validate_concurrency, Access, BackoffDirective, ConcurrencyGate, InvalidConcurrency,

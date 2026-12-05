@@ -18,6 +18,11 @@
 //!   stay inside it (INV-LIB-02's inside-the-root rule, enforced at the
 //!   boundary that receives a path from the renderer).
 //!
+//! T 3.5 adds the J7 following-selection pair: [`list_following_page`]
+//! (the dialog's paged pull, the account's session inside) and
+//! [`create_following_tasks`] (the expansion — one `author_posts` task
+//! per checked author, no account binding).
+//!
 //! Progress never travels through a command: the app wiring spawns one
 //! forwarder task at startup that relays the engine's broadcast channel
 //! into `run_progress` Tauri events (FB-01 — the engine side already
@@ -35,7 +40,8 @@ use tauri::Manager;
 
 use crate::core::acquisition::error::PipelineError;
 use crate::core::acquisition::{
-    DownloadOptions, ListTaskStart, ListingProbe, PreviewCard, RunId, WorkEngine, WorkRunSnapshot,
+    DownloadOptions, FollowingAuthorSelection, FollowingPage, ListTaskStart, ListingProbe,
+    PreviewCard, RunId, WorkEngine, WorkRunSnapshot,
 };
 
 /// The serializable command error: a stable i18n-mappable code plus the
@@ -199,6 +205,76 @@ pub async fn create_account_task<R: tauri::Runtime>(
     let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
     engine
         .start_account_list_task(kind, &account_id, options, display_name)
+        .await
+        .map_err(CommandError::from)
+}
+
+// ---------------------------------------------------------------------------
+// The J7 following-selection path (T 3.5: pull + expansion)
+// ---------------------------------------------------------------------------
+
+/// One checked author the expansion creates a task for (T 3.5, J7
+/// step 4): the following card's own data echoed back — the author id,
+/// the display name (the task row's seeded title), and the canonical
+/// posts link the card carried.
+#[derive(Debug, Clone, Deserialize)]
+pub struct FollowingAuthorSelectionDto {
+    /// The author's platform-side id (douyin: sec_uid).
+    pub author_id: String,
+    /// The author's display name — the task row's `display_name`.
+    pub display_name: String,
+    /// The canonical author-posts URL the following card carried.
+    pub posts_url: String,
+}
+
+/// Pulls one page of the account's following listing (T 3.5, J7 step 1
+/// / FR-DL-07): the selection dialog's paged read — 头像/昵称/简介 cards
+/// plus the continuation cursor the next call passes back.
+///
+/// The session chain runs inside (`provide_session`, the J3 lane's
+/// own): a bound session that is not `active` — or a platform
+/// login-required answer — resolves with the `login_expired` code, the
+/// J7-E banner's signal (the loaded pages stay client-side).
+#[tauri::command]
+pub async fn list_following_page<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    account_id: String,
+    cursor: Option<String>,
+) -> Result<FollowingPage, CommandError> {
+    let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
+    engine
+        .list_following_page(&account_id, cursor)
+        .await
+        .map_err(CommandError::from)
+}
+
+/// Creates and starts one `author_posts` task per checked author (T
+/// 3.5, J7 step 4 / FR-DL-07-A1: the following_selection expansion).
+/// `authors` carries the dialog's checked set; the options freeze
+/// (`None` samples the defaults once for the whole batch); every task
+/// row's `display_name` is the author's name. The tasks are **public**
+/// author listings — no account binding, no session involved (the
+/// account was the discovery context only).
+///
+/// Answers the started tasks' ids — the toast's count and the task
+/// center's rows (N checked → N tasks).
+#[tauri::command]
+pub async fn create_following_tasks<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    authors: Vec<FollowingAuthorSelectionDto>,
+    options: Option<DownloadOptions>,
+) -> Result<Vec<ListTaskStart>, CommandError> {
+    let selections = authors
+        .into_iter()
+        .map(|author| FollowingAuthorSelection {
+            author_id: crate::platform::contract::AuthorId::new(author.author_id),
+            display_name: author.display_name,
+            posts_url: author.posts_url,
+        })
+        .collect::<Vec<_>>();
+    let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
+    engine
+        .start_following_author_tasks(&selections, options)
         .await
         .map_err(CommandError::from)
 }

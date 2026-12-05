@@ -41,6 +41,18 @@
 //! anything else                        → UnsupportedLink (J1-E1's inline hint)
 //! ```
 //!
+//! T 3.5's J7 lane adds the **following listing** (not URL-driven — the
+//! selection dialog's account-keyed pull): two pages of six followed
+//! authors each, the first page answering after a short delay so the
+//! FB-02 skeleton is capturable, and a cookie-keyed A2 lane — a session
+//! carrying the `fixture-follow-expire` marker answers `LoginExpired`
+//! on the second page (J7-E: banner + the retained first page). The
+//! dev account seed for the lane (`LUMICATCH_DEV_FOLLOWING_SEED=<n>`,
+//! below) lands fixture-**platform** accounts so the pull routes to
+//! this adapter through the real account chain; pair it with
+//! `LUMICATCH_PROBE_URL` (the t 3.2 dev lane's mock probe, answering
+//! valid) so the before-use inspection lets the fake cookies through.
+//!
 //! Media, cover, and avatar URLs point at the lane's loopback server:
 //! `/media/demo.mp4` trickles (so 进行中 holds for a screenshot),
 //! everything else answers instantly with a tiny generated body.
@@ -53,9 +65,10 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::core::acquisition::task::TaskModelStore;
 use crate::platform::contract::{
-    AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, CapabilityFlags, ListRequest,
-    MediaKind, MediaResource, PageBatch, PageCursor, ParsedTarget, PlatformId, TargetKind,
-    TargetRef, WorkId, WorkMeta, WorkType,
+    AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, AuthorProfile,
+    CapabilityFlags, FollowedAuthor, FollowingBatch, ListRequest, MediaKind, MediaResource,
+    PageBatch, PageCursor, ParsedTarget, PlatformId, TargetKind, TargetRef, WorkId, WorkMeta,
+    WorkType,
 };
 use crate::platform::{AdapterRegistry, PlatformAdapter};
 
@@ -210,6 +223,7 @@ impl PlatformAdapter for FixtureAdapter {
             supports_author_posts: true,
             supports_likes: true,
             supports_collections: true,
+            supports_following_selection: true,
             ..CapabilityFlags::default()
         })
     }
@@ -366,6 +380,83 @@ impl PlatformAdapter for FixtureAdapter {
             url: "https://fixture.local/".to_owned(),
         })
     }
+
+    async fn list_following(
+        &self,
+        cursor: Option<PageCursor>,
+        session: Option<&AdapterSession>,
+    ) -> Result<FollowingBatch, AdapterError> {
+        // T 3.5's J7 lane: two pages of followed authors (the selection
+        // dialog's grid), each carrying the canonical fixture author
+        // link (`https://fixture.local/author/<id>`) the expansion's
+        // author_posts tasks store and re-parse.
+        let session = session.ok_or(AdapterError::LoginExpired {
+            platform: FIXTURE_PLATFORM,
+        })?;
+        // FB-02's observable face: the FIRST page answers after a short
+        // delay so the skeleton state is capturable (the grid replaces
+        // it in place — well under the ≤1s budget).
+        if cursor.is_none() {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+        // The A2 lane (cookie-keyed, the mock probe's own pattern): a
+        // session carrying the expire marker answers LoginExpired on
+        // the SECOND page — the J7-E face (banner + the first page's
+        // retained grid).
+        if cursor.is_some() && session.as_cookie_header().contains("fixture-follow-expire") {
+            return Err(AdapterError::LoginExpired {
+                platform: FIXTURE_PLATFORM,
+            });
+        }
+        let page = match cursor.as_ref() {
+            None => 0,
+            Some(cursor) => cursor.as_str().parse::<usize>().unwrap_or(0),
+        };
+        match page {
+            0 => Ok(FollowingBatch {
+                authors: following_page(&self.base, 0),
+                next_cursor: Some(PageCursor::new("1")),
+            }),
+            1 => Ok(FollowingBatch {
+                authors: following_page(&self.base, 1),
+                next_cursor: None,
+            }),
+            // Past the end: an empty page (a stale continuation the
+            // client kept).
+            _ => Ok(FollowingBatch {
+                authors: Vec::new(),
+                next_cursor: None,
+            }),
+        }
+    }
+}
+
+/// One fixture following page (the J7 grid's data): six authors per
+/// page, two pages — nicknames with real spread (the search filter's
+/// L4 subject: 晨曦/海雾 hit, others don't), the loopback avatar, and
+/// the canonical author link the expansion re-parses.
+fn following_page(base: &str, page: usize) -> Vec<FollowedAuthor> {
+    const PAGE_ONE: [&str; 6] = ["晨曦", "北岛", "阿澈", "洱海", "枫桥", "叠山"];
+    const PAGE_TWO: [&str; 6] = ["海雾", "过客", "孤山", "青崖", "灯塔", "拾光"];
+    let names = if page == 0 { &PAGE_ONE } else { &PAGE_TWO };
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let ordinal = page * names.len() + index;
+            FollowedAuthor {
+                profile: AuthorProfile {
+                    author_id: AuthorId::new(format!("fixture-follow-{ordinal}")),
+                    nickname: format!("fixture 关注·{name}"),
+                    avatar_url: Some(format!("{base}/avatar.jpg")),
+                    bio: Some(format!(
+                        "fixture 关注简介——{name}的作品追踪样例（驱动 J7 选择网格）。"
+                    )),
+                },
+                posts_url: format!("https://fixture.local/author/fixture-follow-{ordinal}"),
+            }
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1236,6 +1327,73 @@ pub fn seed_accounts(service: &crate::account::AccountService, count: usize) {
     tracing::info!(
         count = labels.len(),
         "dev account seed registered (LUMICATCH_DEV_ACCOUNT_SEED)"
+    );
+}
+
+/// The T 3.5 J7 dev seed: fixture-**platform** accounts whose following
+/// pulls route to this lane's adapter through the real account chain
+/// (the session supply unseals and injects exactly like a douyin
+/// account's would). `count` >= 2 lands the second card with the
+/// A2 cookie marker (`fixture-follow-expire`) — the J7-E screenshot's
+/// account (its second page answers LoginExpired). Pair with
+/// `LUMICATCH_PROBE_URL` pointing at a mock probe that answers valid,
+/// or the before-use inspection expires the fake cookies on page 1.
+///
+/// Idempotent per **its own** rows: skipped when a fixture-platform
+/// account already exists (the douyin dev seeds may coexist — the
+/// following lane seeds beside them, not instead of them). Dev-only;
+/// never a shipped path.
+pub fn seed_following_accounts(service: &crate::account::AccountService, count: usize) {
+    if let Ok(existing) = service.store.list() {
+        if existing
+            .iter()
+            .any(|record| record.platform == FIXTURE_PLATFORM.as_str())
+        {
+            tracing::debug!(
+                existing = existing.len(),
+                "dev following seed skipped: already populated"
+            );
+            return;
+        }
+    }
+    let seeds: [(&str, &str); 2] = [
+        (
+            "fixture·关注演示",
+            "sessionid=fixture-follow-demo; ttwid=fixture-follow-ttwid",
+        ),
+        (
+            "fixture·关注失效演示",
+            "sessionid=fixture-follow-expire; ttwid=fixture-follow-ttwid",
+        ),
+    ];
+    for (label, header) in seeds.iter().take(count.max(1)) {
+        let account_id = uuid::Uuid::new_v4().to_string();
+        let sealed = match service
+            .cipher
+            .seal(&account_id, FIXTURE_PLATFORM.as_str(), header)
+        {
+            Ok(sealed) => sealed,
+            Err(error) => {
+                tracing::warn!(%error, "dev following seed: the seal failed");
+                return;
+            }
+        };
+        if let Err(error) = service.store.insert_active(
+            &crate::account::store::NewAccount {
+                account_id: account_id.clone(),
+                platform: FIXTURE_PLATFORM.as_str().to_owned(),
+                label: (*label).to_owned(),
+                created_at: "2026-12-05T09:00:00Z".to_owned(),
+            },
+            &sealed,
+        ) {
+            tracing::warn!(%error, "dev following seed: the insert failed");
+            return;
+        }
+    }
+    tracing::info!(
+        count = count.max(1),
+        "dev following account seed registered (LUMICATCH_DEV_FOLLOWING_SEED)"
     );
 }
 

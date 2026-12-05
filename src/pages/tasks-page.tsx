@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useReducer, useRef } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useNavigate } from "react-router";
-import { ClipboardPasteIcon, LoaderCircleIcon } from "lucide-react";
+import { useLocation, useNavigate } from "react-router";
+import { ClipboardPasteIcon, LoaderCircleIcon, XIcon } from "lucide-react";
 
 import { AppButton } from "@/components/app/app-button";
 import { TasksCenter } from "@/components/tasks-center";
@@ -48,7 +48,16 @@ const REFRESH_MERGE_MS = 100;
 
 export function TasksPage() {
   const { t } = useTranslation();
+  const location = useLocation();
   const [state, dispatch] = useReducer(tasksReducer, undefined, initialTasksState);
+  // T 3.5 (J7 step 4's light notice): the one-shot "Created N tasks" notice —
+  // the accounts page's following-selection create navigates here with
+  // the count as router state; the notice renders once and its dismiss
+  // (or any navigation) clears it.
+  const followingCreated =
+    (location.state as { followingCreated?: number } | null)?.followingCreated ?? 0;
+  const [noticeDismissed, setNoticeDismissed] = useState(false);
+  const showCreatedNotice = followingCreated > 0 && !noticeDismissed;
   // T 3.4 (FR-AC-07 view/rebind): the account-label lookup the bound
   // rows' chips render from, fetched once on mount — the binding ids
   // live on the task rows (the data face), the labels here.
@@ -228,6 +237,29 @@ export function TasksPage() {
           {t("pages.tasks.description")}
         </p>
       </div>
+
+      {/* T 3.5 (J7 step 4): the light creation notice — "Created N
+          tasks", dismissible, gone with the next navigation (the state
+          rides the history entry, not the page). */}
+      {showCreatedNotice ? (
+        <div
+          className="border-border bg-secondary/40 flex items-center gap-2 rounded-md border p-2 text-sm"
+          role="status"
+          data-following-created={followingCreated}
+        >
+          <span className="min-w-0 flex-1">
+            {t("accounts.following.created_notice", { count: followingCreated })}
+          </span>
+          <button
+            type="button"
+            aria-label={t("actions.close")}
+            onClick={() => setNoticeDismissed(true)}
+            className="text-muted-foreground hover:text-foreground rounded p-1"
+          >
+            <XIcon className="size-3.5" aria-hidden />
+          </button>
+        </div>
+      ) : null}
 
       {state.status === "loading" ? (
         <div

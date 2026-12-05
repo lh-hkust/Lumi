@@ -57,6 +57,8 @@ pub fn run() {
             crate::ui::acquisition::probe_listing,
             crate::ui::acquisition::create_list_task,
             crate::ui::acquisition::create_account_task,
+            crate::ui::acquisition::list_following_page,
+            crate::ui::acquisition::create_following_tasks,
             crate::ui::acquisition::preview_naming,
             crate::ui::acquisition::reveal_path,
             #[cfg(debug_assertions)]
@@ -467,6 +469,17 @@ fn init_account_state(
                 if let Ok(requested) = std::env::var("LUMICATCH_DEV_ACCOUNT_SEED") {
                     if let Ok(count) = requested.trim().parse::<usize>() {
                         fixture::seed_accounts(&service, count);
+                    }
+                }
+                // T 3.5's J7 dev lane (debug builds,
+                // LUMICATCH_DEV_FIXTURES=1): fixture-platform accounts
+                // whose following pulls route to the fixture adapter
+                // through the real account chain — the selection
+                // dialog's L4 screenshots. Dev-only; never a shipped
+                // path.
+                if let Ok(requested) = std::env::var("LUMICATCH_DEV_FOLLOWING_SEED") {
+                    if let Ok(count) = requested.trim().parse::<usize>() {
+                        fixture::seed_following_accounts(&service, count);
                     }
                 }
             }

@@ -13,7 +13,8 @@
 //!    existing file a new platform is allowed to touch;
 //! 3. pass the adapter contract suite (`tests/platform_contract.rs`):
 //!    fixed fixture inputs must produce the standard
-//!    [`WorkMeta`]/[`PageBatch`]/[`AdapterError`] outputs.
+//!    [`WorkMeta`]/[`PageBatch`]/[`FollowingBatch`]/[`AdapterError`]
+//!    outputs.
 //!
 //! Scheduling, acquisition, library, account, and the UI stay untouched
 //! (FR-PL-06-A2): platform differences surface exclusively through each
@@ -27,9 +28,10 @@ pub mod wechat;
 
 pub use contract::{
     AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, AuthorProfile,
-    CapabilityFlags, DeferredCategory, ListId, ListRequest, ListingRef, ListingVariant, MediaKind,
-    MediaResource, PageBatch, PageCursor, ParsedTarget, PlatformId, ShortLinkFailure, TargetKind,
-    TargetKindFlags, TargetRef, WorkId, WorkMeta, WorkType,
+    CapabilityFlags, DeferredCategory, FollowedAuthor, FollowingBatch, ListId, ListRequest,
+    ListingRef, ListingVariant, MediaKind, MediaResource, PageBatch, PageCursor, ParsedTarget,
+    PlatformId, ShortLinkFailure, TargetKind, TargetKindFlags, TargetRef, WorkId, WorkMeta,
+    WorkType,
 };
 
 use async_trait::async_trait;
@@ -81,6 +83,40 @@ pub trait PlatformAdapter: Send + Sync {
         cursor: Option<PageCursor>,
         session: Option<&AdapterSession>,
     ) -> Result<PageBatch, AdapterError>;
+
+    /// Collects one page of the logged-in account's **following
+    /// listing** (T 3.5, FR-DL-07 / J7 step 1): the followed authors'
+    /// card data plus the continuation token. This is the selection
+    /// flow's own surface — it never feeds the works pipeline; its
+    /// consumer is the J7 selection dialog and the expansion that
+    /// turns checked authors into `author_posts` tasks.
+    ///
+    /// Unlike [`Self::list_page`], there is no request to route: the
+    /// listing is always *the session's own* following list — the
+    /// session the caller supplies (per-call, UL #4) is the identity.
+    /// A session-less call is therefore a login failure, not an
+    /// anonymous shape: implementations answer
+    /// [`AdapterError::LoginExpired`] up front.
+    ///
+    /// The **default refuses** ([`AdapterError::UnsupportedLink`]):
+    /// the method is the capability `supports_following_selection`'s
+    /// execution half — a platform that does not declare the kind has
+    /// no following lane, and the refusal keeps every existing adapter
+    /// (and the skeleton platforms) honest without each implementing
+    /// a stub. Declaring adapters (`douyin`, the dev fixture) override
+    /// it.
+    async fn list_following(
+        &self,
+        cursor: Option<PageCursor>,
+        session: Option<&AdapterSession>,
+    ) -> Result<FollowingBatch, AdapterError> {
+        // The parameters are the overriding implementations' business;
+        // the default touches neither (the refusal is unconditional).
+        let _ = (cursor, session);
+        Err(AdapterError::UnsupportedLink {
+            url: "following_selection".to_owned(),
+        })
+    }
 
     /// Probes whether a listing target is visible to this client (T 2.2
     /// 可见性探测, J2-E2): `Ok(())` — collectable — or the standard
