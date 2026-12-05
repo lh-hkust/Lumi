@@ -23,12 +23,16 @@
 //! `preview_delete_account` / `delete_account` — `account`); T 3.8 adds
 //! the schedules surface (`list_schedules` / `schedule_runs` /
 //! `set_schedule_enabled` / `update_schedule` /
-//! `create_scheduled_task` — `schedules`).
+//! `create_scheduled_task` — `schedules`); T 3.9 adds the J6 recovery
+//! surface (`detect_restore_offer` / `import_manifest` /
+//! `verify_library` / `redownload_missing` / `register_orphan` —
+//! `recovery`).
 
 pub mod account;
 pub mod acquisition;
 pub mod library;
 pub mod logging;
+pub mod recovery;
 pub mod schedules;
 pub mod settings;
 pub mod tasks;

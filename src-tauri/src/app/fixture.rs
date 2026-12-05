@@ -627,6 +627,116 @@ pub fn seed_library(library: &crate::storage::library::LibraryStore, count: usiz
 }
 
 // ---------------------------------------------------------------------------
+// The restore seed (T 3.9's L4 evidence — the J6 first-launch state)
+// ---------------------------------------------------------------------------
+
+/// Seeds the J6 restore scenario (LUMICATCH_DEV_RESTORE_SEED=1, fixture
+/// lane on): the **empty library** plus the old machine's leftovers at
+/// the library root — a `manifest.jsonl` with two damaged lines, the
+/// files of four complete works, one work missing its cover, one work
+/// missing everything, and one unregistered orphan work directory.
+/// Nothing registers in SQLite (the whole point: the welcome fork's
+/// premise), so the first browse mounts the empty state and the
+/// detection offers the restore.
+///
+/// Idempotent by the two facts it leaves behind: a re-run skips when
+/// the library is non-empty (the import already ran) or the manifest
+/// already exists (the pre-import state stands). A re-run of the whole
+/// screenshot flow wants a fresh data directory — the same reset dance
+/// every dev seed documents.
+pub fn seed_restore_fixture(library: &crate::storage::library::LibraryStore) {
+    use crate::storage::manifest::ManifestRecord;
+
+    if !library.library_is_empty().unwrap_or(false) || library.manifest_exists() {
+        tracing::debug!("dev restore seed skipped: library or manifest already present");
+        return;
+    }
+    let root = library.library_root();
+
+    // The works' shape: {platform}/{author}/{mode}/{work}/, the naming
+    // engine's real layout, so the verify half (and the orphan's
+    // registration) exercise the production path parsing.
+    let author_dir = "douyin/恢复样例作者_fixture-sec-1";
+    let record = |work: &str, files: Vec<&str>| ManifestRecord {
+        date: Some("2024-04-01".to_string()),
+        platform: "douyin".to_string(),
+        work_id: work.to_string(),
+        author_name: "恢复样例作者".to_string(),
+        author_id: Some("fixture-sec-1".to_string()),
+        desc: Some(format!("恢复样例作品 {work} 的描述")),
+        media_type: "video".to_string(),
+        actual_quality: Some("1080p".to_string()),
+        watermarked: Some(false),
+        tags: Vec::new(),
+        file_names: files.iter().map(|name| (*name).to_string()).collect(),
+        file_paths: vec![format!("{author_dir}/post/{work}/")],
+        publish_timestamp: Some(1_719_235_200),
+        recorded_at: "2026-12-01T10:00:00Z".to_string(),
+    };
+
+    let place = |work: &str, name: &str, bytes: &[u8]| {
+        let path = root.join(format!("{author_dir}/post/{work}/{name}"));
+        if let Err(error) = std::fs::create_dir_all(path.parent().expect("a parent")) {
+            tracing::warn!(%error, "dev restore seed: cannot create the work directory");
+        } else if let Err(error) = std::fs::write(&path, bytes) {
+            tracing::warn!(%error, "dev restore seed: cannot write the work file");
+        }
+    };
+
+    // Four complete works (video + cover), one losing its cover, one
+    // losing everything — the manifest lists all of them either way.
+    for index in 1..=4 {
+        let work = format!("restore{index}");
+        place(
+            &work,
+            &format!("{work}.mp4"),
+            format!("restore video {index}").as_bytes(),
+        );
+        place(&work, &format!("{work}_cover.jpg"), &tiny_jpeg());
+    }
+    place("restore5", "restore5.mp4", b"restore video 5");
+    // restore6: nothing on disk.
+
+    // The manifest: 8 lines, the 3rd and the 6th damaged (J6-E's
+    // report-by-line-number evidence).
+    let lines: String = [
+        record("restore1", vec!["restore1.mp4", "restore1_cover.jpg"]).to_line(),
+        record("restore2", vec!["restore2.mp4", "restore2_cover.jpg"]).to_line(),
+        "{\"date\": \"2024-04-01\", \"platform\": \"do\n".to_string(),
+        record("restore3", vec!["restore3.mp4", "restore3_cover.jpg"]).to_line(),
+        record("restore4", vec!["restore4.mp4", "restore4_cover.jpg"]).to_line(),
+        "not json at all\n".to_string(),
+        record("restore5", vec!["restore5.mp4", "restore5_cover.jpg"]).to_line(),
+        record("restore6", vec!["restore6.mp4"]).to_line(),
+    ]
+    .concat();
+    if let Err(error) = std::fs::write(
+        root.join(crate::storage::manifest::MANIFEST_FILE_NAME),
+        lines,
+    ) {
+        tracing::warn!(%error, "dev restore seed: cannot write the manifest");
+        return;
+    }
+
+    // The orphan: a work directory no manifest line records (A2's
+    // 有文件无记录 + the 登记孤儿 disposal's row).
+    let orphan_dir = format!("{author_dir}/like/2024-05-01_孤儿作品_orphan9");
+    if let Err(error) = std::fs::create_dir_all(root.join(&orphan_dir)) {
+        tracing::warn!(%error, "dev restore seed: cannot create the orphan directory");
+        return;
+    }
+    if let Err(error) = std::fs::write(
+        root.join(&orphan_dir).join("orphan9.mp4"),
+        b"orphan video bytes",
+    ) {
+        tracing::warn!(%error, "dev restore seed: cannot write the orphan file");
+        return;
+    }
+
+    tracing::info!("dev restore seed staged (LUMICATCH_DEV_RESTORE_SEED)");
+}
+
+// ---------------------------------------------------------------------------
 // The task-run seed (T 2.7's L4 evidence)
 // ---------------------------------------------------------------------------
 

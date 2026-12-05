@@ -276,9 +276,12 @@ pub struct LibraryEntry {
     pub account_id: Option<String>,
     /// The producing run (audit).
     pub run_id: Option<String>,
-    /// INV-LIB-02's import exception marker (always `false` in M1; the
-    /// Phase 2+ import sets it for entries whose files live outside
-    /// the root).
+    /// INV-LIB-02's import exception marker. The T 3.9 manifest
+    /// import sets it unconditionally on every imported row (the
+    /// ruling recorded in import.rs: the flag reads "recovered from
+    /// a manifest projection", informational — the path guard and
+    /// the dedup fork judge by the root rules alone, never by this
+    /// flag; live registrations always write `false`).
     pub external: bool,
     /// Registration time (RFC3339 UTC) — byte-identical to the
     /// Manifest line's `recorded_at`.
@@ -558,6 +561,86 @@ impl LibraryStore {
             .with_conn(|conn| read_entry(conn, platform, work_id))
     }
 
+    /// Whether the library holds no entry at all — the T 3.9 restore
+    /// detection's empty-library half (J6 step 1: 首启空库).
+    pub fn library_is_empty(&self) -> Result<bool, LibraryError> {
+        let count: i64 = self.db.with_conn(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM library_entry", [], |row| row.get(0))
+                .map_err(DbError::Query)
+        })?;
+        Ok(count == 0)
+    }
+
+    /// Whether the library root holds a `manifest.jsonl` — the T 3.9
+    /// restore detection's manifest half (J6 step 1: 检测默认目录下
+    /// manifest.jsonl, 不扫全盘 — one `is_file` probe, nothing more).
+    pub fn manifest_exists(&self) -> bool {
+        self.manifest.path().is_file()
+    }
+
+    /// Inserts one **imported** entry (T 3.9 / FR-LB-06, the recovery
+    /// direction — see `storage::import`): SQLite only, `external` as
+    /// the entry carries it, no Manifest append, no file verification.
+    ///
+    /// INV-LIB-04's arbitration: the same `INSERT … ON CONFLICT
+    /// (platform, work_id) DO NOTHING` the registration path uses — a
+    /// key that exists (from an earlier import *or* a live
+    /// registration) returns `false` (skipped) with nothing written;
+    /// first writer wins, exactly as `register_work` rules. The
+    /// Manifest is deliberately untouched: the manifest being imported
+    /// already carries the imported lines (appending would duplicate
+    /// them, breaking INV-LIB-03's one-line-per-work shape), and the
+    /// projection side of an imported entry heals through
+    /// `rebuild_manifest`, which regenerates byte-identical lines
+    /// because the import preserves `recorded_at` and the file list.
+    pub fn insert_imported_entry(&self, entry: &LibraryEntry) -> Result<bool, LibraryError> {
+        if entry.platform.is_empty() {
+            return Err(LibraryError::EmptyWorkKey { field: "platform" });
+        }
+        if entry.work_id.is_empty() {
+            return Err(LibraryError::EmptyWorkKey { field: "work_id" });
+        }
+        let files_json =
+            serde_json::to_string(&entry.files).map_err(|source| LibraryError::CorruptEntry {
+                reason: format!("the file list cannot be encoded: {source}"),
+            })?;
+        self.db.with_conn(|conn| {
+            let transaction = conn.unchecked_transaction().map_err(DbError::Query)?;
+            let inserted = transaction
+                .execute(
+                    "INSERT INTO library_entry (
+                             platform, work_id, author_name, author_id, title, description,
+                             published_at, media_type, raw_json, files, mode,
+                             account_id, run_id, external, recorded_at,
+                             actual_quality, watermarked
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+                         ON CONFLICT (platform, work_id) DO NOTHING",
+                    params![
+                        entry.platform,
+                        entry.work_id,
+                        entry.author_name,
+                        entry.author_id,
+                        entry.title,
+                        entry.description,
+                        entry.published_at,
+                        entry.media_type.code(),
+                        entry.raw_json.as_ref().map(RawAuditJson::as_str),
+                        files_json,
+                        entry.mode.map(|mode| mode.code()),
+                        entry.account_id,
+                        entry.run_id,
+                        if entry.external { 1 } else { 0 },
+                        entry.recorded_at,
+                        entry.actual_quality,
+                        entry.watermarked,
+                    ],
+                )
+                .map_err(DbError::Query)?;
+            transaction.commit().map_err(DbError::Query)?;
+            Ok(inserted == 1)
+        })
+    }
+
     /// Rebuilds the Manifest from SQLite (+ disk): every committed
     /// entry's line regenerated, in registration order (the table's
     /// `rowid`; see `list_entries`), written to a `.part` sibling and
@@ -786,8 +869,9 @@ impl LibraryStore {
     /// `INSERT ... ON CONFLICT DO NOTHING` makes strictly increasing
     /// per committed registration (the true order; `recorded_at` alone
     /// ties at second precision). One stable order `rebuild_manifest`
-    /// reproduces regardless of the crash debris it sweeps.
-    fn list_entries(&self) -> Result<Vec<LibraryEntry>, LibraryError> {
+    /// reproduces regardless of the crash debris it sweeps. The verify
+    /// scan (`storage::verify`, T 3.9) reads this listing too.
+    pub(crate) fn list_entries(&self) -> Result<Vec<LibraryEntry>, LibraryError> {
         self.db.with_conn(|conn| {
             let listing = format!("{ENTRY_COLUMNS_SQL} ORDER BY rowid");
             let mut statement = conn.prepare(&listing).map_err(DbError::Query)?;

@@ -73,6 +73,11 @@ pub fn run() {
             crate::ui::library::query_library,
             crate::ui::library::library_facets,
             crate::ui::library::read_library_file,
+            crate::ui::recovery::detect_restore_offer,
+            crate::ui::recovery::import_manifest,
+            crate::ui::recovery::verify_library,
+            crate::ui::recovery::redownload_missing,
+            crate::ui::recovery::register_orphan,
             crate::ui::account::open_login_window,
             crate::ui::account::list_accounts,
             crate::ui::account::paste_cookie,
@@ -200,6 +205,13 @@ fn init_engine_state(
     // loads, so the first mount's query already sees the seeded library
     // (no race for the screenshot drive). Dev-only; a no-op when the
     // library already holds the requested count.
+    //
+    // T 3.9's dev restore seed (LUMICATCH_DEV_RESTORE_SEED=1): the J6
+    // first-launch state instead — an empty library plus the old
+    // machine's manifest/files/orphan at the root, staged before the
+    // webview mounts so the empty browse and the welcome fork are
+    // exactly what the detection sees. Same dev-only lane; a no-op
+    // once the library or the manifest exists.
     if fixture::enabled() {
         if let Ok(requested) = std::env::var("LUMICATCH_DEV_LIBRARY_SEED") {
             if let Ok(count) = requested.trim().parse::<usize>() {
@@ -209,6 +221,9 @@ fn init_engine_state(
                 })
                 .expect("the dev seed task joins");
             }
+        }
+        if std::env::var("LUMICATCH_DEV_RESTORE_SEED").ok().as_deref() == Some("1") {
+            fixture::seed_restore_fixture(&library);
         }
     }
 

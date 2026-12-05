@@ -25,14 +25,22 @@
 //! projection's recovery verb and the configurable library root
 //! (`library.root` setting). The T 1.8 pipeline owns the WorkMeta →
 //! RegisterInput/NameInput mappings.
+//!
+//! T 3.9 lands the recovery faces of the same model (FR-LB-06/08):
+//! `import` is the manifest → SQLite direction of the J6 restore (the
+//! projection rebuilt into the index, INV-LIB-04 idempotent), and
+//! `verify` is the SQLite ↔ disk reconcile (missing / orphan / size
+//! classification with the disposal actions).
 
 pub mod database;
 pub mod download;
 pub mod file_manager;
+pub mod import;
 pub mod library;
 pub mod manifest;
 pub mod naming;
 pub mod settings;
+pub mod verify;
 
 #[cfg(test)]
 pub(crate) mod test_support {

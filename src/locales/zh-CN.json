@@ -215,7 +215,7 @@
       },
       "empty": {
         "restore": "从已有收藏目录恢复",
-        "restore_hint": "导入恢复将在后续版本提供"
+        "restore_hint": "从收藏目录中的 manifest.jsonl 恢复收藏库"
       },
       "skeleton_label": "正在加载收藏库",
       "platform": {
@@ -237,6 +237,55 @@
         "created": "新收藏",
         "skipped": "已在库中",
         "conflict": "库中已有差异记录"
+      }
+    },
+    "restore": {
+      "welcome_title": "检测到已有收藏目录",
+      "welcome_body": "在收藏目录中找到 manifest.jsonl（{{path}}）。可以恢复原有收藏库，或全新开始。",
+      "restore_now": "从已有收藏目录恢复",
+      "fresh_start": "全新开始",
+      "importing_title": "正在恢复收藏库",
+      "importing_body": "解析 manifest 并核对文件……",
+      "report_title": "恢复完成",
+      "report_body": "收藏库索引已从 manifest 恢复。",
+      "report_imported": "已导入 {{count}} 条作品记录",
+      "report_skipped": "已存在，跳过 {{count}} 条",
+      "report_bad_lines": "有 {{count}} 行无法解析，已跳过（行号：{{lines}}）",
+      "report_matched": "匹配到 {{count}} 个文件",
+      "report_missing_title": "缺失文件（{{count}}）",
+      "report_missing_row": "{{author}}：{{path}}",
+      "redownload_label": "对缺失项补下（redownload_missing）",
+      "redownload_hint": "开启后，任务遇到文件缺失的作品会重新收藏（同路径原子替换）",
+      "done": "完成",
+      "error_title": "恢复未完成",
+      "errors": {
+        "manifest_missing": "收藏目录中没有找到 manifest.jsonl，无法恢复。",
+        "manifest_error": "manifest.jsonl 无法读取，请检查文件后重试。"
+      }
+    },
+    "verify": {
+      "button": "对账",
+      "title": "库与文件对账",
+      "running": "正在核对库与磁盘……",
+      "summary": "共核对 {{entries}} 条记录、{{files}} 个文件：缺失 {{missing}}，孤儿 {{orphans}}，大小差异 {{sizes}}。",
+      "summary_ok": "库与磁盘一致：{{entries}} 条记录、{{files}} 个文件全部核对通过。",
+      "missing_title": "缺失（有记录无文件，{{count}}）",
+      "missing_row": "{{author}} · 作品 {{id}}（{{count}} 个文件）：",
+      "size_title": "大小差异（{{count}}）",
+      "size_row": "作品 {{id}} · {{path}}：记录 {{listed}}，磁盘 {{found}}",
+      "orphan_title": "孤儿（有文件无记录，{{count}}）",
+      "orphan_files": "{{count}} 个未登记文件",
+      "orphan_register": "登记",
+      "orphan_register_all": "全部登记（{{count}}）",
+      "orphan_registered": "已登记",
+      "redownload": "补下缺失",
+      "redownload_done": "已开启补下：{{count}} 个作品将在下次任务执行时重新收藏（redownload_missing）。",
+      "ignore": "忽略",
+      "rerun": "重新对账",
+      "retry": "重试",
+      "errors": {
+        "failed": "对账未完成，请重试。",
+        "orphan_failed": "登记未完成：该目录不是可登记的作品目录，或登记失败。"
       }
     }
   },

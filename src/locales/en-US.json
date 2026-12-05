@@ -215,7 +215,7 @@
       },
       "empty": {
         "restore": "Restore from an existing library folder",
-        "restore_hint": "Import & restore arrives in a later version"
+        "restore_hint": "Restores the library from the manifest.jsonl in your library folder"
       },
       "skeleton_label": "Loading the library",
       "platform": {
@@ -237,6 +237,55 @@
         "created": "New",
         "skipped": "Already in library",
         "conflict": "Conflicting record"
+      }
+    },
+    "restore": {
+      "welcome_title": "An existing library folder was found",
+      "welcome_body": "A manifest.jsonl was found in your library folder ({{path}}). Restore the previous library, or start fresh.",
+      "restore_now": "Restore from the existing library folder",
+      "fresh_start": "Start fresh",
+      "importing_title": "Restoring your library",
+      "importing_body": "Parsing the manifest and checking files…",
+      "report_title": "Restore complete",
+      "report_body": "The library index was restored from the manifest.",
+      "report_imported": "Imported {{count}} work records",
+      "report_skipped": "{{count}} already present, skipped",
+      "report_bad_lines": "{{count}} line(s) could not be parsed and were skipped (line numbers: {{lines}})",
+      "report_matched": "{{count}} files matched",
+      "report_missing_title": "Missing files ({{count}})",
+      "report_missing_row": "{{author}}: {{path}}",
+      "redownload_label": "Redownload missing files (redownload_missing)",
+      "redownload_hint": "When on, tasks re-collect works whose files are missing (atomic same-path replace)",
+      "done": "Done",
+      "error_title": "Restore did not complete",
+      "errors": {
+        "manifest_missing": "No manifest.jsonl was found in the library folder — nothing to restore.",
+        "manifest_error": "The manifest.jsonl could not be read. Check the file and retry."
+      }
+    },
+    "verify": {
+      "button": "Verify",
+      "title": "Library ↔ disk verify",
+      "running": "Checking the library against disk…",
+      "summary": "Checked {{entries}} entries and {{files}} files: {{missing}} missing, {{orphans}} orphaned, {{sizes}} size mismatch(es).",
+      "summary_ok": "The library and disk agree: all {{files}} files of {{entries}} entries checked out.",
+      "missing_title": "Missing (recorded, no file — {{count}})",
+      "missing_row": "{{author}} · work {{id}} ({{count}} files):",
+      "size_title": "Size mismatches ({{count}})",
+      "size_row": "Work {{id}} · {{path}}: recorded {{listed}}, on disk {{found}}",
+      "orphan_title": "Orphans (file, no record — {{count}})",
+      "orphan_files": "{{count}} unregistered file(s)",
+      "orphan_register": "Register",
+      "orphan_register_all": "Register all ({{count}})",
+      "orphan_registered": "Registered",
+      "redownload": "Redownload missing",
+      "redownload_done": "Redownload is on: {{count}} work(s) will be re-collected at the next task run (redownload_missing).",
+      "ignore": "Ignore",
+      "rerun": "Re-verify",
+      "retry": "Retry",
+      "errors": {
+        "failed": "The verify did not complete. Please retry.",
+        "orphan_failed": "Registration did not complete: the directory is not a registrable work directory, or the registration failed."
       }
     }
   },

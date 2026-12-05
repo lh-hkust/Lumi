@@ -1,11 +1,13 @@
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { LayoutGridIcon, ListIcon, LoaderCircleIcon } from "lucide-react";
+import { LayoutGridIcon, ListIcon, LoaderCircleIcon, ShieldCheckIcon } from "lucide-react";
 
 import { AppBadge } from "@/components/app/app-badge";
 import { AppButton } from "@/components/app/app-button";
 import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
+import { RestoreDialog } from "@/components/restore-dialog";
+import { VerifyDialog } from "@/components/verify-dialog";
 import { VirtualScroller } from "@/components/virtual-scroller";
 import {
   cachedCover,
@@ -22,6 +24,22 @@ import {
   typeKey,
   type LibraryEntryDto,
 } from "@/lib/library";
+import {
+  detectRestoreOffer,
+  dismissRestoreFork,
+  getRedownloadMissing,
+  importManifest,
+  redownloadMissing,
+  registerOrphan,
+  setRedownloadMissing,
+  verifyLibrary,
+} from "@/lib/recovery";
+import {
+  initialRestoreState,
+  initialVerifyState,
+  restoreReducer,
+  verifyReducer,
+} from "@/lib/recovery-state";
 import {
   browseQuery,
   browseReducer,
@@ -74,10 +92,19 @@ export function LibraryBrowser() {
   const [loadingMore, setLoadingMore] = useState(false);
   const [columns, setColumns] = useState(5);
 
+  // — the J6 recovery surfaces (T 3.9): the restore flow (welcome fork
+  // → import → report) and the verify flow (verify → report → disposal).
+  // Pure reducers in `src/lib/recovery-state.ts`; this component owns
+  // the IPC wiring and the browse-refresh side effects.
+  const [restore, dispatchRestore] = useReducer(restoreReducer, undefined, initialRestoreState);
+  const [verify, dispatchVerify] = useReducer(verifyReducer, undefined, initialVerifyState);
+
   // The latest state for the event-driven callbacks (the entry feed,
   // the load-more observer, the retry) — read only inside callbacks.
   const stateRef = useRef(state);
   stateRef.current = state;
+  const restoreRef = useRef(restore);
+  restoreRef.current = restore;
   const inFlight = useRef(false);
   const refreshTimer = useRef<number | null>(null);
 
@@ -209,6 +236,142 @@ export function LibraryBrowser() {
           message: `${error.code ?? "unknown"}: ${error.message ?? ""}`,
         });
       });
+  }, []);
+
+  // — the J6 restore detection (T 3.9): the page-level first-launch
+  // check — the browse settled on the empty library (status ready,
+  // total 0, nothing narrowing) → one `detect_restore_offer` read
+  // (manifest probe + empty count — no full-disk scan). The ref guard fires it
+  // once per mount; the offer's own once-only shape comes from the
+  // persisted fresh-start marker the backend consults.
+  const restoreChecked = useRef(false);
+  useEffect(() => {
+    if (restoreChecked.current) return;
+    if (!isEmptyLibrary(state)) return;
+    restoreChecked.current = true;
+    detectRestoreOffer()
+      .then((offer) => {
+        if (offer.available) dispatchRestore({ type: "offer-shown", offer });
+      })
+      .catch(() => {
+        /* silent: the empty-state entry stays the fallback path */
+      });
+    // The empty-library verdict only moves with status/total; the
+    // guard makes the rest irrelevant.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.status, state.total]);
+
+  // — the report page's redownload_missing switch: its persisted value
+  // loads when the dialog opens (FB-03: the switch renders the stored
+  // state, not the default, once the read lands) —
+  useEffect(() => {
+    if (restore.phase === "hidden" || restore.redownloadLoaded) return;
+    let disposed = false;
+    getRedownloadMissing().then((value) => {
+      if (!disposed) dispatchRestore({ type: "redownload-loaded", value });
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [restore.phase, restore.redownloadLoaded]);
+
+  // — the restore actions (J6 steps 1–4) —
+  const startRestore = useCallback(() => {
+    dispatchRestore({ type: "restore-started" });
+    importManifest(null)
+      .then((report) => dispatchRestore({ type: "import-resolved", report }))
+      .catch((error: { code?: string }) =>
+        dispatchRestore({ type: "import-failed", code: error.code ?? "disk_error" }),
+      );
+  }, []);
+
+  const freshStart = useCallback(() => {
+    // Fresh start (J6 step 1): persist the dismissal (warn-not-throw) and
+    // close — the still-empty library keeps the entry-point button.
+    void dismissRestoreFork();
+    dispatchRestore({ type: "fresh-started" });
+  }, []);
+
+  const toggleRedownload = useCallback((value: boolean) => {
+    dispatchRestore({ type: "redownload-toggled", value });
+    void setRedownloadMissing(value);
+  }, []);
+
+  const refreshAfterRestore = useCallback(() => {
+    // J6 step 4: done → the browse re-queries (the empty state clears, the imported
+    // entries appear) — the same refresh the entry feed runs.
+    const latest = stateRef.current;
+    const seq = latest.requestSeq;
+    queryLibrary(refreshQuery(latest))
+      .then((page) => dispatch({ type: "results-loaded", page, seq }))
+      .catch(() => {
+        /* silent: the next entry event retries the refresh */
+      });
+    libraryFacets()
+      .then((facets) => dispatch({ type: "facets-loaded", facets }))
+      .catch(() => {
+        /* the dropdowns keep their current options */
+      });
+  }, []);
+
+  const closeRestore = useCallback(() => {
+    const wasReport = restoreRef.current.phase === "report";
+    dispatchRestore({ type: "closed" });
+    if (wasReport) refreshAfterRestore();
+  }, [refreshAfterRestore]);
+
+  // — the verify actions (FR-LB-08): the toolbar's verify button and the
+  // report page's disposal (redownload / register / ignore) —
+  const openVerify = useCallback(() => {
+    dispatchVerify({ type: "verify-started" });
+    verifyLibrary()
+      .then((report) => dispatchVerify({ type: "verify-resolved", report }))
+      .catch((error: { code?: string }) =>
+        dispatchVerify({ type: "verify-failed", code: error.code ?? "disk_error" }),
+      );
+  }, []);
+
+  const runRedownload = useCallback(() => {
+    // Redownload-missing (FR-LB-08-H1): the switch write — the missing works
+    // re-collect at the next task execution covering them (the
+    // documented mechanism; no download fires from the report page).
+    redownloadMissing()
+      .then(() => dispatchVerify({ type: "redownload-resolved" }))
+      .catch(() => dispatchVerify({ type: "verify-failed", code: "disk_error" }));
+  }, []);
+
+  const registerOneOrphan = useCallback((directory: string) => {
+    dispatchVerify({ type: "orphan-register-started", directory });
+    registerOrphan(directory)
+      .then(() => dispatchVerify({ type: "orphan-register-resolved", directory }))
+      .catch((error: { code?: string }) =>
+        dispatchVerify({
+          type: "orphan-register-failed",
+          directory,
+          code: error.code ?? "disk_error",
+        }),
+      );
+  }, []);
+
+  const registerAllOrphans = useCallback((directories: string[]) => {
+    dispatchVerify({ type: "register-all-started" });
+    void (async () => {
+      for (const directory of directories) {
+        dispatchVerify({ type: "orphan-register-started", directory });
+        try {
+          await registerOrphan(directory);
+          dispatchVerify({ type: "orphan-register-resolved", directory });
+        } catch (error) {
+          dispatchVerify({
+            type: "orphan-register-failed",
+            directory,
+            code: (error as { code?: string }).code ?? "disk_error",
+          });
+          break; // the first failure stops the batch; the row shows inline
+        }
+      }
+      dispatchVerify({ type: "register-all-resolved" });
+    })();
   }, []);
 
   // — the toolbar's options —
@@ -343,6 +506,16 @@ export function LibraryBrowser() {
         />
         <span className="flex-1" />
         <AppButton
+          data-verify-entry="true"
+          variant="ghost"
+          size="sm"
+          aria-label={t("library.verify.button")}
+          onClick={openVerify}
+        >
+          <ShieldCheckIcon className="size-4" aria-hidden="true" />
+          <span className="hidden sm:inline">{t("library.verify.button")}</span>
+        </AppButton>
+        <AppButton
           data-browse-view="grid"
           variant={state.view === "grid" ? "secondary" : "ghost"}
           size="sm"
@@ -377,7 +550,7 @@ export function LibraryBrowser() {
           </AppButton>
         </div>
       ) : null}
-      {isEmptyLibrary(state) ? <EmptyLibraryGuidance /> : null}
+      {isEmptyLibrary(state) ? <EmptyLibraryGuidance onRestore={startRestore} /> : null}
       {isNoResults(state) ? (
         <div className="bg-secondary/40 flex flex-col items-start gap-1.5 rounded-lg border border-dashed p-6">
           <p className="text-sm font-medium">{t("library.browse.no_results.title")}</p>
@@ -413,6 +586,23 @@ export function LibraryBrowser() {
           }
         />
       ) : null}
+      {/* — the J6 recovery surfaces (T 3.9): the restore dialog (welcome
+          fork / import report) and the verify dialog (verify + disposal) — */}
+      <RestoreDialog
+        state={restore}
+        onRestore={startRestore}
+        onFreshStart={freshStart}
+        onRedownloadToggle={toggleRedownload}
+        onClose={closeRestore}
+      />
+      <VerifyDialog
+        state={verify}
+        onVerify={openVerify}
+        onRedownload={runRedownload}
+        onRegisterOrphan={registerOneOrphan}
+        onRegisterAll={registerAllOrphans}
+        onClose={() => dispatchVerify({ type: "closed" })}
+      />
     </section>
   );
 }
@@ -531,18 +721,18 @@ function BrowseSkeleton() {
 
 /**
  * The first-run empty library (feedback §3): one guidance line, the
- * supported link formats, and the J6 restore-import entry as a
- * placeholder (Phase 3 enables it — the button is disabled, the hint
- * says when it arrives).
+ * supported link formats, and the J6 restore entry (T 3.9 enabled it:
+ * the button starts the import from the library root's manifest —
+ * the placeholder's "later version" era ended).
  */
-function EmptyLibraryGuidance() {
+function EmptyLibraryGuidance({ onRestore }: { onRestore: () => void }) {
   const { t } = useTranslation();
   return (
     <div className="bg-secondary/40 flex flex-col items-start gap-1.5 rounded-lg border border-dashed p-6">
       <p className="text-sm font-medium">{t("library.empty.title")}</p>
       <p className="text-muted-foreground text-sm">{t("library.empty.guidance")}</p>
       <div className="mt-2 flex flex-col gap-1">
-        <AppButton variant="outline" size="sm" disabled>
+        <AppButton variant="outline" size="sm" onClick={onRestore} data-restore-entry="true">
           {t("library.browse.empty.restore")}
         </AppButton>
         <span className="text-muted-foreground text-xs">
