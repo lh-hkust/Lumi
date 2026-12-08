@@ -38,12 +38,24 @@ void i18next.use(initReactI18next).init({
 // by others (i18n gate enforces parity — the static keys will be removed
 // separately by the locales owner).
 if (import.meta.env.DEV) {
-  i18next.addResourceBundle("zh-CN", "translation", {
-    library: { browse: { platform: { fixture: "fixture" } } },
-  });
-  i18next.addResourceBundle("en-US", "translation", {
-    library: { browse: { platform: { fixture: "fixture" } } },
-  });
+  // UX-R1-01: `deep` is mandatory — without it the bundle replaces the
+  // whole static `library` subtree (shallow merge) and every library.*
+  // key renders raw. `deep` extends the existing tree; `overwrite` makes
+  // the injected keys win where they overlap (here: only the new one).
+  i18next.addResourceBundle(
+    "zh-CN",
+    "translation",
+    { library: { browse: { platform: { fixture: "fixture" } } } },
+    /*deep*/ true,
+    /*overwrite*/ true,
+  );
+  i18next.addResourceBundle(
+    "en-US",
+    "translation",
+    { library: { browse: { platform: { fixture: "fixture" } } } },
+    /*deep*/ true,
+    /*overwrite*/ true,
+  );
 }
 
 /** True when running inside the Tauri shell (IPC bridge present). */
