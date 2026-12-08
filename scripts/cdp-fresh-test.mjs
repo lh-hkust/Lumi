@@ -22,11 +22,13 @@ async function cdpEval(expr) {
       const data = JSON.parse(event.data);
       if (data.id === 1 && !enabled) {
         enabled = true;
-        ws.send(JSON.stringify({
-          id: msgId++,
-          method: "Runtime.evaluate",
-          params: { expression: expr, awaitPromise: true, returnByValue: true }
-        }));
+        ws.send(
+          JSON.stringify({
+            id: msgId++,
+            method: "Runtime.evaluate",
+            params: { expression: expr, awaitPromise: true, returnByValue: true },
+          }),
+        );
       }
       if (data.id === 2) {
         clearTimeout(timeout);
@@ -77,7 +79,7 @@ async function main() {
 
   // Step 3: Wait a bit for the trickle download, then poll status
   console.log("\n=== Step 3: Waiting 5s for download... ===");
-  await new Promise(r => setTimeout(r, 5000));
+  await new Promise((r) => setTimeout(r, 5000));
 
   const status1 = await cdpEval(`(async () => {
     try {
@@ -92,7 +94,7 @@ async function main() {
 
   // Step 4: Wait more and check again
   console.log("\n=== Step 4: Waiting 10s more... ===");
-  await new Promise(r => setTimeout(r, 10000));
+  await new Promise((r) => setTimeout(r, 10000));
 
   const status2 = await cdpEval(`(async () => {
     try {
@@ -108,4 +110,4 @@ async function main() {
   console.log("\n=== Done ===");
 }
 
-main().catch(e => console.error("Fatal:", e));
+main().catch((e) => console.error("Fatal:", e));

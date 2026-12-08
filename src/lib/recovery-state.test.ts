@@ -211,7 +211,11 @@ describe("the verify state machine (FR-LB-08)", () => {
     ]);
     const directory = "douyin/author-b_sec-2/post/2024-01-02_orphan_999";
     state = verifyReducer(state, { type: "orphan-register-started", directory });
-    state = verifyReducer(state, { type: "orphan-register-failed", directory, code: "orphan_shape" });
+    state = verifyReducer(state, {
+      type: "orphan-register-failed",
+      directory,
+      code: "orphan_shape",
+    });
     expect(state.registering).toBeNull();
     // the row stays actionable
     expect(state.registeredDirs).toEqual([]);
@@ -229,4 +233,3 @@ describe("the verify state machine (FR-LB-08)", () => {
     expect(state.registerAllBusy).toBe(false);
   });
 });
-

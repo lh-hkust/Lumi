@@ -109,8 +109,7 @@ await waitFor("the app shell", "document.readyState === 'complete'", 60000);
 // ---------------------------------------------------------------------------
 async function driveCreateAndOpenTasks() {
   navigate(
-    "http://localhost:1420/?preview=" +
-      encodeURIComponent("https://fixture.local/author/demo"),
+    "http://localhost:1420/?preview=" + encodeURIComponent("https://fixture.local/author/demo"),
   );
   await waitFor(
     "the author card",
@@ -124,10 +123,7 @@ async function driveCreateAndOpenTasks() {
   await evalExpr("document.querySelector('[data-batch-create]').click()");
   // IA-01: the create resolves into the task-created toast; the run is
   // executing (the trickling media holds it mid-flight).
-  await waitFor(
-    "the task-created toast",
-    "document.body.innerText.includes('已创建归档任务')",
-  );
+  await waitFor("the task-created toast", "document.body.innerText.includes('已创建归档任务')");
   navigate("http://localhost:1420/#/tasks");
 }
 
@@ -137,10 +133,7 @@ if (scenario === "empty") {
     "the tasks empty state",
     "document.body.innerText.includes('还没有任务——粘贴一个链接试试')",
   );
-  await waitFor(
-    "the focus action",
-    "document.querySelector('[data-tasks-empty-action]') !== null",
-  );
+  await waitFor("the focus action", "document.querySelector('[data-tasks-empty-action]') !== null");
   await sleep(400);
   await screenshot("tasks-empty.png");
   console.log("[empty] captured the task center's empty state");
@@ -148,10 +141,7 @@ if (scenario === "empty") {
   await driveCreateAndOpenTasks();
   // The J2-E row: the run's first page fetch hit the injected limit —
   // the row renders the backoff copy with the local countdown.
-  await waitFor(
-    "the backing-off row",
-    "document.body.innerText.includes('平台限流，自动退避中')",
-  );
+  await waitFor("the backing-off row", "document.body.innerText.includes('平台限流，自动退避中')");
   await waitFor(
     "the countdown's mm:ss",
     "(() => document.body.innerText.includes('预计 00:') ||" +
@@ -162,19 +152,13 @@ if (scenario === "empty") {
   console.log("[backingoff] captured the J2-E backing-off row + countdown");
 } else if (scenario === "active") {
   await driveCreateAndOpenTasks();
-  await waitFor(
-    "the active section",
-    "document.querySelector('[data-tasks-active]') !== null",
-  );
+  await waitFor("the active section", "document.querySelector('[data-tasks-active]') !== null");
   await waitFor(
     "the active row's counters",
     "document.querySelector('[data-task-counts]') !== null &&" +
       " document.querySelector('[data-task-counts]').innerText.includes('已发现')",
   );
-  await waitFor(
-    "the current action",
-    "document.querySelector('[data-task-action]') !== null",
-  );
+  await waitFor("the current action", "document.querySelector('[data-task-action]') !== null");
   // The trickling media holds the run downloading — the row keeps its
   // live current action for the shot.
   await sleep(600);

@@ -118,7 +118,11 @@ export function FollowingSelectDialog({
           {skeleton ? (
             <FollowingSkeleton />
           ) : state.loadError ? (
-            <p className="text-destructive p-2 text-sm" role="alert" data-following-error={state.loadError}>
+            <p
+              className="text-destructive p-2 text-sm"
+              role="alert"
+              data-following-error={state.loadError}
+            >
               {t(errorKey(state.loadError))}
             </p>
           ) : visible.length === 0 ? (

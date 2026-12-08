@@ -113,10 +113,7 @@ export function VerifyDialog({
               {/* — the redownload notice (H1's action landed: the switch is on,
                   the works re-collect at the next task execution) — */}
               {state.redownloadDone ? (
-                <p
-                  className="text-muted-foreground text-xs"
-                  data-verify-redownload-notice="true"
-                >
+                <p className="text-muted-foreground text-xs" data-verify-redownload-notice="true">
                   {t("library.verify.redownload_done", { count: report.missing.length })}
                 </p>
               ) : null}
@@ -154,9 +151,7 @@ export function VerifyDialog({
                   </p>
                   <ul className="text-muted-foreground flex flex-col gap-1 text-xs">
                     {report.size_mismatches.map((mismatch) => (
-                      <li
-                        key={`${mismatch.platform}/${mismatch.work_id}/${mismatch.path}`}
-                      >
+                      <li key={`${mismatch.platform}/${mismatch.work_id}/${mismatch.path}`}>
                         {t("library.verify.size_row", {
                           id: mismatch.work_id,
                           path: mismatch.path,
@@ -186,7 +181,9 @@ export function VerifyDialog({
                         >
                           <div className="text-muted-foreground min-w-0 flex-1 text-xs">
                             <p className="truncate">{orphan.directory}</p>
-                            <p>{t("library.verify.orphan_files", { count: orphan.files.length })}</p>
+                            <p>
+                              {t("library.verify.orphan_files", { count: orphan.files.length })}
+                            </p>
                           </div>
                           {registered ? (
                             <AppBadge tone="muted" data-verify-registered={orphan.directory}>
@@ -232,7 +229,11 @@ export function VerifyDialog({
               ) : null}
 
               {state.actionErrorCode ? (
-                <p className="text-destructive text-xs" role="alert" data-verify-action-error="true">
+                <p
+                  className="text-destructive text-xs"
+                  role="alert"
+                  data-verify-action-error="true"
+                >
                   {t("library.verify.errors.orphan_failed")}
                 </p>
               ) : null}

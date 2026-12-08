@@ -18,7 +18,7 @@ const expressions = {
     title: document.title
   })`,
 
-  "preview": `(async () => {
+  preview: `(async () => {
     try {
       const invoke = window.__TAURI_INTERNALS__.invoke;
       const result = await invoke('preview_work', { url: 'https://fixture.local/video/demo' });
@@ -38,7 +38,7 @@ const expressions = {
     }
   })()`,
 
-  "start": `(async () => {
+  start: `(async () => {
     try {
       const invoke = window.__TAURI_INTERNALS__.invoke;
       const result = await invoke('start_single_work', { url: 'https://fixture.local/video/demo' });
@@ -58,7 +58,7 @@ const expressions = {
     }
   })()`,
 
-  "status": `(async () => {
+  status: `(async () => {
     try {
       const invoke = window.__TAURI_INTERNALS__.invoke;
       const runs = await invoke('list_work_runs', {});
@@ -168,7 +168,7 @@ const expressions = {
 async function run() {
   const expr = expressions[cmd];
   if (!expr) {
-    console.error(`Unknown command: ${cmd}. Available: ${Object.keys(expressions).join(', ')}`);
+    console.error(`Unknown command: ${cmd}. Available: ${Object.keys(expressions).join(", ")}`);
     process.exit(1);
   }
 
@@ -194,15 +194,17 @@ async function run() {
     if (data.id === 1 && !runtimeEnabled) {
       runtimeEnabled = true;
       // Now send the evaluate command with awaitPromise
-      ws.send(JSON.stringify({
-        id: msgId++,
-        method: "Runtime.evaluate",
-        params: {
-          expression: expr,
-          awaitPromise: true,
-          returnByValue: true,
-        }
-      }));
+      ws.send(
+        JSON.stringify({
+          id: msgId++,
+          method: "Runtime.evaluate",
+          params: {
+            expression: expr,
+            awaitPromise: true,
+            returnByValue: true,
+          },
+        }),
+      );
     }
 
     if (data.id === 2) {

@@ -3,7 +3,7 @@
  * Uses a fresh fixture URL to avoid dedup.
  */
 const WS_URL = "ws://127.0.0.1:9559/devtools/page/3563820703E3EC6BDE3FEFE2935D8D83";
-const fs = await import('node:fs');
+const fs = await import("node:fs");
 const evidenceDir = "D:\\Onebox\\AI-Builder\\lumicatch-project\\phases\\evidence\\m1";
 
 function cdpSend(ws, method, params = {}, id) {
@@ -15,15 +15,20 @@ function takeScreenshot(ws, path, id) {
 }
 
 function evalJS(ws, expr, id) {
-  cdpSend(ws, "Runtime.evaluate", {
-    expression: expr,
-    awaitPromise: true,
-    returnByValue: true,
-  }, id);
+  cdpSend(
+    ws,
+    "Runtime.evaluate",
+    {
+      expression: expr,
+      awaitPromise: true,
+      returnByValue: true,
+    },
+    id,
+  );
 }
 
 async function sleep(ms) {
-  return new Promise(r => setTimeout(r, ms));
+  return new Promise((r) => setTimeout(r, ms));
 }
 
 async function main() {
@@ -66,15 +71,15 @@ async function main() {
   }
 
   function screenshot(path) {
-    return send("Page.captureScreenshot", { format: "png" }).then(data => {
+    return send("Page.captureScreenshot", { format: "png" }).then((data) => {
       if (data.result?.data) {
-        fs.writeFileSync(path, Buffer.from(data.result.data, 'base64'));
+        fs.writeFileSync(path, Buffer.from(data.result.data, "base64"));
         console.log(`Screenshot saved: ${path}`);
       }
     });
   }
 
-  await new Promise(r => ws.addEventListener("open", r));
+  await new Promise((r) => ws.addEventListener("open", r));
 
   // Enable Runtime and Page
   await send("Runtime.enable");
@@ -91,7 +96,10 @@ async function main() {
     input.dispatchEvent(new Event('input', { bubbles: true }));
     return JSON.stringify({ ok: true, value: input.value });
   })()`);
-  console.log("Type result:", typeResult.result?.result?.value || JSON.stringify(typeResult.result));
+  console.log(
+    "Type result:",
+    typeResult.result?.result?.value || JSON.stringify(typeResult.result),
+  );
 
   // Wait for the preview to render
   console.log("Waiting 3s for preview card...");
@@ -156,7 +164,10 @@ async function main() {
   await screenshot(screenshots[2]);
 
   // Also save DOM state
-  fs.writeFileSync(screenshots[3].replace('.png', '.json'), completionDom.result?.result?.value || "{}");
+  fs.writeFileSync(
+    screenshots[3].replace(".png", ".json"),
+    completionDom.result?.result?.value || "{}",
+  );
   console.log("DOM state saved");
 
   // Check process responding via IPC
@@ -176,4 +187,4 @@ async function main() {
   console.log("\n=== J1 UI journey test complete ===");
 }
 
-main().catch(e => console.error("Fatal:", e));
+main().catch((e) => console.error("Fatal:", e));

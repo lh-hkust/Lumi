@@ -154,23 +154,26 @@ await evalExpr(
     " if (!link) return 'missing nav link'; link.click(); return 'ok'; })()",
 );
 await waitFor("the account cards", `document.querySelector('[data-account-card]') !== null`);
-await waitFor("two seeded accounts", `document.querySelectorAll('[data-account-card]').length === 2`);
+await waitFor(
+  "two seeded accounts",
+  `document.querySelectorAll('[data-account-card]').length === 2`,
+);
 await screenshot("accounts-list.png");
 
 // The label inline edit (H1): open the first card's edit, change the
 // draft, capture mid-edit, then cancel back.
-await click('[data-account-label-edit]');
+await click("[data-account-label-edit]");
 await waitFor("the label input", `document.querySelector('[data-account-label-input]') !== null`);
-await setInput('[data-account-label-input]', " 个人收藏 ");
+await setInput("[data-account-label-input]", " 个人收藏 ");
 await sleep(200);
 await screenshot("accounts-label-edit.png");
-await pressKey('[data-account-label-input]', "Escape");
+await pressKey("[data-account-label-input]", "Escape");
 await waitFor("the edit closed", `document.querySelector('[data-account-label-input]') === null`);
 
 // The delete confirmation (IA-05 + A2): open the first card's delete,
 // the dialog shows the affected task (the fixture binding source),
 // capture, then cancel.
-await click('[data-account-delete]');
+await click("[data-account-delete]");
 await waitFor(
   "the delete dialog with the affected task",
   `(() => { const dialog = document.querySelector('[role="dialog"]');` +
@@ -193,7 +196,7 @@ await waitFor("the dialog closed", `document.querySelector('[role="dialog"]') ==
 // dispatched mid-mount lands on a button whose handler is not yet
 // committed.
 for (let round = 0; round < 2; round += 1) {
-  await click('[data-account-delete]');
+  await click("[data-account-delete]");
   await waitFor("the delete dialog", `document.querySelector('[role="dialog"]') !== null`);
   let landed = false;
   for (let attempt = 0; attempt < 3 && !landed; attempt += 1) {

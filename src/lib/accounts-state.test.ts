@@ -26,10 +26,7 @@ import {
 // events out).
 
 /** A fixture account card. */
-function account(
-  accountId: string,
-  overrides: Partial<AccountRecord> = {},
-): AccountRecord {
+function account(accountId: string, overrides: Partial<AccountRecord> = {}): AccountRecord {
   return {
     account_id: accountId,
     platform: "douyin",
@@ -224,10 +221,7 @@ describe("the J4 login placeholder (FR-AC-01 step 2)", () => {
   });
 
   it("a window that failed to open clears the placeholder", () => {
-    const state = drive([
-      { type: "login_window_opened" },
-      { type: "login_window_open_failed" },
-    ]);
+    const state = drive([{ type: "login_window_opened" }, { type: "login_window_open_failed" }]);
     expect(state.loginInFlight).toBe(false);
   });
 });

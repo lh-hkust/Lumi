@@ -285,9 +285,7 @@ export function isTasksEmpty(state: TasksState): boolean {
  * false: no resident timer for an idle surface.
  */
 export function shouldTick(state: TasksState): boolean {
-  return (
-    state.rows.some(isActiveRow) || Object.keys(state.backing_off).length > 0
-  );
+  return state.rows.some(isActiveRow) || Object.keys(state.backing_off).length > 0;
 }
 
 /**
@@ -295,11 +293,7 @@ export function shouldTick(state: TasksState): boolean {
  * minus the elapsed time since it landed, floored at zero. `null` when
  * the row carries no anchor (not backing off).
  */
-export function backingOffRemaining(
-  state: TasksState,
-  run_id: number,
-  now: number,
-): number | null {
+export function backingOffRemaining(state: TasksState, run_id: number, now: number): number | null {
   const anchor = state.backing_off[run_id];
   if (!anchor) return null;
   const elapsed = Math.max(0, Math.floor((now - anchor.since) / 1000));

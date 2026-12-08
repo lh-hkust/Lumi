@@ -174,7 +174,13 @@ function looksLikeProse(line) {
   if (CODE_FIRST_WORDS.has(firstWord)) return false;
   if (words.length === 1) {
     // A lone word is prose only when capitalized ("Settings"); bare
-    // lowercase identifiers alone are code-ish and left alone.
+    // lowercase identifiers alone are code-ish and left alone. A
+    // capitalized word WITH a trailing comma is a formatter-wrapped
+    // call argument or generic-args continuation ("NOW," in a test
+    // helper call, "SessionStatus," in a Record<> type) — code, not
+    // wrapped JSX copy; prettier produces these whenever it breaks a
+    // long argument list onto its own lines.
+    if (/,$/.test(text)) return false;
     return /^[A-Z]/.test(text);
   }
   return true;

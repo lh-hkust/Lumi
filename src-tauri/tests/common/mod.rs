@@ -561,6 +561,10 @@ fn reason_for(code: u16) -> &'static str {
 /// `StreamingDownloader::new`.
 fn ensure_tls_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // rustls 0.23.48 deprecates the ring constructor only for missing
+        // post-quantum support; ring stays the deliberate choice over the
+        // cmake-pulling aws-lc-rs provider (rationale at the Cargo.toml pin).
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
 }

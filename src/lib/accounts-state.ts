@@ -323,10 +323,7 @@ export function draftChanged(state: LabelEditState, label: string): boolean {
 }
 
 /** Replaces one account's row (identity-preserving for memoization). */
-export function replaceAccount(
-  accounts: AccountRecord[],
-  record: AccountRecord,
-): AccountRecord[] {
+export function replaceAccount(accounts: AccountRecord[], record: AccountRecord): AccountRecord[] {
   return accounts.map((account) => (account.account_id === record.account_id ? record : account));
 }
 
@@ -336,10 +333,7 @@ export function replaceAccount(
  * id — defensive); a new one heads the list (a fresh login is the
  * newest card, the refresh's own order).
  */
-export function upsertAccount(
-  accounts: AccountRecord[],
-  record: AccountRecord,
-): AccountRecord[] {
+export function upsertAccount(accounts: AccountRecord[], record: AccountRecord): AccountRecord[] {
   if (accounts.some((account) => account.account_id === record.account_id)) {
     return replaceAccount(accounts, record);
   }

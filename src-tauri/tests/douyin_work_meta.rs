@@ -412,6 +412,9 @@ fn mock_client(addr: SocketAddr) -> reqwest::Client {
     // plugin, see Cargo.toml): install the same ring provider the
     // production parser installs, or the builder panics on TLS init.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // Deprecated in rustls 0.23.48 for missing post-quantum support;
+        // ring stays the choice (rationale at the Cargo.toml rustls pin).
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     let mut builder = reqwest::Client::builder()
@@ -431,6 +434,9 @@ fn mock_client(addr: SocketAddr) -> reqwest::Client {
 /// point the web — or every host — at a dead port instead).
 fn mock_client_for(hosts: &[(&'static str, SocketAddr)]) -> reqwest::Client {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // Deprecated in rustls 0.23.48 for missing post-quantum support;
+        // ring stays the choice (rationale at the Cargo.toml rustls pin).
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     let mut builder = reqwest::Client::builder()

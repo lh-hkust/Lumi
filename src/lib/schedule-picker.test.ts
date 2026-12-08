@@ -36,7 +36,10 @@ describe("J5 step 1: the mode cards", () => {
   });
 
   it("switching back to interval re-defaults; a repeat select is a no-op", () => {
-    let state = schedulePickerReducer(initialPickerState(), { type: "mode-selected", mode: "idle" });
+    const state = schedulePickerReducer(initialPickerState(), {
+      type: "mode-selected",
+      mode: "idle",
+    });
     const once = schedulePickerReducer(state, { type: "mode-selected", mode: "interval" });
     expect(once.preset).toBe(24 * 3600);
     const again = schedulePickerReducer(once, { type: "mode-selected", mode: "interval" });

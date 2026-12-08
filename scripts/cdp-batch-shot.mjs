@@ -122,10 +122,7 @@ await waitFor(
   "(() => { const card = document.querySelector('[data-batch-card]');" +
     " return card !== null && card.innerText.includes('fixture 作者'); })()",
 );
-await waitFor(
-  "the three mode tabs",
-  "document.querySelectorAll('[data-batch-tab]').length === 3",
-);
+await waitFor("the three mode tabs", "document.querySelectorAll('[data-batch-tab]').length === 3");
 await sleep(600);
 await screenshot("batch-author-card.png");
 
@@ -138,10 +135,7 @@ await waitFor(
   "(() => { const likes = document.querySelector('[data-batch-tab=\"author_likes\"]');" +
     " return likes !== null && likes.disabled; })()",
 );
-await waitFor(
-  "the refusal reasons",
-  "document.body.innerText.includes('对方未公开该列表')",
-);
+await waitFor("the refusal reasons", "document.body.innerText.includes('对方未公开该列表')");
 await sleep(400);
 await screenshot("batch-author-e2-greyed.png");
 
@@ -191,10 +185,7 @@ await screenshot("batch-advanced-drawer.png");
 // J2 step 4: the create — the toast + the tasks link (IA-01)
 // ---------------------------------------------------------------------------
 await evalExpr("document.querySelector('[data-batch-create]').click()");
-await waitFor(
-  "the create toast",
-  "document.body.innerText.includes('已创建归档任务')",
-);
+await waitFor("the create toast", "document.body.innerText.includes('已创建归档任务')");
 await sleep(400);
 await screenshot("batch-create-toast.png");
 
@@ -212,10 +203,7 @@ for (let attempt = 0; attempt < 3 && clicked !== "ok"; attempt++) {
   if (clicked !== "ok") await sleep(300);
 }
 if (clicked !== "ok") throw new Error("the create toast's tasks link was not clickable");
-await waitFor(
-  "the tasks route",
-  "window.location.hash.includes('/tasks')",
-);
+await waitFor("the tasks route", "window.location.hash.includes('/tasks')");
 await sleep(600);
 await screenshot("batch-tasks-link.png");
 

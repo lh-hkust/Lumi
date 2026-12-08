@@ -258,7 +258,5 @@ export function showingSkeleton(state: FollowingSelectionState): boolean {
 /** Whether the load-more control shows: a walk to continue, not busy,
  * and no banner (J7-E stops the walk — recovery comes first). */
 export function canLoadMore(state: FollowingSelectionState): boolean {
-  return (
-    state.cursor !== null && !state.opening && !state.loadingMore && !state.loginExpired
-  );
+  return state.cursor !== null && !state.opening && !state.loadingMore && !state.loginExpired;
 }

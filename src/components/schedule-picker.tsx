@@ -1,11 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import { AppInput } from "@/components/app/app-input";
-import {
-  pickerInvalid,
-  pickerPresets,
-  type SchedulePickerState,
-} from "@/lib/schedule-picker";
+import { pickerInvalid, pickerPresets, type SchedulePickerState } from "@/lib/schedule-picker";
 import { cn } from "@/lib/utils";
 
 /**
@@ -68,7 +64,11 @@ export function SchedulePicker({
         <p className="text-muted-foreground text-xs font-medium">
           {idle ? t("schedules.picker.min_gap") : t("schedules.picker.every")}
         </p>
-        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={t("schedules.picker.presets")}>
+        <div
+          className="flex flex-wrap gap-1.5"
+          role="radiogroup"
+          aria-label={t("schedules.picker.presets")}
+        >
           {presets.map((secs) => (
             <button
               key={secs}

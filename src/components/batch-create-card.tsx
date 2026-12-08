@@ -7,10 +7,7 @@ import { AppInput } from "@/components/app/app-input";
 import { AppSwitch } from "@/components/app/app-switch";
 import { SchedulePicker } from "@/components/schedule-picker";
 import { errorKey, SWITCH_ROWS } from "@/lib/journey-copy";
-import {
-  isVariantProbe,
-  type SmartBarState,
-} from "@/lib/journey-state";
+import { isVariantProbe, type SmartBarState } from "@/lib/journey-state";
 import { pickerTrigger } from "@/lib/schedule-picker";
 import type { DownloadOptions, ListingProbe, ModeProbe, NamingPreview } from "@/lib/acquisition";
 import { cn } from "@/lib/utils";
@@ -46,7 +43,9 @@ type AuthorBar = Extract<SmartBarState, { kind: "author-card" }>;
 
 /** Which locale key a mode tab's label is (the UL #20 ListMode terms:
  * posts/likes/collections — the browse filters' own keys, one spelling). */
-function modeLabelKey(kind: string): "library.browse.mode_post" | "library.browse.mode_like" | "library.browse.mode_collect" {
+function modeLabelKey(
+  kind: string,
+): "library.browse.mode_post" | "library.browse.mode_like" | "library.browse.mode_collect" {
   switch (kind) {
     case "author_likes":
       return "library.browse.mode_like";
@@ -61,7 +60,9 @@ function modeLabelKey(kind: string): "library.browse.mode_post" | "library.brows
 }
 
 /** The variant header's badge key (collection / music page). */
-function variantLabelKey(kind: string): "library.batch.variant.collection" | "library.batch.variant.music_page" {
+function variantLabelKey(
+  kind: string,
+): "library.batch.variant.collection" | "library.batch.variant.music_page" {
   return kind === "music_page"
     ? "library.batch.variant.music_page"
     : "library.batch.variant.collection";
@@ -391,9 +392,7 @@ function BatchOptionsPanel({
           className="h-8 w-36 text-xs"
           aria-label={t("library.batch.range_since")}
           value={dateInputValue(listing.since)}
-          onChange={(event) =>
-            setListing({ ...listing, since: dayStart(event.target.value) })
-          }
+          onChange={(event) => setListing({ ...listing, since: dayStart(event.target.value) })}
         />
         <span aria-hidden="true">-</span>
         <AppInput

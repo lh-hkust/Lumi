@@ -69,11 +69,7 @@ export function RestoreDialog({
               </AppDialogDescription>
             </AppDialogHeader>
             <AppDialogFooter>
-              <AppButton
-                variant="secondary"
-                onClick={onFreshStart}
-                data-restore-fresh="true"
-              >
+              <AppButton variant="secondary" onClick={onFreshStart} data-restore-fresh="true">
                 {t("library.restore.fresh_start")}
               </AppButton>
               <AppButton onClick={onRestore} data-restore-confirm="true">
@@ -87,14 +83,9 @@ export function RestoreDialog({
           <>
             <AppDialogHeader>
               <AppDialogTitle>{t("library.restore.importing_title")}</AppDialogTitle>
-              <AppDialogDescription>
-                {t("library.restore.importing_body")}
-              </AppDialogDescription>
+              <AppDialogDescription>{t("library.restore.importing_body")}</AppDialogDescription>
             </AppDialogHeader>
-            <div
-              className="text-muted-foreground flex items-center gap-2 text-sm"
-              role="status"
-            >
+            <div className="text-muted-foreground flex items-center gap-2 text-sm" role="status">
               <LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
               {t("library.restore.importing_body")}
             </div>

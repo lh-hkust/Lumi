@@ -1,6 +1,11 @@
 import { memo } from "react";
 import { useTranslation } from "react-i18next";
-import { CalendarClockIcon, ChevronDownIcon, ChevronRightIcon, LoaderCircleIcon } from "lucide-react";
+import {
+  CalendarClockIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  LoaderCircleIcon,
+} from "lucide-react";
 
 import { AppBadge } from "@/components/app/app-badge";
 import { AppButton } from "@/components/app/app-button";
@@ -9,11 +14,7 @@ import { VirtualScroller } from "@/components/virtual-scroller";
 import { errorKey } from "@/lib/journey-copy";
 import { platformKey } from "@/lib/library";
 import type { ScheduleRow, ScheduleRun } from "@/lib/schedules";
-import {
-  nextRunPresentation,
-  periodHours,
-  type SchedulesState,
-} from "@/lib/schedules-state";
+import { nextRunPresentation, periodHours, type SchedulesState } from "@/lib/schedules-state";
 import { cn } from "@/lib/utils";
 
 /**
@@ -56,7 +57,11 @@ export function SchedulesList({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="flex flex-col gap-2" aria-label={t("pages.schedules.title")} data-schedules-list="true">
+    <div
+      className="flex flex-col gap-2"
+      aria-label={t("pages.schedules.title")}
+      data-schedules-list="true"
+    >
       {state.rows.map((row) => (
         <ScheduleRowView
           key={row.task_id}
@@ -197,12 +202,7 @@ const ScheduleRowView = memo(function ScheduleRowView({
 
       {/* — the expanded run history (J5 step 4: per-run statistics) — */}
       {expanded ? (
-        <RunHistory
-          taskId={row.task_id}
-          runs={runs}
-          loading={runsLoading}
-          error={runsError}
-        />
+        <RunHistory taskId={row.task_id} runs={runs} loading={runsLoading} error={runsError} />
       ) : null}
     </div>
   );
@@ -215,8 +215,7 @@ function NextRunViewLine({ view }: { view: ReturnType<typeof nextRunPresentation
     case "time":
       return (
         <span data-schedule-next="time">
-          {t("schedules.next_run")}
-          {" "}
+          {t("schedules.next_run")}{" "}
           {new Intl.DateTimeFormat(i18n.language, {
             month: "numeric",
             day: "numeric",
@@ -334,7 +333,8 @@ const RunRowView = memo(function RunRowView({ run }: { run: ScheduleRun }) {
       data-schedule-run={run.run_id}
       className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-dashed px-1 py-1.5 text-xs last:border-b-0"
     >
-      <span className="shrink-0 font-medium">{runStateLabel(run.state, t)}</span>      <span className="text-muted-foreground" data-schedule-run-stats={run.run_id}>
+      <span className="shrink-0 font-medium">{runStateLabel(run.state, t)}</span>{" "}
+      <span className="text-muted-foreground" data-schedule-run-stats={run.run_id}>
         {t("tasks.stats", {
           discovered: run.stats.discovered,
           completed: run.stats.completed,
@@ -380,10 +380,7 @@ const RUN_STATE_KEYS = {
 } as const;
 
 /** A run state's label (the task center's own spelling — one vocabulary). */
-function runStateLabel(
-  state: string,
-  t: ReturnType<typeof useTranslation>["t"],
-): string {
+function runStateLabel(state: string, t: ReturnType<typeof useTranslation>["t"]): string {
   const key = RUN_STATE_KEYS[state as keyof typeof RUN_STATE_KEYS];
   return key ? t(key) : state;
 }

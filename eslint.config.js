@@ -21,7 +21,16 @@ export default tseslint.config(
       "react-refresh": reactRefresh,
     },
     rules: {
-      ...reactHooks.configs["recommended-latest"].rules,
+      // Pin the two v5-era core rules instead of spreading
+      // reactHooks.configs["recommended-latest"].rules: the v6/v7
+      // "recommended" presets grew to 16 React-Compiler-grade rules
+      // (purity, refs, set-state-in-effect, ...) that fire on this
+      // codebase's established patterns (e.g. the stateRef bridge in
+      // tasks-page.tsx, the media-query listener in theme-provider.tsx).
+      // Adopting those rules requires deliberate refactoring and stays
+      // out of dependency-upgrade PRs; revisit with a dedicated change.
+      "react-hooks/rules-of-hooks": "error",
+      "react-hooks/exhaustive-deps": "warn",
       "react-refresh/only-export-components": "warn",
     },
   },

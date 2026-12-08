@@ -91,7 +91,9 @@ export function TasksPage() {
   // — the FB-01 event bridge: run_progress → the touched runs' single-row
   //    refreshes, ≥100ms-merged —
   useEffect(() => {
-    listAccounts().then(setAccounts).catch(() => setAccounts([]));
+    listAccounts()
+      .then(setAccounts)
+      .catch(() => setAccounts([]));
   }, []);
 
   // The rebind lane (T 3.4, FR-AC-07-H1): one task's row write through
@@ -104,9 +106,9 @@ export function TasksPage() {
     (accountId: string) => accounts?.find((row) => row.account_id === accountId)?.label ?? null,
     [accounts],
   );
-  const rebindChoices = (accounts ?? []).filter(
-    (account) => account.status === "active",
-  ).map((account) => ({ account_id: account.account_id, label: account.label }));
+  const rebindChoices = (accounts ?? [])
+    .filter((account) => account.status === "active")
+    .map((account) => ({ account_id: account.account_id, label: account.label }));
 
   const handleRebind = useCallback((taskId: number, accountId: string, runId: number) => {
     bindTaskAccount(taskId, accountId)
@@ -190,36 +192,42 @@ export function TasksPage() {
       .catch(() => dispatch({ type: "items-failed" }));
   }, []);
 
-  const handleCancel = useCallback((runId: number) => {
-    dispatch({ type: "cancel-submitted", run_id: runId });
-    cancelTaskRun(runId)
-      .then(() => dispatch({ type: "cancel-settled", run_id: runId, code: null }))
-      .catch((error: { code?: string }) => {
-        dispatch({ type: "cancel-settled", run_id: runId, code: error.code ?? "network" });
-        // The state moved under the click: re-read the row so the
-        // surface shows what the run actually became (the inline
-        // notice rides beside it).
-        refreshRun(runId);
-      });
-  }, [refreshRun]);
-
-  const handleRetry = useCallback((item: TaskItem) => {
-    dispatch({ type: "retry-submitted", item_id: item.item_id, run_id: item.run_id });
-    retryTaskItem(item.item_id)
-      .then(() => {
-        dispatch({ type: "retry-settled", item_id: item.item_id });
-        refreshRun(item.run_id);
-      })
-      .catch((error: { code?: string }) => {
-        dispatch({
-          type: "retry-refused",
-          item_id: item.item_id,
-          run_id: item.run_id,
-          code: error.code ?? "network",
+  const handleCancel = useCallback(
+    (runId: number) => {
+      dispatch({ type: "cancel-submitted", run_id: runId });
+      cancelTaskRun(runId)
+        .then(() => dispatch({ type: "cancel-settled", run_id: runId, code: null }))
+        .catch((error: { code?: string }) => {
+          dispatch({ type: "cancel-settled", run_id: runId, code: error.code ?? "network" });
+          // The state moved under the click: re-read the row so the
+          // surface shows what the run actually became (the inline
+          // notice rides beside it).
+          refreshRun(runId);
         });
-        refreshRun(item.run_id);
-      });
-  }, [refreshRun]);
+    },
+    [refreshRun],
+  );
+
+  const handleRetry = useCallback(
+    (item: TaskItem) => {
+      dispatch({ type: "retry-submitted", item_id: item.item_id, run_id: item.run_id });
+      retryTaskItem(item.item_id)
+        .then(() => {
+          dispatch({ type: "retry-settled", item_id: item.item_id });
+          refreshRun(item.run_id);
+        })
+        .catch((error: { code?: string }) => {
+          dispatch({
+            type: "retry-refused",
+            item_id: item.item_id,
+            run_id: item.run_id,
+            code: error.code ?? "network",
+          });
+          refreshRun(item.run_id);
+        });
+    },
+    [refreshRun],
+  );
 
   const retryLoad = useCallback(() => {
     listTaskRuns()

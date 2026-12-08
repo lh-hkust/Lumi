@@ -104,11 +104,7 @@ await send("Page.enable");
 
 // The app shell must be up (the browse section renders — the seeded
 // empty library shows the guidance, which is the fork's premise).
-await waitFor(
-  "the app shell",
-  "document.querySelector('[data-browse-count]') !== null",
-  60000,
-);
+await waitFor("the app shell", "document.querySelector('[data-browse-count]') !== null", 60000);
 
 if (scenario === "j6") {
   // — J6 step 1: the first-launch welcome fork (检测到已有收藏目录) —
@@ -122,7 +118,7 @@ if (scenario === "j6") {
 
   // — J6 steps 2–3: the restore → the report (counts, bad lines,
   //    missing list, the redownload switch) —
-  await click('[data-restore-confirm]');
+  await click("[data-restore-confirm]");
   await waitFor(
     "the restore report",
     "document.querySelector('[data-restore-report]') !== null && " +
@@ -137,7 +133,7 @@ if (scenario === "j6") {
   await screenshot("t39-restore-report.png");
 
   // — J6 step 4: 完成 → the browse re-queries (空态消失) —
-  await click('[data-restore-done]');
+  await click("[data-restore-done]");
   await waitFor(
     "the restored browse",
     "(() => { const el = document.querySelector('[data-browse-count]'); " +
@@ -148,7 +144,7 @@ if (scenario === "j6") {
   await screenshot("t39-browse-restored.png");
 
   // — FR-LB-08: the toolbar's 对账 → the report (missing + orphan) —
-  await click('[data-verify-entry]');
+  await click("[data-verify-entry]");
   await waitFor(
     "the verify report",
     "document.querySelector('[data-verify-dialog]') !== null && " +
@@ -157,19 +153,20 @@ if (scenario === "j6") {
     30000,
   );
   const verifyText = await evalExpr("document.body.innerText");
-  if (!verifyText.includes("缺失（有记录无文件，2）")) throw new Error("expected 2 missing entries");
+  if (!verifyText.includes("缺失（有记录无文件，2）"))
+    throw new Error("expected 2 missing entries");
   if (!verifyText.includes("孤儿（有文件无记录，1）")) throw new Error("expected 1 orphan group");
   await screenshot("t39-verify-report.png");
 
   // — the disposal actions: 登记孤儿 (the badge lands) + 补下缺失
   //    (the switch-write notice) —
-  await click('[data-verify-register]');
+  await click("[data-verify-register]");
   await waitFor(
     "the orphan registered",
     "document.querySelector('[data-verify-registered]') !== null",
     30000,
   );
-  await click('[data-verify-redownload]');
+  await click("[data-verify-redownload]");
   await waitFor(
     "the redownload notice",
     "document.querySelector('[data-verify-redownload-notice]') !== null",

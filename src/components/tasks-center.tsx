@@ -269,9 +269,7 @@ const RunRow = memo(function RunRow({
               >
                 {/* The current binding stays selectable (the no-op guard
                     above keeps an unchanged pick inert). */}
-                <option value={row.account_id}>
-                  {boundLabel ?? row.account_id}
-                </option>
+                <option value={row.account_id}>{boundLabel ?? row.account_id}</option>
                 {rebindChoices
                   .filter((choice) => choice.account_id !== row.account_id)
                   .map((choice) => (
@@ -294,7 +292,9 @@ const RunRow = memo(function RunRow({
             completed: row.stats.completed,
             skipped: row.stats.skipped,
           })}
-          {row.stats.failed > 0 ? ` · ${t("tasks.stats_failed", { failed: row.stats.failed })}` : ""}
+          {row.stats.failed > 0
+            ? ` · ${t("tasks.stats_failed", { failed: row.stats.failed })}`
+            : ""}
           {row.stats.rejected > 0
             ? ` · ${t("tasks.stats_rejected", { rejected: row.stats.rejected })}`
             : ""}
@@ -358,9 +358,7 @@ const RunRow = memo(function RunRow({
             variant="outline"
             size="sm"
             disabled={!canCancel(row) || canceling}
-            title={
-              isCancelDisabledHint(row) ? t("tasks.cancel_queued_hint") : undefined
-            }
+            title={isCancelDisabledHint(row) ? t("tasks.cancel_queued_hint") : undefined}
             onClick={() => onCancel(row.run_id)}
           >
             {canceling ? (
@@ -392,7 +390,13 @@ const RunRow = memo(function RunRow({
 
       {/* — the expanded item detail (the retry surface) — */}
       {expanded ? (
-        <ItemDetail runId={row.run_id} items={items} loading={itemsLoading} onRetry={onRetry} retrying={retrying} />
+        <ItemDetail
+          runId={row.run_id}
+          items={items}
+          loading={itemsLoading}
+          onRetry={onRetry}
+          retrying={retrying}
+        />
       ) : null}
     </div>
   );
@@ -491,9 +495,7 @@ const ItemRow = memo(function ItemRow({
           title={isRetryDisabledHint(item) ? t("tasks.retry_exhausted_hint") : undefined}
           onClick={() => onRetry(item)}
         >
-          {busy ? (
-            <LoaderCircleIcon className="size-3 animate-spin" aria-hidden="true" />
-          ) : null}
+          {busy ? <LoaderCircleIcon className="size-3 animate-spin" aria-hidden="true" /> : null}
           {t("tasks.retry")}
         </AppButton>
       ) : null}

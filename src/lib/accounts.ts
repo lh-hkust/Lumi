@@ -117,10 +117,7 @@ export async function listAccounts(): Promise<AccountRecord[]> {
 }
 
 /** Renames one account's label (H1); returns the updated card. */
-export async function renameAccountLabel(
-  accountId: string,
-  label: string,
-): Promise<AccountRecord> {
+export async function renameAccountLabel(accountId: string, label: string): Promise<AccountRecord> {
   try {
     return await invoke<AccountRecord>("rename_account_label", {
       accountId,

@@ -198,6 +198,12 @@ fn probe_client(loopback: bool) -> reqwest::Client {
     // crypto provider must exist before the TLS connector builds
     // (the same idempotent bootstrap `expansion_client` performs).
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // rustls 0.23.48 deprecates the ring provider constructor only for
+        // lacking post-quantum key exchange; ring itself stays supported.
+        // The PQ-capable aws-lc-rs provider would pull aws-lc-sys (cmake)
+        // into the build — the exact cost the rustls-no-provider + ring
+        // architecture in Cargo.toml exists to avoid (see the rustls pin).
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     let builder = reqwest::Client::builder()

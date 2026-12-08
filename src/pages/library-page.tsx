@@ -29,10 +29,7 @@ import { AppToast } from "@/components/app/app-toast";
 import { BatchCreateCard } from "@/components/batch-create-card";
 import { LibraryBrowser } from "@/components/library-browser";
 import { typeKey } from "@/lib/library";
-import {
-  errorKey,
-  SWITCH_ROWS,
-} from "@/lib/journey-copy";
+import { errorKey, SWITCH_ROWS } from "@/lib/journey-copy";
 import {
   enterAction,
   formatBytes,
@@ -547,7 +544,9 @@ export function LibraryPage() {
               onOptionsChange={(options) => dispatch({ type: "options-changed", options })}
               onToggleSchedule={() => dispatch({ type: "schedule-toggled" })}
               onScheduleModeSelect={(mode) => dispatch({ type: "schedule-mode-selected", mode })}
-              onSchedulePresetSelect={(secs) => dispatch({ type: "schedule-preset-selected", secs })}
+              onSchedulePresetSelect={(secs) =>
+                dispatch({ type: "schedule-preset-selected", secs })
+              }
               onScheduleCustomInput={(value) => dispatch({ type: "schedule-custom-input", value })}
               onCreate={startBatchCreate}
             />

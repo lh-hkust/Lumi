@@ -170,7 +170,11 @@ describe("IA-03: row updates are row-level (the partial-update contract)", () =>
     const before = drive([{ type: "loaded", rows }]);
     const after = tasksReducer(before, {
       type: "row-updated",
-      row: runRow({ run_id: 2, state: "running", stats: { discovered: 20, completed: 18, skipped: 2, failed: 0, rejected: 0, retries: 0 } }),
+      row: runRow({
+        run_id: 2,
+        state: "running",
+        stats: { discovered: 20, completed: 18, skipped: 2, failed: 0, rejected: 0, retries: 0 },
+      }),
     });
     expect(after.rows[0]).toBe(before.rows[0]);
     expect(after.rows[1]).not.toBe(before.rows[1]);
@@ -220,7 +224,10 @@ describe("J2-E: the backing-off countdown anchors and ticks locally", () => {
       {
         type: "loaded",
         rows: [
-          runRow({ run_id: 4, live: { phase: "backing_off", platform: "douyin", remaining_secs: 95 } }),
+          runRow({
+            run_id: 4,
+            live: { phase: "backing_off", platform: "douyin", remaining_secs: 95 },
+          }),
         ],
       },
     ]);
@@ -232,7 +239,10 @@ describe("J2-E: the backing-off countdown anchors and ticks locally", () => {
       {
         type: "loaded",
         rows: [
-          runRow({ run_id: 4, live: { phase: "backing_off", platform: "douyin", remaining_secs: 45 } }),
+          runRow({
+            run_id: 4,
+            live: { phase: "backing_off", platform: "douyin", remaining_secs: 45 },
+          }),
         ],
       },
     ]);
@@ -249,7 +259,10 @@ describe("J2-E: the backing-off countdown anchors and ticks locally", () => {
       {
         type: "loaded",
         rows: [
-          runRow({ run_id: 4, live: { phase: "backing_off", platform: "douyin", remaining_secs: 45 } }),
+          runRow({
+            run_id: 4,
+            live: { phase: "backing_off", platform: "douyin", remaining_secs: 45 },
+          }),
         ],
       },
     ]);
@@ -257,13 +270,19 @@ describe("J2-E: the backing-off countdown anchors and ticks locally", () => {
     // The same wait re-published (a refresh re-read): the anchor stands.
     state = tasksReducer(state, {
       type: "row-updated",
-      row: runRow({ run_id: 4, live: { phase: "backing_off", platform: "douyin", remaining_secs: 45 } }),
+      row: runRow({
+        run_id: 4,
+        live: { phase: "backing_off", platform: "douyin", remaining_secs: 45 },
+      }),
     });
     expect(state.backing_off[4]).toBe(first);
     // A different wait (the next backoff rung): the anchor resets.
     state = tasksReducer(state, {
       type: "row-updated",
-      row: runRow({ run_id: 4, live: { phase: "backing_off", platform: "douyin", remaining_secs: 90 } }),
+      row: runRow({
+        run_id: 4,
+        live: { phase: "backing_off", platform: "douyin", remaining_secs: 90 },
+      }),
     });
     expect(state.backing_off[4]).not.toBe(first);
     expect(state.backing_off[4]!.remaining_secs).toBe(90);
@@ -274,7 +293,10 @@ describe("J2-E: the backing-off countdown anchors and ticks locally", () => {
       {
         type: "loaded",
         rows: [
-          runRow({ run_id: 4, live: { phase: "backing_off", platform: "douyin", remaining_secs: 45 } }),
+          runRow({
+            run_id: 4,
+            live: { phase: "backing_off", platform: "douyin", remaining_secs: 45 },
+          }),
         ],
       },
     ]);
@@ -385,7 +407,10 @@ describe("the expanded item detail", () => {
     state = tasksReducer(state, {
       type: "items-loaded",
       run_id: 2,
-      items: [item({ run_id: 2 }), item({ item_id: 102, run_id: 2, state: "succeeded", failure_code: null })],
+      items: [
+        item({ run_id: 2 }),
+        item({ item_id: 102, run_id: 2, state: "succeeded", failure_code: null }),
+      ],
     });
     expect(state.items_loading).toBe(false);
     expect(state.items[2]).toHaveLength(2);
@@ -457,7 +482,14 @@ describe("the current-action copy (WorkStatus → key + params)", () => {
     expect(
       actionCopy(
         runRow({
-          live: { phase: "downloading", file: "a.mp4", index: 3, count: 8, downloaded: 10, total: 20 },
+          live: {
+            phase: "downloading",
+            file: "a.mp4",
+            index: 3,
+            count: 8,
+            downloaded: 10,
+            total: 20,
+          },
         }),
         null,
       ),
@@ -490,19 +522,34 @@ describe("the 1s tick's lifecycle (the shared duration/countdown clock)", () => 
       {
         type: "loaded",
         rows: [
-          runRow({ run_id: 2, state: "running", started_at: "2026-12-04T12:00:00Z", finished_at: null }),
-          runRow({ run_id: 1, state: "succeeded", started_at: "2026-12-04T12:00:00Z", finished_at: "2026-12-04T12:00:09Z" }),
+          runRow({
+            run_id: 2,
+            state: "running",
+            started_at: "2026-12-04T12:00:00Z",
+            finished_at: null,
+          }),
+          runRow({
+            run_id: 1,
+            state: "succeeded",
+            started_at: "2026-12-04T12:00:00Z",
+            finished_at: "2026-12-04T12:00:09Z",
+          }),
         ],
       },
     ]);
-    expect(shouldTick(state)).toBe(true) // "an active row keeps the clock running";
+    expect(shouldTick(state)).toBe(true); // "an active row keeps the clock running";
     // A row-updated event alone (the reducer's only other mover) does
     // not advance the duration — the wall clock does, one tick a
     // second: the running row's reading grows, the terminal row's
     // stays frozen on its own window.
     const refreshed = tasksReducer(state, {
       type: "row-updated",
-      row: runRow({ run_id: 2, state: "running", started_at: "2026-12-04T12:00:00Z", finished_at: null }),
+      row: runRow({
+        run_id: 2,
+        state: "running",
+        started_at: "2026-12-04T12:00:00Z",
+        finished_at: null,
+      }),
     });
     expect(runDurationSeconds(refreshed.rows[0], START + 1000)).toBe(1);
     expect(runDurationSeconds(refreshed.rows[0], START + 61_000)).toBe(61);
@@ -522,7 +569,10 @@ describe("the 1s tick's lifecycle (the shared duration/countdown clock)", () => 
       {
         type: "loaded",
         rows: [
-          runRow({ run_id: 4, live: { phase: "backing_off", platform: "douyin", remaining_secs: 45 } }),
+          runRow({
+            run_id: 4,
+            live: { phase: "backing_off", platform: "douyin", remaining_secs: 45 },
+          }),
         ],
       },
     ]);
@@ -534,21 +584,30 @@ describe("the 1s tick's lifecycle (the shared duration/countdown clock)", () => 
       {
         type: "loaded",
         rows: [
-          runRow({ run_id: 2, state: "succeeded", started_at: "2026-12-04T12:00:00Z", finished_at: "2026-12-04T12:00:09Z" }),
-          runRow({ run_id: 1, state: "partial", failure_code: "network", started_at: "2026-12-04T12:00:00Z", finished_at: "2026-12-04T12:00:09Z" }),
+          runRow({
+            run_id: 2,
+            state: "succeeded",
+            started_at: "2026-12-04T12:00:00Z",
+            finished_at: "2026-12-04T12:00:09Z",
+          }),
+          runRow({
+            run_id: 1,
+            state: "partial",
+            failure_code: "network",
+            started_at: "2026-12-04T12:00:00Z",
+            finished_at: "2026-12-04T12:00:09Z",
+          }),
         ],
       },
     ]);
     expect(shouldTick(state)).toBe(false);
     // The empty list is idle the same way.
     expect(shouldTick(drive([{ type: "loaded", rows: [] }]))).toBe(false);
-    expect(shouldTick(initialTasksState())).toBe(false) // "loading is idle too — the rows have not landed";
+    expect(shouldTick(initialTasksState())).toBe(false); // "loading is idle too — the rows have not landed";
   });
 
   it("the last row's terminal transition stops the tick (the anchor clears with it)", () => {
-    let state = drive([
-      { type: "loaded", rows: [runRow({ run_id: 2, state: "running" })] },
-    ]);
+    let state = drive([{ type: "loaded", rows: [runRow({ run_id: 2, state: "running" })] }]);
     expect(shouldTick(state)).toBe(true);
     state = tasksReducer(state, {
       type: "row-updated",
@@ -560,6 +619,6 @@ describe("the 1s tick's lifecycle (the shared duration/countdown clock)", () => 
         finished_at: "2026-12-04T12:00:09Z",
       }),
     });
-    expect(shouldTick(state)).toBe(false) // "terminal + no anchors — the timer releases";
+    expect(shouldTick(state)).toBe(false); // "terminal + no anchors — the timer releases";
   });
 });

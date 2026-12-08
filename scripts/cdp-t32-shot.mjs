@@ -57,8 +57,8 @@ http
   .createServer((request, response) => {
     response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     response.end(
-      "<!doctype html><html><head><meta charset=\"utf-8\"><title>Hold</title></head>" +
-        "<body style=\"font-family: system-ui; padding: 2rem\"><h1>Hold page</h1>" +
+      '<!doctype html><html><head><meta charset="utf-8"><title>Hold</title></head>' +
+        '<body style="font-family: system-ui; padding: 2rem"><h1>Hold page</h1>' +
         "<p>No cookies are written here; the login stays in flight.</p></body></html>",
     );
   })
@@ -189,7 +189,10 @@ await evalExpr(
   `(() => { const link = document.querySelector('a[href="#/accounts"]');` +
     " if (!link) return 'missing nav link'; link.click(); return 'ok'; })()",
 );
-await waitFor("the seeded account cards", `document.querySelectorAll('[data-account-card]').length === 2`);
+await waitFor(
+  "the seeded account cards",
+  `document.querySelectorAll('[data-account-card]').length === 2`,
+);
 
 // J4 step 1 → 2: open the login window (the hold page); the
 // placeholder card shows. The window is a separate WebView — the main
@@ -201,7 +204,10 @@ await evalExpr(
     " const add = buttons.find((button) => button.textContent.includes('添加账号'));" +
     " if (!add) return 'missing add button'; add.click(); return 'ok'; })()",
 );
-await waitFor("the signing-in placeholder card", `document.querySelector('[data-account-placeholder]') !== null`);
+await waitFor(
+  "the signing-in placeholder card",
+  `document.querySelector('[data-account-placeholder]') !== null`,
+);
 const holdLoaded = async () => {
   const login = await loginPageTarget();
   return login !== null && login.url.includes(`:${HOLD_PORT}`);
@@ -219,8 +225,14 @@ await screenshot("t32-login-inflight.png");
 // J4-E: close the login window (the user abandoning) — the
 // placeholder goes, the card list is untouched (no ghost account).
 await closeLoginWindow();
-await waitFor("the placeholder gone after the abandon", `document.querySelector('[data-account-placeholder]') === null`);
-await waitFor("still exactly two cards (no ghost account)", `document.querySelectorAll('[data-account-card]').length === 2`);
+await waitFor(
+  "the placeholder gone after the abandon",
+  `document.querySelector('[data-account-placeholder]') === null`,
+);
+await waitFor(
+  "still exactly two cards (no ghost account)",
+  `document.querySelectorAll('[data-account-card]').length === 2`,
+);
 await screenshot("t32-login-aborted.png");
 
 // FR-AC-02: the paste dialog.
@@ -233,7 +245,7 @@ await waitFor("the paste dialog", `document.querySelector('[data-paste-input]') 
 await screenshot("t32-paste-dialog.png");
 
 // A2: the missing login markers — the refusal names the fields.
-await setTextarea('[data-paste-input]', "ttwid=device-only; odin_tt=odin");
+await setTextarea("[data-paste-input]", "ttwid=device-only; odin_tt=odin");
 await evalExpr(
   `(() => { const dialog = document.querySelector('[role="dialog"]');` +
     " const submit = dialog.querySelector('[data-paste-submit]');" +
@@ -249,7 +261,7 @@ await screenshot("t32-paste-error-missing.png");
 // The invalid-session refusal: the mock probe answers login-required
 // for this pasted session id.
 await setTextarea(
-  '[data-paste-input]',
+  "[data-paste-input]",
   "Cookie: sessionid=shot-invalid; sessionid_ss=shot-invalid; ttwid=shot-ttwid",
 );
 await evalExpr(
@@ -267,7 +279,7 @@ await screenshot("t32-paste-error-invalid.png");
 // A1: a valid paste lands a third card (through the real parse →
 // probe → seal → store chain) and notes the ignored line.
 await setTextarea(
-  '[data-paste-input]',
+  "[data-paste-input]",
   "Accept: text/html\nCookie: sessionid=shot-valid; sessionid_ss=shot-valid-ss; ttwid=shot-ttwid",
 );
 await evalExpr(
@@ -275,7 +287,10 @@ await evalExpr(
     " const submit = dialog.querySelector('[data-paste-submit]');" +
     " if (!submit) return 'missing submit'; submit.click(); return 'ok'; })()",
 );
-await waitFor("the pasted account landed (a third card)", `document.querySelectorAll('[data-account-card]').length === 3`);
+await waitFor(
+  "the pasted account landed (a third card)",
+  `document.querySelectorAll('[data-account-card]').length === 3`,
+);
 await waitFor("the ignored-lines note", `document.querySelector('[data-paste-notice]') !== null`);
 await screenshot("t32-paste-landed.png");
 

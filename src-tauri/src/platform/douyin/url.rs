@@ -560,6 +560,11 @@ pub(crate) fn expansion_client() -> reqwest::Client {
     // none is set. Idempotent; the check-then-install race is benign —
     // every installer in this process installs the same ring provider.
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // Same ring-vs-aws-lc-rs trade-off as every other provider install
+        // in this process: rustls 0.23.48 deprecates this constructor for
+        // its missing post-quantum support only; the ring provider remains
+        // fully functional (rationale next to the rustls pin in Cargo.toml).
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     reqwest::Client::builder()

@@ -97,7 +97,10 @@ describe("the next-run column resolves the projection's NULL/past semantics", ()
   });
 
   it("a disabled task renders its disabled face whatever the projection says (TSK-04)", () => {
-    const view = nextRunPresentation(scheduleRow({ state: "disabled", next_run_at: FUTURE, has_active_run: true }), NOW);
+    const view = nextRunPresentation(
+      scheduleRow({ state: "disabled", next_run_at: FUTURE, has_active_run: true }),
+      NOW,
+    );
     expect(view).toEqual({ kind: "disabled" });
   });
 
@@ -107,12 +110,18 @@ describe("the next-run column resolves the projection's NULL/past semantics", ()
   });
 
   it("a past projection on an active idle task is the idle gate hint (waiting for idle)", () => {
-    const view = nextRunPresentation(scheduleRow({ trigger: { kind: "idle", secs: 4 * 3600 }, next_run_at: PAST }), NOW);
+    const view = nextRunPresentation(
+      scheduleRow({ trigger: { kind: "idle", secs: 4 * 3600 }, next_run_at: PAST }),
+      NOW,
+    );
     expect(view).toEqual({ kind: "waiting-idle" });
   });
 
   it("a future idle projection still renders the instant (the gap counting down)", () => {
-    const view = nextRunPresentation(scheduleRow({ trigger: { kind: "idle", secs: 4 * 3600 }, next_run_at: FUTURE }), NOW);
+    const view = nextRunPresentation(
+      scheduleRow({ trigger: { kind: "idle", secs: 4 * 3600 }, next_run_at: FUTURE }),
+      NOW,
+    );
     expect(view).toEqual({ kind: "time", at: Date.parse(FUTURE) });
   });
 
@@ -146,7 +155,11 @@ describe("the toggle action (TSK-04's surface)", () => {
   it("a refusal lands the inline action error on its row", () => {
     let state = drive([{ type: "loaded", rows: [scheduleRow()] }]);
     state = schedulesReducer(state, { type: "toggle-submitted", task_id: 1 });
-    state = schedulesReducer(state, { type: "toggle-settled", task_id: 1, code: "task_state_changed" });
+    state = schedulesReducer(state, {
+      type: "toggle-settled",
+      task_id: 1,
+      code: "task_state_changed",
+    });
     expect(state.action_error).toEqual({ task_id: 1, code: "task_state_changed" });
     state = schedulesReducer(state, { type: "action-error-dismissed" });
     expect(state.action_error).toBeNull();

@@ -55,11 +55,7 @@ export function EditScheduleDialog({
   const { t } = useTranslation();
   // The picker's local state, seeded from the row's trigger (a preset
   // match selects the card; a non-preset value seeds the custom input).
-  const [picker, dispatch] = useReducer(
-    schedulePickerReducer,
-    row.trigger,
-    pickerStateOfTrigger,
-  );
+  const [picker, dispatch] = useReducer(schedulePickerReducer, row.trigger, pickerStateOfTrigger);
   const trigger = pickerTrigger(picker);
 
   return (

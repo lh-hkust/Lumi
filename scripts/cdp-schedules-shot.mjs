@@ -152,10 +152,7 @@ if (scenario === "empty") {
     "(() => { const mode = document.querySelector('[data-schedule-mode]');" +
       " return mode !== null && mode.innerText.includes('小时'); })()",
   );
-  await waitFor(
-    "a next-run stamp",
-    "document.querySelector('[data-schedule-next]') !== null",
-  );
+  await waitFor("a next-run stamp", "document.querySelector('[data-schedule-next]') !== null");
   // The disabled face (TSK-04) — the seeded every-4th row.
   await waitFor(
     "the disabled row's face",
@@ -242,8 +239,7 @@ if (scenario === "empty") {
 } else if (scenario === "j2") {
   // The J2 card: paste a fixture author link through the preview lane.
   navigate(
-    "http://localhost:1420/?preview=" +
-      encodeURIComponent("https://fixture.local/author/demo"),
+    "http://localhost:1420/?preview=" + encodeURIComponent("https://fixture.local/author/demo"),
   );
   await waitFor(
     "the author card",
@@ -252,19 +248,13 @@ if (scenario === "empty") {
   );
   // J5 step 1: the "定时增量" switch.
   await evalExpr("document.querySelector('[data-batch-schedule-toggle]').click()");
-  await waitFor(
-    "the schedule picker",
-    "document.querySelector('[data-schedule-picker]') !== null",
-  );
+  await waitFor("the schedule picker", "document.querySelector('[data-schedule-picker]') !== null");
   await waitFor(
     "the mode cards",
     "document.querySelectorAll('[data-schedule-mode-card]').length === 2",
   );
   // The create action's meaning flipped with the switch.
-  await waitFor(
-    "the scheduled save label",
-    "document.body.innerText.includes('保存为定时任务')",
-  );
+  await waitFor("the scheduled save label", "document.body.innerText.includes('保存为定时任务')");
   await sleep(600);
   await screenshot("schedules-j2-entry.png");
   console.log("[j2] captured the J2 card's scheduled entry (switch + picker)");

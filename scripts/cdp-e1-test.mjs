@@ -3,7 +3,7 @@
  * Types an unsupported URL, presses Enter, waits, then captures DOM + screenshot.
  */
 const WS_URL = "ws://127.0.0.1:9559/devtools/page/3563820703E3EC6BDE3FEFE2935D8D83";
-const fs = await import('node:fs');
+const fs = await import("node:fs");
 
 function send(ws, method, params, id) {
   ws.send(JSON.stringify({ id, method, params }));
@@ -35,18 +35,20 @@ function evaluate(expression) {
 }
 
 function screenshot(path) {
-  return call("Page.captureScreenshot", { format: "png" }).then(data => {
+  return call("Page.captureScreenshot", { format: "png" }).then((data) => {
     if (data.result?.data) {
-      fs.writeFileSync(path, Buffer.from(data.result.data, 'base64'));
+      fs.writeFileSync(path, Buffer.from(data.result.data, "base64"));
       console.log(`Screenshot saved: ${path}`);
     }
   });
 }
 
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
 
 async function main() {
-  await new Promise(r => ws.addEventListener("open", r));
+  await new Promise((r) => ws.addEventListener("open", r));
   await call("Runtime.enable");
   await call("Page.enable");
 
@@ -96,4 +98,4 @@ async function main() {
   console.log("=== E1 test complete ===");
 }
 
-main().catch(e => console.error("Fatal:", e));
+main().catch((e) => console.error("Fatal:", e));

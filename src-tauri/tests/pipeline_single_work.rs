@@ -730,6 +730,9 @@ async fn short_link_parses_within_the_budget_through_the_pipeline() {
     // bootstrap first (the same one every client in this tree installs,
     // see the common module's docs).
     if rustls::crypto::CryptoProvider::get_default().is_none() {
+        // Deprecated in rustls 0.23.48 for missing post-quantum support;
+        // ring stays the choice (rationale at the Cargo.toml rustls pin).
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
     let client = reqwest::Client::builder()

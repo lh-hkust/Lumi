@@ -29,11 +29,7 @@ import {
   type AccountCommandError,
   type AccountRecord,
 } from "@/lib/accounts";
-import {
-  createAccountTask,
-  createFollowingTasks,
-  listFollowingPage,
-} from "@/lib/acquisition";
+import { createAccountTask, createFollowingTasks, listFollowingPage } from "@/lib/acquisition";
 import {
   accountsReducer,
   auditTimestamp,
@@ -43,11 +39,7 @@ import {
   validateLabelDraft,
   type LabelEditState,
 } from "@/lib/accounts-state";
-import {
-  followingReducer,
-  initialFollowingState,
-  selectedAuthors,
-} from "@/lib/following-state";
+import { followingReducer, initialFollowingState, selectedAuthors } from "@/lib/following-state";
 import type { SessionStatus } from "@/lib/accounts";
 import { platformKey } from "@/lib/library";
 
@@ -121,7 +113,13 @@ function pasteErrorKey(code: string): PasteErrorKey {
 }
 
 /** The status chip's locale keys, by session status. */
-const STATUS_KEYS: Record<SessionStatus, "accounts.status.logging_in" | "accounts.status.active" | "accounts.status.expired" | "accounts.status.aborted"> = {
+const STATUS_KEYS: Record<
+  SessionStatus,
+  | "accounts.status.logging_in"
+  | "accounts.status.active"
+  | "accounts.status.expired"
+  | "accounts.status.aborted"
+> = {
   logging_in: "accounts.status.logging_in",
   active: "accounts.status.active",
   expired: "accounts.status.expired",
@@ -256,22 +254,19 @@ export function AccountsPage() {
   // re-runs inside every page pull). A pull failure lands the
   // reducer's own faces: login_expired → the J7-E banner (the loaded
   // pages stay), anything else the inline retryable copy.
-  const pullFollowingPage = useCallback(
-    (accountId: string, cursor: string | null) => {
-      listFollowingPage(accountId, cursor)
-        .then((page) =>
-          followingDispatch({
-            type: "page_loaded",
-            authors: page.authors,
-            next_cursor: page.next_cursor,
-          }),
-        )
-        .catch((error: AccountCommandError) =>
-          followingDispatch({ type: "page_failed", code: error.code }),
-        );
-    },
-    [],
-  );
+  const pullFollowingPage = useCallback((accountId: string, cursor: string | null) => {
+    listFollowingPage(accountId, cursor)
+      .then((page) =>
+        followingDispatch({
+          type: "page_loaded",
+          authors: page.authors,
+          next_cursor: page.next_cursor,
+        }),
+      )
+      .catch((error: AccountCommandError) =>
+        followingDispatch({ type: "page_failed", code: error.code }),
+      );
+  }, []);
 
   const openFollowing = useCallback(
     (account: AccountRecord) => {
@@ -434,9 +429,7 @@ export function AccountsPage() {
               key={account.account_id}
               account={account}
               reloginBusy={state.reloginInFlight === account.account_id}
-              editing={
-                state.editing?.account_id === account.account_id ? state.editing : null
-              }
+              editing={state.editing?.account_id === account.account_id ? state.editing : null}
               onDraftChange={(value) => dispatch({ type: "label_draft_changed", value })}
               onCommit={commitEdit}
               onCancel={() => dispatch({ type: "label_edit_canceled" })}
@@ -462,7 +455,9 @@ export function AccountsPage() {
           </AppDialogHeader>
           <AppTextarea
             value={state.pasting?.draft ?? ""}
-            onChange={(event) => dispatch({ type: "paste_draft_changed", value: event.target.value })}
+            onChange={(event) =>
+              dispatch({ type: "paste_draft_changed", value: event.target.value })
+            }
             rows={6}
             placeholder={t("accounts.paste.placeholder")}
             aria-label={t("accounts.paste.aria")}
@@ -471,7 +466,11 @@ export function AccountsPage() {
             data-paste-input
           />
           {state.pasting?.error ? (
-            <p className="text-destructive text-sm" role="alert" data-paste-error={state.pasting.error}>
+            <p
+              className="text-destructive text-sm"
+              role="alert"
+              data-paste-error={state.pasting.error}
+            >
               {t(pasteErrorKey(state.pasting.error))}
             </p>
           ) : null}
@@ -529,7 +528,8 @@ export function AccountsPage() {
               <ul className="text-muted-foreground flex flex-col gap-0.5 text-sm">
                 {affectedTasks.map((task) => (
                   <li key={task.task_id}>
-                    {task.display_name ?? t("accounts.delete.affected_fallback", { id: task.task_id })}
+                    {task.display_name ??
+                      t("accounts.delete.affected_fallback", { id: task.task_id })}
                   </li>
                 ))}
               </ul>
@@ -575,9 +575,7 @@ function LoginPlaceholderCard() {
     >
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <AppBadge tone="muted">
-            {platformLabelKey ? t(platformLabelKey) : "douyin"}
-          </AppBadge>
+          <AppBadge tone="muted">{platformLabelKey ? t(platformLabelKey) : "douyin"}</AppBadge>
           <p className="text-muted-foreground truncate text-sm font-medium">
             {t("accounts.placeholder.hint")}
           </p>
@@ -724,11 +722,7 @@ function AccountCard({
           size="sm"
           variant="secondary"
           disabled={account.status !== "active"}
-          title={
-            account.status === "active"
-              ? undefined
-              : t("accounts.my.login_required")
-          }
+          title={account.status === "active" ? undefined : t("accounts.my.login_required")}
           data-account-my-likes={account.account_id}
           onClick={() => onArchiveMy("my_likes")}
         >
@@ -739,11 +733,7 @@ function AccountCard({
           size="sm"
           variant="secondary"
           disabled={account.status !== "active"}
-          title={
-            account.status === "active"
-              ? undefined
-              : t("accounts.my.login_required")
-          }
+          title={account.status === "active" ? undefined : t("accounts.my.login_required")}
           data-account-my-collections={account.account_id}
           onClick={() => onArchiveMy("my_collections")}
         >
@@ -758,11 +748,7 @@ function AccountCard({
           size="sm"
           variant="secondary"
           disabled={account.status !== "active"}
-          title={
-            account.status === "active"
-              ? undefined
-              : t("accounts.my.login_required")
-          }
+          title={account.status === "active" ? undefined : t("accounts.my.login_required")}
           data-account-following={account.account_id}
           onClick={onOpenFollowing}
         >

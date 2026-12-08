@@ -89,7 +89,9 @@ describe("J2 step 1: the deferred paste resolves into the author card", () => {
       { type: "listing-probe-started", url: AUTHOR_URL },
       { type: "listing-probe-resolved", url: AUTHOR_URL, probe: authorProbe() },
     ]);
-    expect(final.bar.kind === "author-card" && final.bar.probe.author?.nickname).toBe("Sample author");
+    expect(final.bar.kind === "author-card" && final.bar.probe.author?.nickname).toBe(
+      "Sample author",
+    );
     expect(final.bar.kind === "author-card" && final.bar.probe.author?.bio).toBe(
       "Sample author bio",
     );
@@ -146,9 +148,7 @@ describe("J2 step 2: mode selection with the E2 refusals", () => {
       { type: "listing-probe-resolved", url: AUTHOR_URL, probe: authorProbe() },
       { type: "mode-selected", kind: "author_collections" },
     ]);
-    expect(final.bar.kind === "author-card" && final.bar.selectedMode).toBe(
-      "author_collections",
-    );
+    expect(final.bar.kind === "author-card" && final.bar.selectedMode).toBe("author_collections");
   });
 
   it("a refused mode never selects (J2-E2: the tab greys out)", () => {
@@ -278,9 +278,7 @@ describe("J2 step 4: create → busy → toast + bar collapse", () => {
     ]);
     expect(final.bar.kind).toBe("author-card");
     expect(final.bar.kind === "author-card" && final.bar.creating).toBe(false);
-    expect(final.bar.kind === "author-card" && final.bar.createError).toBe(
-      "no_content_selected",
-    );
+    expect(final.bar.kind === "author-card" && final.bar.createError).toBe("no_content_selected");
     // No toast, no run row — nothing was created.
     expect(final.toasts).toHaveLength(0);
     expect(final.runs).toHaveLength(0);
@@ -466,7 +464,13 @@ describe("review item 3: a batch run's terminal lands no J1 completion toast", (
       { type: "run-snapshot", snapshot: batchDoneSnapshot(9, "author_likes") },
       {
         type: "progress",
-        snapshot: { ...batchDoneSnapshot(9, "author_likes"), status: { phase: "done" as const, files: [{ path: "douyin/a/like/1_b/1_b.mp4", size: 10 }] } },
+        snapshot: {
+          ...batchDoneSnapshot(9, "author_likes"),
+          status: {
+            phase: "done" as const,
+            files: [{ path: "douyin/a/like/1_b/1_b.mp4", size: 10 }],
+          },
+        },
       },
     ]);
     expect(final.toasts).toHaveLength(0); // no collected toast for a batch run
@@ -494,7 +498,10 @@ describe("review item 3: a batch run's terminal lands no J1 completion toast", (
           url: "https://v.douyin.com/video/7123456789012345678",
           options: freshInstallOptions(),
           parsed: null,
-          status: { phase: "done" as const, files: [{ path: "douyin/a/post/1_b/1_b.mp4", size: 10 }] },
+          status: {
+            phase: "done" as const,
+            files: [{ path: "douyin/a/post/1_b/1_b.mp4", size: 10 }],
+          },
           outcome: null,
         },
       },
@@ -579,9 +586,13 @@ describe("review item 6: the Enter guard (the J2 card never re-walks the probe)"
       { type: "preview-started", url: "https://v.douyin.com/video/7123456789012345678" },
       { type: "preview-resolved", url: "https://v.douyin.com/video/7123456789012345678", card },
     ]);
-    expect(enterAction(previewed, "https://v.douyin.com/video/7123456789012345678")).toBe("collect");
+    expect(enterAction(previewed, "https://v.douyin.com/video/7123456789012345678")).toBe(
+      "collect",
+    );
     expect(enterAction(previewed, "https://v.douyin.com/video/999")).toBe("preview");
-    expect(enterAction(initialJourneyState(freshInstallOptions()), "https://v.douyin.com/x")).toBe("preview");
+    expect(enterAction(initialJourneyState(freshInstallOptions()), "https://v.douyin.com/x")).toBe(
+      "preview",
+    );
     expect(enterAction(initialJourneyState(freshInstallOptions()), "  ")).toBe("none");
   });
 });

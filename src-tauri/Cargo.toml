@@ -92,6 +92,12 @@ reqwest = { version = "~0.13", default-features = false, features = [
 # platform/douyin/url.rs (short-link expansion) and
 # StreamingDownloader::new both install this exact provider before
 # building their clients, mirroring the updater plugin.
+# rustls 0.23.48 note: `crypto::ring::default_provider()` is deprecated
+# ("no support for post-quantum algorithms") — the call sites carry
+# #[allow(deprecated)] with the full rationale. Ring stays the choice
+# because the PQ-capable aws-lc-rs provider pulls aws-lc-sys (cmake)
+# into the build, the exact dependency this no-provider architecture
+# exists to avoid; revisit together with a PQ strategy decision.
 rustls = { version = "~0.23", default-features = false, features = ["ring"] }
 
 # Async runtime primitives for the storage layer: tokio::fs for all file

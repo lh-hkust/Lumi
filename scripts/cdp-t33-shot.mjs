@@ -112,7 +112,10 @@ fs.mkdirSync(outputDir, { recursive: true });
 // — 1. the accounts page: the expired card beside an active one —
 await navigate("/accounts");
 await waitFor("the account cards", `document.querySelector('[data-account-card]') !== null`);
-await waitFor("two seeded accounts", `document.querySelectorAll('[data-account-card]').length === 2`);
+await waitFor(
+  "two seeded accounts",
+  `document.querySelectorAll('[data-account-card]').length === 2`,
+);
 await waitFor(
   "the expired card (badge + note + the re-login entry)",
   `(() => {

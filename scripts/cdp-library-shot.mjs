@@ -123,11 +123,7 @@ await send("Runtime.enable");
 await send("Page.enable");
 
 // The app shell must be up and the browse section rendered.
-await waitFor(
-  "the app shell",
-  "document.querySelector('[data-browse-count]') !== null",
-  60000,
-);
+await waitFor("the app shell", "document.querySelector('[data-browse-count]') !== null", 60000);
 
 if (scenario === "empty") {
   await waitFor("the empty-library guidance", "document.body.innerText.includes('收藏库还是空的')");
@@ -196,9 +192,7 @@ if (scenario === "empty") {
   await sleep(600);
   await setInput('[data-browse-search="true"]', "海雾灯塔");
   await sleep(1000);
-  const stacked = await evalExpr(
-    "document.querySelector('[data-browse-count]').textContent",
-  );
+  const stacked = await evalExpr("document.querySelector('[data-browse-count]').textContent");
   console.log("[stacked count]", stacked);
   await screenshot("library-browse-filter-search.png");
 

@@ -203,6 +203,10 @@ impl StreamingDownloader {
         if rustls::crypto::CryptoProvider::get_default().is_none() {
             // Only fails when another thread raced us to install a
             // provider — either way, one is installed now.
+            // rustls 0.23.48 deprecates the ring constructor for missing
+            // post-quantum support; ring stays the deliberate choice over
+            // cmake-pulling aws-lc-rs (rationale at the rustls pin, Cargo.toml).
+            #[allow(deprecated)]
             let _ = rustls::crypto::ring::default_provider().install_default();
         }
         let client = reqwest::Client::builder()
@@ -1060,6 +1064,10 @@ mod tests {
         // The lib's own provider bootstrap (mirrors `new`), so the
         // bare test client below can be built.
         if rustls::crypto::CryptoProvider::get_default().is_none() {
+            // rustls 0.23.48 deprecates the ring constructor for missing
+            // post-quantum support; ring stays the deliberate choice over
+            // cmake-pulling aws-lc-rs (rationale at the rustls pin, Cargo.toml).
+            #[allow(deprecated)]
             let _ = rustls::crypto::ring::default_provider().install_default();
         }
         let client = reqwest::Client::new();

@@ -7,12 +7,7 @@ import { AppButton } from "@/components/app/app-button";
 import { EditScheduleDialog } from "@/components/edit-schedule-dialog";
 import { SchedulesList } from "@/components/schedules-list";
 import { onRunProgress } from "@/lib/acquisition";
-import {
-  listSchedules,
-  scheduleRuns,
-  setScheduleEnabled,
-  updateSchedule,
-} from "@/lib/schedules";
+import { listSchedules, scheduleRuns, setScheduleEnabled, updateSchedule } from "@/lib/schedules";
 import {
   initialSchedulesState,
   isSchedulesEmpty,
@@ -156,9 +151,10 @@ export function SchedulesPage() {
       .catch(() => dispatch({ type: "runs-failed" }));
   }, []);
 
-  const editingRow = state.editing !== null
-    ? state.rows.find((row) => row.task_id === state.editing) ?? null
-    : null;
+  const editingRow =
+    state.editing !== null
+      ? (state.rows.find((row) => row.task_id === state.editing) ?? null)
+      : null;
 
   return (
     <section className="flex h-full flex-col gap-3 p-6">
@@ -172,11 +168,7 @@ export function SchedulesPage() {
         {/* J5's second entry (the plan page's "new"): the paste-link flow is the
             global acquisition entry (IA — the smart bar), so the button
             routes there rather than duplicating a form. */}
-        <AppButton
-          size="sm"
-          data-schedules-new="true"
-          onClick={() => navigate("/?focus=bar")}
-        >
+        <AppButton size="sm" data-schedules-new="true" onClick={() => navigate("/?focus=bar")}>
           <PlusIcon className="size-4" aria-hidden="true" />
           {t("schedules.new")}
         </AppButton>

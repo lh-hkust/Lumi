@@ -113,7 +113,10 @@ fs.mkdirSync(outputDir, { recursive: true });
 // — 1. the accounts page: the J3 entry's two faces —
 await navigate("/accounts");
 await waitFor("the account cards", `document.querySelector('[data-account-card]') !== null`);
-await waitFor("two seeded accounts", `document.querySelectorAll('[data-account-card]').length === 2`);
+await waitFor(
+  "two seeded accounts",
+  `document.querySelectorAll('[data-account-card]').length === 2`,
+);
 await waitFor(
   "the active card's J3 entries enabled, the expired card's disabled (J3-E)",
   `(() => {

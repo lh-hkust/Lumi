@@ -68,9 +68,7 @@ describe("J5 step 1: the scheduled-incremental switch", () => {
   it("checking it expands the picker at its default (interval, 24h)", () => {
     let final = authorCard();
     final = journeyReducer(final, { type: "schedule-toggled" });
-    expect(final.bar.kind === "author-card" && final.bar.schedule).toEqual(
-      initialPickerState(),
-    );
+    expect(final.bar.kind === "author-card" && final.bar.schedule).toEqual(initialPickerState());
     expect(
       final.bar.kind === "author-card" && final.bar.schedule !== null
         ? pickerTrigger(final.bar.schedule)
