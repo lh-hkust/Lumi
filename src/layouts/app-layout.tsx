@@ -1,10 +1,12 @@
 import type { LucideIcon } from "lucide-react";
 import { CalendarClock, ClipboardList, Library, Settings, Users } from "lucide-react";
-import { NavLink, Outlet } from "react-router";
+import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { useTranslation } from "react-i18next";
+import { useEffect } from "react";
 
 import { appButtonVariants } from "@/components/app/app-button";
 import { ErrorBoundary } from "@/components/error-boundary";
+import { createGlobalNavKeyDown } from "@/lib/global-nav-keys";
 import { cn } from "@/lib/utils";
 
 // One-screen navigation: narrow left rail + main content area.
@@ -49,6 +51,27 @@ function NavItem({
 
 export function AppLayout() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+
+  // IA-02's other two thirds (T U.5 batch D): Ctrl+1..5 switch the five
+  // primary pages, Ctrl+, opens Settings — a single window keydown
+  // listener. The key -> route mapping, the typing exemption, and the
+  // exact-modifier match live in the pure module (table-tested there);
+  // this effect is only the thin window wiring. `pathname` is a dep so
+  // the already-on-target no-op check always sees the current route
+  // (hash routing: window.location.pathname is always "/", the router's
+  // pathname is the real one); already-on-target is a no-op inside the
+  // handler.
+  useEffect(() => {
+    const onKeyDown = createGlobalNavKeyDown({
+      navigate,
+      currentPathname: () => pathname,
+    });
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [navigate, pathname]);
+
   return (
     <div className="flex h-screen">
       <aside className="flex w-sidebar shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground">
