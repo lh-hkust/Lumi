@@ -170,8 +170,22 @@ where
 /// the login flow (cookie polling → seal → store → close) running
 /// alongside it. The command returns once the window is up; outcomes
 /// arrive as `account_state_changed` events.
+///
+/// **Async by the Windows rule** (UX-R1-04's first root cause): a
+/// Tauri v2 **synchronous** command executes on the main thread, and
+/// `WebviewWindowBuilder::build` from the main thread is the
+/// documented Windows deadlock/non-loading trap
+/// (`WebviewWindowBuilder`'s "Known issues": use `async` commands and
+/// separate threads when creating windows) — the observed shape was
+/// the window stuck on `about:blank` with the External URL never
+/// loading. The async command runs on the async runtime, so the
+/// builder's event-loop round-trip completes and the window's initial
+/// navigation commits (the `relogin_account` entry was already async
+/// for its guard read — same shape).
 #[tauri::command]
-pub fn open_login_window<R: Runtime>(app: tauri::AppHandle<R>) -> Result<(), AccountCommandError> {
+pub async fn open_login_window<R: Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<(), AccountCommandError> {
     let service = app.state::<Option<Arc<AccountService>>>().inner().clone();
     let Some(service) = service else {
         return Err(AccountCommandError::unavailable());

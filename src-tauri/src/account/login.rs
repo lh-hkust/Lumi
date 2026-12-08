@@ -535,11 +535,40 @@ impl LoginWatch {
 /// The login page URL: the platform's page, overridable to the mock
 /// login page for the dev-run verification (`LUMICATCH_MOCK_LOGIN=1`
 /// wires the app to serve it — see `app::init_engine_state`'s note).
-fn login_page_url() -> Url {
+pub(crate) fn login_page_url() -> Url {
     std::env::var("LUMICATCH_LOGIN_URL")
         .ok()
         .and_then(|value| Url::parse(&value).ok())
         .unwrap_or_else(|| Url::parse(DOUYIN_LOGIN_URL).expect("the constant login URL parses"))
+}
+
+/// The URL whose applicable cookies the detector reads — **domain
+/// alignment by lane** (UX-R1-04's second root cause): the cookie URL
+/// must be the *same origin the login page writes to*, or the domain
+/// mismatch makes the detector look at a store the page never wrote.
+///
+/// * **production lane** — the constant [`DOUYIN_COOKIE_URL`] domain:
+///   the page is douyin's, and the WebView cookie store answers for
+///   that domain (httpOnly included — the `CookieSource` contract);
+/// * **mock lane** (`LUMICATCH_LOGIN_URL` overridden to the mock page
+///   served on `localhost:<port>` by `LUMICATCH_MOCK_LOGIN=1`) — the
+///   overridden URL itself: the mock page's `Set-Cookie` headers land
+///   in the WebView's cookie store under the `localhost` domain, so
+///   the detector must read the *same* URL's cookies. Asking for the
+///   douyin domain there returns nothing — the domain never matches a
+///   cookie the mock page wrote, and the login never lands.
+///
+/// Pure function of the lane's resolved page URL (table-driven tests
+/// pin both arms), so the seam `spawn_login_flow` constructs stays
+/// injectable and the production behavior is unchanged when the env
+/// override is absent.
+pub(crate) fn cookie_url_for(login_page: &Url) -> Url {
+    let is_mock_lane = login_page.as_str() != DOUYIN_LOGIN_URL;
+    if is_mock_lane {
+        login_page.clone()
+    } else {
+        Url::parse(DOUYIN_COOKIE_URL).expect("the constant cookie URL parses")
+    }
 }
 
 /// Opens the independent WebView login window and runs the login flow
@@ -554,7 +583,7 @@ pub fn start_login_window<R: Runtime>(
     store: Arc<AccountStore>,
     cipher: Arc<AccountCipher>,
 ) -> Result<(), LoginError> {
-    spawn_login_flow(app, store, cipher, Landing::NewRow)
+    spawn_login_flow(app, login_page_url(), store, cipher, Landing::NewRow)
 }
 
 /// Opens the login window in **recovery mode** (FR-AC-06-A2): the same
@@ -575,12 +604,24 @@ pub fn start_relogin_window<R: Runtime>(
     cipher: Arc<AccountCipher>,
     account_id: String,
 ) -> Result<(), LoginError> {
-    spawn_login_flow(app, store, cipher, Landing::Recover(account_id))
+    spawn_login_flow(
+        app,
+        login_page_url(),
+        store,
+        cipher,
+        Landing::Recover(account_id),
+    )
 }
 
 /// The shared window-open + detect spawn both entries funnel through.
+///
+/// `page_url` is the lane's resolved login page URL (the seam the tests
+/// inject — production resolves it via [`login_page_url`]); the cookie
+/// URL follows the same lane rule ([`cookie_url_for`] — domain
+/// alignment, UX-R1-04).
 fn spawn_login_flow<R: Runtime>(
     app: &tauri::AppHandle<R>,
+    page_url: Url,
     store: Arc<AccountStore>,
     cipher: Arc<AccountCipher>,
     landing: Landing,
@@ -592,7 +633,7 @@ fn spawn_login_flow<R: Runtime>(
     let window = WebviewWindowBuilder::new(
         app,
         LOGIN_WINDOW_LABEL,
-        tauri::WebviewUrl::External(login_page_url()),
+        tauri::WebviewUrl::External(page_url.clone()),
     )
     // The window title carries the action cue (T U.2): the douyin login
     // panel is a QR/phone form the user must act inside, so the title
@@ -610,8 +651,26 @@ fn spawn_login_flow<R: Runtime>(
     .build()
     .map_err(|error| LoginError::Window(error.to_string()))?;
 
+    // UX-R1-04's first root cause — the initial navigation never
+    // commits: `WebviewWindowBuilder::build` returns before the
+    // WebView2 controller has finished its startup navigation, and the
+    // observed dev behavior is the window stuck on `about:blank` with
+    // the External URL never loading (the CDP target's URL stayed
+    // `about:blank`; only a manual `Page.navigate` moved it). The
+    // deterministic belt-and-suspenders: re-issue the navigation
+    // explicitly after the build. `Navigate` to the URL the webview is
+    // already heading toward is idempotent from WebView2's side (worst
+    // case it restarts the same load), and a failure here is the same
+    // class as the builder's own navigation failing — warn, do not
+    // abort the flow (the detector's timeout still bounds the window).
+    if let Err(error) = window.navigate(page_url.clone()) {
+        tracing::warn!("re-issuing the login page navigation failed: {error}");
+    }
+
     let closed = app.state::<LoginWatch>().arm();
-    let cookie_url = Url::parse(DOUYIN_COOKIE_URL).expect("the constant cookie URL parses");
+    // Domain alignment by lane (UX-R1-04's second root cause): the
+    // detector reads the same origin the login page writes to.
+    let cookie_url = cookie_url_for(&page_url);
     let source: Arc<dyn CookieSource> = Arc::new(WebviewCookieSource { window, cookie_url });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -1078,6 +1137,47 @@ mod tests {
     #[test]
     fn login_marker_vocabulary() {
         assert_eq!(LOGIN_COOKIE_KEYS, ["sessionid", "sessionid_ss"]);
+    }
+
+    /// U4C-A1 — the cookie URL's lane selection, table-driven
+    /// (UX-R1-04's domain-mismatch root cause): the mock lane reads
+    /// the mock page's own origin (its `Set-Cookie` headers land under
+    /// `localhost`), the production lane reads the douyin cookie URL.
+    #[test]
+    fn cookie_url_follows_the_login_lane() {
+        let mock_page = Url::parse("http://localhost:12874/").expect("the mock page URL parses");
+        let production_page = Url::parse(DOUYIN_LOGIN_URL).expect("the constant login URL parses");
+        // (lane, login page URL, expected cookie URL)
+        let cases: [(&str, Url, Url); 3] = [
+            (
+                "mock lane (LUMICATCH_LOGIN_URL override → the mock page)",
+                mock_page.clone(),
+                mock_page.clone(),
+            ),
+            (
+                "production lane (the constant douyin login URL)",
+                production_page.clone(),
+                Url::parse(DOUYIN_COOKIE_URL).expect("the constant cookie URL parses"),
+            ),
+            (
+                "any other override is still treated as the mock-shaped lane (same-origin read)",
+                Url::parse("https://example.test/login").expect("the URL parses"),
+                Url::parse("https://example.test/login").expect("the URL parses"),
+            ),
+        ];
+        for (lane, page, expected) in cases {
+            assert_eq!(cookie_url_for(&page), expected, "lane: {lane}");
+        }
+        // The invariant the detector depends on: the mock lane's cookie
+        // URL is the page's own origin — no domain mismatch possible.
+        let mock_url = cookie_url_for(&mock_page);
+        assert_eq!(
+            mock_url.host_str(),
+            mock_page.host_str(),
+            "the mock lane reads the mock page's own host"
+        );
+        // And the production arm is unchanged: the douyin domain.
+        assert_eq!(cookie_url_for(&production_page).as_str(), DOUYIN_COOKIE_URL);
     }
 
     /// P3-5: the event payload's `outcome` serialization contract —
