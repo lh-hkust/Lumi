@@ -30,6 +30,7 @@ import {
   queryLibrary,
   readLibraryFile,
   rememberCover,
+  sampleCollectLink,
   typeKey,
   type LibraryEntryDto,
 } from "@/lib/library";
@@ -52,6 +53,7 @@ import {
 import {
   browseQuery,
   browseReducer,
+  emptyPasteClick,
   initialBrowseState,
   isEmptyLibrary,
   isNoResults,
@@ -92,7 +94,22 @@ const LIST_OVERSCAN = 8;
 /** The skeleton's card count (one viewport of a 960×640 window). */
 const SKELETON_CARDS = 12;
 
-export function LibraryBrowser() {
+/** What the empty state's paste button asks of the page that owns the
+ * smart bar (T U.6 / UX-R1-13, feedback §3 — the empty state's button
+ * goes straight at the action): the journey state (`state.input` /
+ * `state.bar`) lives on the library page, so the two direct actions are
+ * lifted callbacks, not URL params — same-page navigation would trip
+ * the `?focus=bar` mount effect's once-guard, and the sample form
+ * needs the reducer's fill anyway. */
+export interface LibraryBrowserProps {
+  /** The default paste action: focuses the page's smart bar. */
+  onSmartBarFocus: () => void;
+  /** The sample action (the dev lane's link): fills the smart bar with
+   * the URL and focuses it — Enter finishes the J1 journey. */
+  onSmartBarFill: (url: string) => void;
+}
+
+export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrowserProps) {
   const { t } = useTranslation();
   const [state, dispatch] = useReducer(browseReducer, undefined, initialBrowseState);
   // The raw search input — debounced into the reducer's committed
@@ -107,6 +124,34 @@ export function LibraryBrowser() {
   // the IPC wiring and the browse-refresh side effects.
   const [restore, dispatchRestore] = useReducer(restoreReducer, undefined, initialRestoreState);
   const [verify, dispatchVerify] = useReducer(verifyReducer, undefined, initialVerifyState);
+
+  // — the dev fixture lane's sample link (T U.6 / UX-R1-13): resolved
+  // once, lazily, exactly when the first-run empty state first shows
+  // (that is the empty guidance's own mount moment — it renders only
+  // under `isEmptyLibrary`). Error-silent → null: production lanes and
+  // plain dev answer null (the command is debug-only IPC), and the
+  // empty state keeps its default paste form. The once-ref rather than
+  // a dispose guard: Strict Mode's mount→cleanup→remount cycle would
+  // discard run 1's answer before it lands (the guard lets the still-
+  // mounted component receive the late answer; an unmounted one drops
+  // it silently, which is the same no-op).
+  const [sampleUrl, setSampleUrl] = useState<string | null>(null);
+  const sampleLinkResolved = useRef(false);
+  useEffect(() => {
+    if (sampleLinkResolved.current || !isEmptyLibrary(state)) return;
+    sampleLinkResolved.current = true;
+    sampleCollectLink()
+      .then((url) => {
+        if (url !== null) setSampleUrl(url);
+      })
+      .catch(() => {
+        /* error-silent: the default paste form stays */
+      });
+    // Fire-once on the first empty state: status/total are the
+    // emptiness carriers (the filters stay null in the first-run state
+    // this serves); later re-runs are the guard's no-ops.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.status, state.total]);
 
   // The latest state for the event-driven callbacks (the entry feed,
   // the load-more observer, the retry) — read only inside callbacks.
@@ -565,7 +610,14 @@ export function LibraryBrowser() {
           </AppButton>
         </div>
       ) : null}
-      {isEmptyLibrary(state) ? <EmptyLibraryGuidance onRestore={startRestore} /> : null}
+      {isEmptyLibrary(state) ? (
+        <EmptyLibraryGuidance
+          onRestore={startRestore}
+          onSmartBarFocus={onSmartBarFocus}
+          onSmartBarFill={onSmartBarFill}
+          sampleUrl={sampleUrl}
+        />
+      ) : null}
       {isNoResults(state) ? (
         <div className="bg-secondary/40 flex flex-col items-start gap-1.5 rounded-lg border border-dashed p-6">
           <p className="text-sm font-medium">{t("library.browse.no_results.title")}</p>
@@ -747,17 +799,44 @@ function BrowseSkeleton() {
 
 /**
  * The first-run empty library (feedback §3): one guidance line, the
- * supported link formats, and the J6 restore entry (T 3.9 enabled it:
+ * supported link formats, the J6 restore entry (T 3.9 enabled it:
  * the button starts the import from the library root's manifest —
- * the placeholder's "later version" era ended).
+ * the placeholder's "later version" era ended), and — T U.6
+ * (UX-R1-13) — the direct action itself: the paste button that goes
+ * straight at the smart bar.
  */
-function EmptyLibraryGuidance({ onRestore }: { onRestore: () => void }) {
+export function EmptyLibraryGuidance({
+  onRestore,
+  onSmartBarFocus,
+  onSmartBarFill,
+  sampleUrl,
+}: {
+  onRestore: () => void;
+  onSmartBarFocus: () => void;
+  onSmartBarFill: (url: string) => void;
+  /** The dev fixture lane's sample link (the browser's once-only
+   * resolution); null = the default paste form. */
+  sampleUrl: string | null;
+}) {
   const { t } = useTranslation();
   return (
     <div className="bg-secondary/40 flex flex-col items-start gap-1.5 rounded-lg border border-dashed p-6">
       <p className="text-sm font-medium">{t("library.empty.title")}</p>
       <p className="text-muted-foreground text-sm">{t("library.empty.guidance")}</p>
       <div className="mt-2 flex flex-col gap-1">
+        {/* The direct action (the main journey's entry): the default
+            form focuses the smart bar; the sample form (the dev lane)
+            fills it with the sample link and focuses it (the Enter
+            after that finishes the J1 journey offline). Primary weight:
+            the first-run CTA; the restore entry below stays the quiet
+            outline. */}
+        <AppButton
+          data-empty-paste-entry="true"
+          size="sm"
+          onClick={() => emptyPasteClick(sampleUrl, onSmartBarFocus, onSmartBarFill)}
+        >
+          {sampleUrl !== null ? t("library.empty.try_sample") : t("library.empty.paste_first")}
+        </AppButton>
         <AppButton variant="outline" size="sm" onClick={onRestore} data-restore-entry="true">
           {t("library.browse.empty.restore")}
         </AppButton>

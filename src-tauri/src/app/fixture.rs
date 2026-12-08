@@ -198,6 +198,19 @@ pub fn enabled() -> bool {
     cfg!(debug_assertions) && std::env::var("LUMICATCH_DEV_FIXTURES").ok().as_deref() == Some("1")
 }
 
+/// The link table's standard video sample link (`/video/demo`, T U.6 /
+/// UX-R1-13), when the fixture lane is on — the library empty state's
+/// paste button (dev walkthroughs) fills the smart bar with it so the
+/// first run walks the whole J1 journey offline. `None` on every other
+/// lane (production, plain dev): the caller keeps its default form.
+/// Dev-only by module: release builds never compile this fn.
+pub fn sample_video_link() -> Option<String> {
+    if !enabled() {
+        return None;
+    }
+    Some(format!("{FIXTURE_HOST}video/demo"))
+}
+
 /// Whether the J2-E rate-limit injection lane is on (T 2.7): debug
 /// builds + `LUMICATCH_DEV_FIXTURE_RATE_LIMIT=1` — the fixture's
 /// listings answer 429 (with a 45s `retry_after` hint) from each
@@ -1440,5 +1453,45 @@ impl crate::account::AccountBindings for FixtureAccountBindings {
 
     fn unbind(&self, _account_id: &str) -> Result<usize, crate::account::AccountBindingError> {
         Ok(1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Restores `LUMICATCH_DEV_FIXTURES` (remove) on every exit path —
+    /// including assertion failures — so the multi-threaded test binary's
+    /// other lanes never observe this test's lane toggling.
+    /// SAFETY of env-var juggling: tests in this crate run multi-threaded,
+    /// but the env var is read only by `enabled()` (this module's own gate)
+    /// and the app wiring (never under test); no other unit test reads it.
+    struct FixtureEnvGuard;
+
+    impl Drop for FixtureEnvGuard {
+        fn drop(&mut self) {
+            std::env::remove_var("LUMICATCH_DEV_FIXTURES");
+        }
+    }
+
+    /// T U.6 (U6S-A3): the sample link follows the fixture lane env —
+    /// `LUMICATCH_DEV_FIXTURES=1` answers the link table's standard
+    /// video link, no env answers None (the `cfg!(debug_assertions)` half
+    /// of `enabled()` is true in the test profile by definition, and the
+    /// release half is the `#[cfg(debug_assertions)]` compilation gate:
+    /// release builds compile neither this module nor the command).
+    #[test]
+    fn sample_video_link_follows_the_fixture_lane_env() {
+        let _guard = FixtureEnvGuard;
+
+        std::env::remove_var("LUMICATCH_DEV_FIXTURES");
+        assert_eq!(sample_video_link(), None, "no env flag: no sample link");
+
+        std::env::set_var("LUMICATCH_DEV_FIXTURES", "1");
+        let link = sample_video_link().expect("the fixture lane answers the sample link");
+        assert_eq!(
+            link, "https://fixture.local/video/demo",
+            "the link table's standard video work link"
+        );
     }
 }

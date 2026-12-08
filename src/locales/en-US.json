@@ -190,7 +190,9 @@
     },
     "empty": {
       "title": "Your library is empty",
-      "guidance": "Paste a work link to start collecting. Douyin share links are supported: v.douyin.com short links and www.douyin.com/video/ work links."
+      "guidance": "Paste a work link to start collecting. Douyin share links are supported: v.douyin.com short links and www.douyin.com/video/ work links.",
+      "paste_first": "Paste a link to collect your first work",
+      "try_sample": "Try the sample link"
     },
     "browse": {
       "title": "Library browse",

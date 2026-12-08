@@ -76,6 +76,23 @@ pub async fn library_facets<R: tauri::Runtime>(
         .map_err(CommandError::from)
 }
 
+/// A debug-only command (T U.6 / UX-R1-13): the fixture lane's standard
+/// video sample link, answered to the library empty state's paste
+/// button — the first-run walkthrough fills the smart bar with it and
+/// Enter finishes the whole J1 journey offline (preview card → collect
+/// → the first library entry).
+///
+/// `Some` only on the dev fixture lane (`LUMICATCH_DEV_FIXTURES=1`);
+/// `None` everywhere else, and release builds never register (nor
+/// compile) this command — the `dev_inject_smart_bar_url` precedent's
+/// `#[cfg(debug_assertions)]` pattern. Thin forwarding only: the lane
+/// gate and the link live in [`crate::app::fixture::sample_video_link`].
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn sample_collect_link() -> Option<String> {
+    crate::app::fixture::sample_video_link()
+}
+
 /// One library file's payload for the browse card thumbnails: the
 /// root-relative path (from the entry DTO's file list), answered as
 /// base64 plus the inferred MIME type. The renderer is untrusted input

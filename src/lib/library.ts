@@ -198,6 +198,30 @@ export async function readLibraryFile(path: string): Promise<LibraryFileDto> {
 }
 
 /**
+ * The dev fixture lane's standard video sample link (T U.6 / UX-R1-13):
+ * the library empty state's paste button fills the smart bar with it so
+ * the first-run walkthrough runs the whole J1 journey offline. Debug-only
+ * IPC gated by the dev lane env — `null` whenever the lane is off
+ * (production, plain dev) or the command is absent (release: not
+ * registered), so every failure is silent and the empty state keeps its
+ * default paste form. The URL only ever comes from this IPC answer — it
+ * is never a TS constant (the artifact gate forbids the lane's host in
+ * the bundle).
+ */
+export async function sampleCollectLink(): Promise<string | null> {
+  if (!hasTauriBridge()) return null;
+  try {
+    const url = await invoke<string | null>("sample_collect_link");
+    return typeof url === "string" && url.length > 0 ? url : null;
+  } catch {
+    // The command exists only in debug builds — release answers the
+    // invoke rejection, and any other failure is equally not a sample
+    // lane: null keeps the default form.
+    return null;
+  }
+}
+
+/**
  * Subscribes to the `library_entry_created` domain event (the feed
  * behind the auto-appearing card); returns the unlisten.
  */

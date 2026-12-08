@@ -190,7 +190,9 @@
     },
     "empty": {
       "title": "收藏库还是空的",
-      "guidance": "粘贴一个作品链接开始收藏。支持抖音分享链接：v.douyin.com 短链与 www.douyin.com/video/ 作品链接。"
+      "guidance": "粘贴一个作品链接开始收藏。支持抖音分享链接：v.douyin.com 短链与 www.douyin.com/video/ 作品链接。",
+      "paste_first": "粘贴链接，收藏第一个作品",
+      "try_sample": "粘贴示例链接试试"
     },
     "browse": {
       "title": "收藏库浏览",

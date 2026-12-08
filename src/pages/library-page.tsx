@@ -345,6 +345,29 @@ export function LibraryPage() {
     setSearchParams({}, { replace: true });
   }, [searchParams, setSearchParams]);
 
+  // — the first-run empty state's direct action (T U.6 / UX-R1-13,
+  // feedback §3 — the empty state's button goes straight at the
+  // action): the empty library's paste button reaches the smart bar
+  // itself — the default form focuses it; the sample form (the dev
+  // fixture lane's link, answered by the debug-only IPC) fills the bar
+  // through the reducer's own `text-set` event and focuses it, so
+  // Enter finishes the J1 journey offline. Lifted callbacks rather
+  // than extending the `?focus=bar` mechanism (which stays for the
+  // cross-page entries): this button is same-page — the URL route
+  // would hit the mount effect's once-guard on repeat clicks — and
+  // the fill needs the reducer event anyway. Both forms focus the
+  // same resident input.
+  const focusSmartBar = useCallback(() => {
+    document.querySelector<HTMLInputElement>("[data-journey-input]")?.focus();
+  }, []);
+  const fillSmartBar = useCallback(
+    (url: string) => {
+      dispatch({ type: "text-set", text: url });
+      focusSmartBar();
+    },
+    [focusSmartBar],
+  );
+
   // — the progress feed: the run_progress domain event, plus the
   // retained runs on mount (a page reopened mid-download shows its rows).
   useEffect(() => {
@@ -593,7 +616,7 @@ export function LibraryPage() {
           order: most-recent-first (newest registration first). — */}
       <div className="flex min-h-0 flex-1 flex-col gap-2 px-6 pb-6">
         <h2 className="text-sm font-semibold tracking-wide">{t("library.recent")}</h2>
-        <LibraryBrowser />
+        <LibraryBrowser onSmartBarFocus={focusSmartBar} onSmartBarFill={fillSmartBar} />
       </div>
 
       {/* — the completion toasts (J1 step 3), the task-created toasts

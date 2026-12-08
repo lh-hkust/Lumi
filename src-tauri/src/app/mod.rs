@@ -156,6 +156,8 @@ pub fn run() {
             crate::ui::library::query_library,
             crate::ui::library::library_facets,
             crate::ui::library::read_library_file,
+            #[cfg(debug_assertions)]
+            crate::ui::library::sample_collect_link,
             crate::ui::recovery::detect_restore_offer,
             crate::ui::recovery::import_manifest,
             crate::ui::recovery::verify_library,

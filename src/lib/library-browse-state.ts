@@ -238,6 +238,27 @@ export function isNoResults(state: LibraryBrowseState): boolean {
   return state.status === "ready" && state.total === 0 && activeFilterCount(state) > 0;
 }
 
+/**
+ * The empty state's paste-button click action (T U.6 / UX-R1-13,
+ * feedback §3 — the empty state's button goes straight at the action):
+ * with a sample link resolved (the dev fixture lane's once-only IPC
+ * answer) it fills the smart bar and focuses it; the default form
+ * focuses the smart bar alone. Pure — the unit seam behind the
+ * button's onClick (the acceptance scenarios' dispatch assertion);
+ * the wiring is H1's live pass.
+ */
+export function emptyPasteClick(
+  sampleUrl: string | null,
+  onSmartBarFocus: () => void,
+  onSmartBarFill: (url: string) => void,
+): void {
+  if (sampleUrl !== null) {
+    onSmartBarFill(sampleUrl);
+  } else {
+    onSmartBarFocus();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Internals
 // ---------------------------------------------------------------------------
