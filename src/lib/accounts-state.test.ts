@@ -201,7 +201,7 @@ describe("the J4 login placeholder (FR-AC-01 step 2)", () => {
     const landed = account("a-2", { label: "douyin" });
     const state = drive([
       { type: "login_window_opened" },
-      { type: "login_flow_ended", status: "active" },
+      { type: "login_flow_ended", status: "active", outcome: null },
       { type: "accounts_loaded", accounts: [landed, account("a-1")] },
     ]);
     expect(state.loginInFlight).toBe(false);
@@ -213,7 +213,7 @@ describe("the J4 login placeholder (FR-AC-01 step 2)", () => {
     const state = drive([
       { type: "accounts_loaded", accounts: rows },
       { type: "login_window_opened" },
-      { type: "login_flow_ended", status: "aborted" },
+      { type: "login_flow_ended", status: "aborted", outcome: "user_close" },
     ]);
     expect(state.loginInFlight).toBe(false);
     // No card was added — the aborted login leaves no row anywhere.
@@ -223,6 +223,98 @@ describe("the J4 login placeholder (FR-AC-01 step 2)", () => {
   it("a window that failed to open clears the placeholder", () => {
     const state = drive([{ type: "login_window_opened" }, { type: "login_window_open_failed" }]);
     expect(state.loginInFlight).toBe(false);
+  });
+});
+
+describe("the unfinished notice (T U.2 point 3 / U2-A4)", () => {
+  it("a timeout leaves the timeout-grain notice behind (no ghost account)", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "login_window_opened" },
+      { type: "login_flow_ended", status: "aborted", outcome: "timeout" },
+    ]);
+    expect(state.loginInFlight).toBe(false);
+    expect(state.loginNotice).toBe("timeout");
+    // No card was added — the timed-out login leaves no row.
+    expect(state.accounts.map((row) => row.account_id)).toEqual(["a-1"]);
+  });
+
+  it("a user close leaves the user-close-grain notice behind", () => {
+    const state = drive([
+      { type: "login_window_opened" },
+      { type: "login_flow_ended", status: "aborted", outcome: "user_close" },
+    ]);
+    expect(state.loginNotice).toBe("user_close");
+  });
+
+  it("a landed flow clears any stale notice instead of leaving one", () => {
+    const state = drive([
+      { type: "login_window_opened" },
+      { type: "login_flow_ended", status: "aborted", outcome: "timeout" },
+      { type: "login_window_opened" },
+      { type: "login_flow_ended", status: "active", outcome: null },
+    ]);
+    expect(state.loginNotice).toBeNull();
+  });
+
+  it("the notice's own dismissal clears it", () => {
+    const state = drive([
+      { type: "login_flow_ended", status: "aborted", outcome: "timeout" },
+      { type: "login_notice_dismissed" },
+    ]);
+    expect(state.loginNotice).toBeNull();
+  });
+
+  it("a new attempt replaces the outstanding notice (the retry entry runs)", () => {
+    const state = drive([
+      { type: "login_flow_ended", status: "aborted", outcome: "timeout" },
+      { type: "login_window_opened" },
+    ]);
+    // The guidance card takes over; the old notice's retry entry is
+    // what opened this window.
+    expect(state.loginNotice).toBeNull();
+    expect(state.loginInFlight).toBe(true);
+  });
+
+  // P2-1 (the lane split): a re-login lane outcome must not raise the
+  // header notice — the expired card's own inline re-login button is
+  // that lane's recovery entry, and the header notice's retry entry
+  // would take the ADD lane and land a new row instead of recovering
+  // the old one (the T 3.2 recorded behavior).
+  it("a re-login lane abort leaves no notice (the expired card's own button is the recovery)", () => {
+    const state = drive([
+      { type: "relogin_started", account_id: "a-1" },
+      { type: "login_flow_ended", status: "aborted", outcome: "user_close" },
+    ]);
+    expect(state.reloginInFlight).toBeNull();
+    expect(state.loginNotice).toBeNull();
+  });
+
+  it("a re-login lane timeout leaves no notice either", () => {
+    const state = drive([
+      { type: "relogin_started", account_id: "a-1" },
+      { type: "login_flow_ended", status: "aborted", outcome: "timeout" },
+    ]);
+    expect(state.loginNotice).toBeNull();
+  });
+
+  it("a re-login start clears any outstanding add-lane notice", () => {
+    const state = drive([
+      { type: "login_flow_ended", status: "aborted", outcome: "timeout" },
+      { type: "relogin_started", account_id: "a-1" },
+    ]);
+    // The lane switch retires the add lane's notice — the expired
+    // card's flow is now the foreground story.
+    expect(state.loginNotice).toBeNull();
+    expect(state.reloginInFlight).toBe("a-1");
+  });
+
+  it("an add-lane abort still raises the notice (the lane split's guard)", () => {
+    const state = drive([
+      { type: "login_window_opened" },
+      { type: "login_flow_ended", status: "aborted", outcome: "user_close" },
+    ]);
+    expect(state.loginNotice).toBe("user_close");
   });
 });
 
@@ -268,7 +360,7 @@ describe("the re-login entry (FR-AC-06-A2, the expired card's recovery)", () => 
       { type: "relogin_started", account_id: "a-1" },
       // The landed recovery: the login flow's own end event (the
       // refresh's accounts_loaded then carries the recovered card).
-      { type: "login_flow_ended", status: "active" },
+      { type: "login_flow_ended", status: "active", outcome: null },
     ]);
     expect(recovered.reloginInFlight).toBeNull();
   });
@@ -276,7 +368,7 @@ describe("the re-login entry (FR-AC-06-A2, the expired card's recovery)", () => 
   it("an abandoned recovery clears the busy face and keeps the row expired", () => {
     const state = drive([
       { type: "relogin_started", account_id: "a-1" },
-      { type: "login_flow_ended", status: "aborted" },
+      { type: "login_flow_ended", status: "aborted", outcome: "user_close" },
     ]);
     expect(state.reloginInFlight).toBeNull();
   });

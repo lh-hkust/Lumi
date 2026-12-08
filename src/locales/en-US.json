@@ -289,11 +289,27 @@
     }
   },
   "accounts": {
-    "add_douyin": "Add account (Douyin)",
+    "add_douyin": "Sign in to Douyin",
     "multi_note": "Multiple accounts can coexist on the same platform, each keeping its own login state.",
     "relogin": "Sign in again",
     "relogin_note": "The session expired; sign in again to restore it",
-    "window_open": "The login window is open; finish logging in there. Closing it abandons the login.",
+    "backup_entry": {
+      "note": "Login window won't open, or the QR code doesn't work?",
+      "link": "Use the backup method (paste cookies)"
+    },
+    "login_waiting": {
+      "title": "The Douyin login window is open",
+      "hint": "Scan the QR code in the pop-up window, or sign in with your phone number; this page returns automatically when done.",
+      "deadline": "Please finish within 10 minutes; the login ends automatically after that.",
+      "reopen": "Reopen the login window"
+    },
+    "login_notice": {
+      "title": "The login did not complete",
+      "reason_timeout": "The login timed out: the window closed before a successful sign-in was detected. You can reopen the login window and try again.",
+      "reason_user_close": "The login window was closed before the login completed. You can reopen the login window and try again.",
+      "retry": "Reopen the login window",
+      "dismiss_aria": "Dismiss the notice"
+    },
     "empty": {
       "title": "No accounts yet",
       "guidance": "Add an account to unlock archiving your own likes and collections."
@@ -329,13 +345,18 @@
       "delete_failed": "The action did not complete. Try again.",
       "relogin_invalid": "This account does not need a re-login right now (use Add for a new account)"
     },
-    "add_paste": "Paste cookies",
     "placeholder": {
       "hint": "Waiting for you to finish logging in the window…"
     },
     "paste": {
-      "title": "Log in with pasted cookies",
+      "title": "Backup method: log in with pasted cookies",
       "description": "Paste the Cookie request header copied from the browser's F12 tools (like sessionid=…; ttwid=…); the account is added after validation passes.",
+      "guidance": {
+        "title": "When to use / how to get it / security note",
+        "when": "When to use: the login window won't open, or the QR / phone login isn't available.",
+        "how": "How to get it: 1) sign in to www.douyin.com in a desktop browser; 2) press F12 → the Network tab, refresh, and click any request; 3) find the cookie row in the Request Headers and copy it in full.",
+        "security": "Security note: a cookie is equivalent to your password — never share it; after pasting, it is stored encrypted on this machine only."
+      },
       "aria": "Cookie request header",
       "placeholder": "Cookie: sessionid=…; ttwid=…",
       "submit": "Validate and add",

@@ -1,18 +1,21 @@
 /**
  * The accounts page's state machine (T 3.1 / FR-AC-04 — L3-testable
- * core; T 3.2 / FR-AC-01/02 — the J4 flows): the card list, the J4
- * login placeholder (the in-flight WebView login), the paste-Cookie
- * dialog (FR-AC-02), the label inline-edit flow (H1), and the
- * delete-confirmation flow (IA-05 / A2).
+ * core; T 3.2 / FR-AC-01/02 — the J4 flows; T U.2 — the login
+ * redesign's added faces): the card list, the J4 login placeholder (the
+ * in-flight WebView login), the last flow's one-shot unfinished notice
+ * (`loginNotice` — the aborted/timeout feedback with its retry entry),
+ * the paste-Cookie dialog (FR-AC-02), the label inline-edit flow (H1),
+ * and the delete-confirmation flow (IA-05 / A2).
  *
  * Extracted from the page on purpose (the phase's test strategy, the
  * `library-browse-state` pattern): the label rules, the J4 step-2 UI
  * states (the signing-in placeholder converting to a live card; an
- * abandonment leaving no ghost account), and the edit/delete/paste
- * transitions are pure functions of events, so the scenario matrix
- * runs headless in vitest (`src/lib/accounts-state.test.ts`) while
- * the page stays a thin event-wiring shell (IPC in, events out). The
- * reducer owns no I/O.
+ * abandonment leaving no ghost account — and now the page's own
+ * incomplete-plus-retry feedback distinguishing timeout from
+ * user-close), and the edit/delete/paste transitions are pure
+ * functions of events, so the scenario matrix runs headless in vitest
+ * (`src/lib/accounts-state.test.ts`) while the page stays a thin
+ * event-wiring shell (IPC in, events out). The reducer owns no I/O.
  *
  * The label rules mirror the Rust use case (`manage::validate_label`):
  * the draft trims, must be non-empty, and at most
@@ -79,7 +82,22 @@ export interface AccountsState {
    * card's re-login button's busy face — cleared by the flow's
    * `login_flow_ended` or the entry's own refusal). */
   reloginInFlight: string | null;
+  /** The last J4 flow's one-shot incomplete notice (T U.2 point 3):
+   * `"timeout"` (the deadline closed the window) or `"user_close"`
+   * (the user closed it) when the last **add-lane** flow ended
+   * `aborted`; `null` when the last flow landed `active`, none ran
+   * yet, or the aborted flow belonged to the re-login lane (the
+   * expired card's own inline button is that lane's recovery entry —
+   * the header notice's retry entry would take the add lane and land a
+   * new row). Dismissed by the notice's own close entry or replaced
+   * by the next flow's outcome. A light inline feedback — never a
+   * modal. */
+  loginNotice: LoginOutcomeNotice | null;
 }
+
+/** The aborted outcome's grain the event carries (see
+ * `LoginStateEvent.outcome`) — the notice's own copy keys on it. */
+export type LoginOutcomeNotice = "timeout" | "user_close";
 
 /** The initial state (the load's answer arrives as `accounts_loaded`). */
 export function initialAccountsState(): AccountsState {
@@ -91,6 +109,7 @@ export function initialAccountsState(): AccountsState {
     pasting: null,
     pasteNotice: null,
     reloginInFlight: null,
+    loginNotice: null,
   };
 }
 
@@ -103,7 +122,8 @@ export type AccountsEvent =
   | { type: "accounts_loaded"; accounts: AccountRecord[] }
   | { type: "login_window_opened" }
   | { type: "login_window_open_failed" }
-  | { type: "login_flow_ended"; status: "active" | "aborted" }
+  | { type: "login_flow_ended"; status: "active" | "aborted"; outcome: LoginOutcomeNotice | null }
+  | { type: "login_notice_dismissed" }
   | { type: "session_expired"; account_id: string; platform: string }
   | { type: "relogin_started"; account_id: string }
   | { type: "relogin_window_failed" }
@@ -144,7 +164,9 @@ export function accountsReducer(state: AccountsState, event: AccountsEvent): Acc
 
     case "login_window_opened":
       // Step 1 → 2: the window is up; the placeholder card shows.
-      return { ...state, loginInFlight: true };
+      // A new attempt replaces the last flow's unfinished notice —
+      // the retry entry it carried is about to run.
+      return { ...state, loginInFlight: true, loginNotice: null };
 
     case "login_window_open_failed":
       // The window could not open (the page-level error shows); no
@@ -157,8 +179,27 @@ export function accountsReducer(state: AccountsState, event: AccountsEvent): Acc
       // placeholder goes, the list is untouched). The re-login busy
       // face clears with it: the flow's own outcome event (active on
       // the same account id, or aborted — the row then keeps its
-      // expired state until the next refresh lands).
-      return { ...state, loginInFlight: false, reloginInFlight: null };
+      // expired state until the next refresh lands). An aborted flow
+      // leaves its one-shot incomplete notice (T U.2 point 3) — the
+      // page's light feedback with the retry entry — **only on the
+      // add lane**: a re-login outcome belongs to the expired card's
+      // own lane, where the row's inline re-login button is the
+      // correct recovery entry (the card is a persistent affordance;
+      // the header notice's retry entry is the add lane's, which
+      // would land a NEW row instead of recovering this one — the
+      // T 3.2 recorded behavior). A landing clears any stale notice
+      // either way.
+      return {
+        ...state,
+        loginInFlight: false,
+        reloginInFlight: null,
+        loginNotice:
+          event.status === "aborted" && state.reloginInFlight === null ? event.outcome : null,
+      };
+
+    case "login_notice_dismissed":
+      // The notice's own close entry — one light feedback, seen once.
+      return { ...state, loginNotice: null };
 
     // -- the session_expired reminder (T 3.3 / ACC-02) ---------------
 
@@ -182,8 +223,10 @@ export function accountsReducer(state: AccountsState, event: AccountsEvent): Acc
 
     case "relogin_started":
       // The expired card's re-login button: the busy face shows on that
-      // row until the login flow's own end event clears it.
-      return { ...state, reloginInFlight: event.account_id, editing: null };
+      // row until the login flow's own end event clears it. A fresh
+      // attempt replaces any outstanding incomplete notice — the retry
+      // entry it carried is about to run.
+      return { ...state, reloginInFlight: event.account_id, editing: null, loginNotice: null };
 
     case "relogin_window_failed":
       // The window could not open (the page-level error shows); the

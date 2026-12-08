@@ -38,6 +38,7 @@ import {
   statusTone,
   validateLabelDraft,
   type LabelEditState,
+  type LoginOutcomeNotice,
 } from "@/lib/accounts-state";
 import { followingReducer, initialFollowingState, selectedAuthors } from "@/lib/following-state";
 import type { SessionStatus } from "@/lib/accounts";
@@ -45,15 +46,19 @@ import { platformKey } from "@/lib/library";
 
 // The accounts page (T 1.9 / FR-AC-01 entry; T 3.1 / FR-AC-04 cards;
 // T 3.2 / FR-AC-01 J4 complete + FR-AC-02 paste; T 3.5 / FR-DL-07 the
-// J7 following entry): the two login entries (the WebView window — J4
-// steps 1-2 with its signing-in placeholder card — and the paste-Cookie
-// dialog — the J4 paste variant), the multi-account card list — platform
-// badge, label (inline-editable, H1), status, audit times — the delete
-// flow with its IA-05 confirmation and the affected-task list (A2), and
-// the account entries: the J3 my-archive buttons and the J7 following-list
-// entry (the following-selection dialog's own state machine in
-// `following-state`). The card flows are the pure state machines; this
-// page is thin wiring (IPC in, events out).
+// J7 following entry; T U.2 / FR-AC-01+02 the login redesign): the
+// single primary CTA — the WebView login entry (J4 steps 1-2, the
+// platform-native login as the only main entrance) with its waiting
+// guidance card and the one-shot unfinished notice after an aborted
+// flow (timeout / user-close distinguished) — the paste-Cookie backup
+// method demoted under the header with its three-part guidance (when /
+// how / security) inside the dialog, the multi-account card list —
+// platform badge, label (inline-editable, H1), status, audit times —
+// the delete flow with its IA-05 confirmation and the affected-task
+// list (A2), and the account entries: the J3 my-archive buttons and
+// the J7 following-list entry (the following-selection dialog's own
+// state machine in `following-state`). The card flows are the pure
+// state machines; this page is thin wiring (IPC in, events out).
 
 /** The page's inline-error i18n keys, by command failure code. */
 type AccountErrorKey =
@@ -151,9 +156,12 @@ export function AccountsPage() {
     refresh();
     // Login state transitions are events (J4): the flow reports both
     // landings (active) and abandonments (aborted, no ghost account);
-    // either way the placeholder card goes and the list refreshes.
+    // either way the placeholder card goes and the list refreshes. An
+    // aborted flow's outcome grain (timeout / user_close, T U.2
+    // point 3) rides the same event — the page's unfinished notice
+    // keys on it.
     const promise = onAccountStateChanged((event) => {
-      dispatch({ type: "login_flow_ended", status: event.status });
+      dispatch({ type: "login_flow_ended", status: event.status, outcome: event.outcome });
       refresh();
     });
     // The maintenance lane's invalidation announcements (T 3.3 /
@@ -386,13 +394,13 @@ export function AccountsPage() {
       <div className="flex items-center justify-between gap-3">
         <h1 className="text-lg font-medium">{t("pages.accounts.title")}</h1>
         <div className="flex items-center gap-2">
-          {/* J4 paste variant (FR-AC-02): the paste-Cookie entry. */}
-          <AppButton variant="secondary" onClick={() => dispatch({ type: "paste_dialog_opened" })}>
-            {t("accounts.add_paste")}
+          {/* J4 step 1: the WebView entry — the page's single primary
+              CTA (T U.2 point 1: the platform-native login is the only
+              main entrance; the platform pick is implicit while douyin
+              is the only adapter). */}
+          <AppButton onClick={handleAdd} data-login-entry>
+            {t("accounts.add_douyin")}
           </AppButton>
-          {/* J4 step 1: the WebView entry (the platform pick is implicit while
-              douyin is the only adapter). */}
-          <AppButton onClick={handleAdd}>{t("accounts.add_douyin")}</AppButton>
         </div>
       </div>
       <p className="text-muted-foreground text-sm">{t("accounts.multi_note")}</p>
@@ -403,11 +411,37 @@ export function AccountsPage() {
         </p>
       ) : null}
 
-      {/* J4 step 2's UI state: the window is up — the placeholder card
-          (signing-in) converts into a real card on landing. */}
-      {state.loginInFlight ? (
-        <p className="text-muted-foreground text-sm">{t("accounts.window_open")}</p>
+      {/* T U.2 point 1: the paste-Cookie entry, demoted to the
+          secondary "backup method" — one muted line under the header
+          (never a peer of the primary CTA). The guidance copy (when to
+          use / how to get a Cookie / the security note) lives in the
+          paste dialog itself, where the user is about to act. */}
+      <p className="text-muted-foreground text-xs">
+        {t("accounts.backup_entry.note")}{" "}
+        <button
+          type="button"
+          className="underline underline-offset-2 hover:text-foreground"
+          onClick={() => dispatch({ type: "paste_dialog_opened" })}
+          data-paste-entry
+        >
+          {t("accounts.backup_entry.link")}
+        </button>
+      </p>
+
+      {/* T U.2 point 3: the last flow's one-shot unfinished notice —
+          an inline feedback card (with the retry entry), never a
+          modal. The outcome grain picks the reason line. */}
+      {state.loginNotice ? (
+        <LoginNoticeCard
+          notice={state.loginNotice}
+          onRetry={handleAdd}
+          onDismiss={() => dispatch({ type: "login_notice_dismissed" })}
+        />
       ) : null}
+
+      {/* J4 step 2's UI state: the window is up — the guidance card
+          (T U.2 point 2) converts into a real card on landing. */}
+      {state.loginInFlight ? <LoginGuidanceCard onReopen={handleAdd} /> : null}
 
       {state.pasteNotice ? (
         <p className="text-muted-foreground text-sm" data-paste-notice={state.pasteNotice}>
@@ -443,7 +477,11 @@ export function AccountsPage() {
         </div>
       )}
 
-      {/* FR-AC-02: the paste-Cookie dialog. */}
+      {/* FR-AC-02: the paste-Cookie dialog — the demoted backup
+          method's own surface (T U.2 point 1), carrying the three-part
+          guidance: when to use it, how to get a Cookie (three short
+          steps), and the security note. The dialog opens from the
+          backup-method link under the header, never a peer CTA. */}
       <AppDialog
         open={state.pasting !== null}
         onOpenChange={(open) => (!open ? dispatch({ type: "paste_dialog_closed" }) : undefined)}
@@ -453,6 +491,19 @@ export function AccountsPage() {
             <AppDialogTitle>{t("accounts.paste.title")}</AppDialogTitle>
             <AppDialogDescription>{t("accounts.paste.description")}</AppDialogDescription>
           </AppDialogHeader>
+          {/* T U.2 point 1: the backup method's guidance — the three
+              essentials a non-technical user needs before pasting:
+              when this applies, how to get the string (three steps),
+              and the security note. */}
+          <div
+            className="bg-secondary/40 flex flex-col gap-1.5 rounded-lg border p-3 text-xs"
+            data-paste-guidance
+          >
+            <p className="text-sm font-medium">{t("accounts.paste.guidance.title")}</p>
+            <p className="text-muted-foreground">{t("accounts.paste.guidance.when")}</p>
+            <p className="text-muted-foreground">{t("accounts.paste.guidance.how")}</p>
+            <p className="text-muted-foreground">{t("accounts.paste.guidance.security")}</p>
+          </div>
           <AppTextarea
             value={state.pasting?.draft ?? ""}
             onChange={(event) =>
@@ -559,6 +610,82 @@ export function AccountsPage() {
         </AppDialogContent>
       </AppDialog>
     </section>
+  );
+}
+
+/** T U.2 point 2: the J4 waiting state's guidance card — the
+ * platform-native login's companion while the WebView window is up.
+ * The copy answers the user's three questions at once: what happened
+ * (the window opened), what to do (scan / phone login inside it), and
+ * what happens next (auto-return on completion) — plus the timeout
+ * pre-announcement (finish within 10 minutes) and the reopen entry for
+ * a window lost behind others or closed by accident (the click reopens
+ * it; while it is still up, the same entry re-focuses it — the
+ * spawn's existing-window semantics are exactly the recovery). */
+export function LoginGuidanceCard({ onReopen }: { onReopen: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <div
+      data-login-guidance
+      className="bg-secondary/40 flex flex-col gap-2 rounded-lg border border-dashed p-4"
+    >
+      <p className="text-sm font-medium">{t("accounts.login_waiting.title")}</p>
+      <p className="text-muted-foreground text-sm">{t("accounts.login_waiting.hint")}</p>
+      <p className="text-muted-foreground text-xs">{t("accounts.login_waiting.deadline")}</p>
+      <div>
+        <AppButton size="sm" variant="secondary" onClick={onReopen} data-login-guidance-reopen>
+          {t("accounts.login_waiting.reopen")}
+        </AppButton>
+      </div>
+    </div>
+  );
+}
+
+/** T U.2 point 3: the one-shot unfinished notice after an aborted
+ * flow — the light feedback: the incomplete title, the reason line
+ * keyed on the outcome grain, and the retry entry. Rendered once
+ * after the window closed (timeout or user-close); a new attempt or
+ * the notice's own dismissal clears it. Never a modal — a quiet
+ * inline card. */
+export function LoginNoticeCard({
+  notice,
+  onRetry,
+  onDismiss,
+}: {
+  notice: LoginOutcomeNotice;
+  onRetry: () => void;
+  onDismiss: () => void;
+}) {
+  const { t } = useTranslation();
+  const reasonKey =
+    notice === "timeout"
+      ? "accounts.login_notice.reason_timeout"
+      : "accounts.login_notice.reason_user_close";
+  return (
+    <div
+      data-login-notice={notice}
+      role="status"
+      className="bg-secondary/40 flex flex-col gap-1.5 rounded-lg border p-4"
+    >
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-sm font-medium">{t("accounts.login_notice.title")}</p>
+        <button
+          type="button"
+          className="text-muted-foreground hover:text-foreground rounded p-1"
+          aria-label={t("accounts.login_notice.dismiss_aria")}
+          onClick={onDismiss}
+          data-login-notice-dismiss
+        >
+          {t("actions.close")}
+        </button>
+      </div>
+      <p className="text-muted-foreground text-sm">{t(reasonKey)}</p>
+      <div className="flex items-center gap-2">
+        <AppButton size="sm" onClick={onRetry} data-login-notice-retry>
+          {t("accounts.login_notice.retry")}
+        </AppButton>
+      </div>
+    </div>
   );
 }
 

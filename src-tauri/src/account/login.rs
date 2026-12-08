@@ -131,7 +131,20 @@ pub struct LoginStateEvent {
     /// recovery; the constant for the J4 添加 lane, where douyin is the
     /// only adapter).
     pub platform: String,
+    /// When `status` is `aborted`: the outcome's finer grain —
+    /// [`LOGIN_OUTCOME_TIMEOUT`] (the [`LOGIN_DEADLINE`] closed the
+    /// window) or [`LOGIN_OUTCOME_USER_CLOSE`] (the user closed it).
+    /// `None` on `active` (a landing needs no grain) and on the
+    /// store-failure arm (the page's generic incomplete copy). The page
+    /// picks its "本次登录未完成" reason line by it (U2-A4); the state
+    /// machine's `aborted` semantics stay exactly as they were.
+    pub outcome: Option<&'static str>,
 }
+
+/// The aborted outcome's grain: the deadline closed the window.
+pub const LOGIN_OUTCOME_TIMEOUT: &str = "timeout";
+/// The aborted outcome's grain: the user closed the window.
+pub const LOGIN_OUTCOME_USER_CLOSE: &str = "user_close";
 
 /// The login flow's failure surface.
 #[derive(Debug, thiserror::Error)]
@@ -581,9 +594,17 @@ fn spawn_login_flow<R: Runtime>(
         LOGIN_WINDOW_LABEL,
         tauri::WebviewUrl::External(login_page_url()),
     )
-    .title("LumiCatch · 登录")
-    .inner_size(420.0, 640.0)
-    .min_inner_size(360.0, 480.0)
+    // The window title carries the action cue (T U.2): the douyin login
+    // panel is a QR/phone form the user must act inside, so the title
+    // says what to do, not just the app's name.
+    .title("LumiCatch · 登录抖音 · 请在窗口内扫码或手机号登录")
+    // Size calibrated against the reference client's login window
+    // (520×760, T U.2 point 4): the douyin login panel — the QR code
+    // and the phone-number form — renders fully without clipping; the
+    // former 420×640 cropped the panel's lower half. The minimum keeps
+    // the same ratio when the user resizes.
+    .inner_size(520.0, 760.0)
+    .min_inner_size(440.0, 620.0)
     .resizable(true)
     .center()
     .build()
@@ -624,16 +645,20 @@ enum Landing {
 ///   (replace cookies + the `expired → active` edge) — the event and
 ///   the window close are identical, only the row the landing touches
 ///   differs;
-/// * `Aborted` — the user closed the window (J4-E): emit `aborted`,
-///   **no row** (in recovery mode: the expired row stays exactly as it
-///   was);
+/// * `Aborted` — the user closed the window (J4-E): emit `aborted`
+///   with the [`LOGIN_OUTCOME_USER_CLOSE`] grain, **no row** (in
+///   recovery mode: the expired row stays exactly as it was);
 /// * `Timeout` — the deadline passed with the window still open
 ///   (放弃/超时 → aborted): close the window first (the detector is
 ///   dead — a user finishing after the deadline would never be
-///   noticed), then emit the same `aborted` outcome, **no row**.
+///   noticed), then emit the same `aborted` outcome with the
+///   [`LOGIN_OUTCOME_TIMEOUT`] grain, **no row**.
 ///
-/// A store failure on the landing arm also reports `aborted`: no row
-/// changes either way, and the page's refresh shows the honest state.
+/// The outcome grain is presentation-only (T U.2 point 3): the page's
+/// "本次登录未完成" feedback picks its reason line by it; the state
+/// machine's `aborted` semantics are untouched. A store failure on the
+/// landing arm reports plain `aborted` with no grain: no row changed
+/// either way, and the page's refresh shows the honest state.
 async fn land_outcome<R: Runtime>(
     app: tauri::AppHandle<R>,
     store: Arc<AccountStore>,
@@ -676,6 +701,7 @@ async fn land_outcome<R: Runtime>(
                             status: "active",
                             account_id: Some(account_id),
                             platform,
+                            outcome: None,
                         },
                     );
                     close_login_window(&app);
@@ -688,6 +714,7 @@ async fn land_outcome<R: Runtime>(
                             status: "aborted",
                             account_id,
                             platform: "douyin".to_owned(),
+                            outcome: None,
                         },
                     );
                     close_login_window(&app);
@@ -709,6 +736,7 @@ async fn land_outcome<R: Runtime>(
                     status: "aborted",
                     account_id,
                     platform: "douyin".to_owned(),
+                    outcome: Some(LOGIN_OUTCOME_USER_CLOSE),
                 },
             );
         }
@@ -734,6 +762,7 @@ async fn land_outcome<R: Runtime>(
                     status: "aborted",
                     account_id,
                     platform: "douyin".to_owned(),
+                    outcome: Some(LOGIN_OUTCOME_TIMEOUT),
                 },
             );
         }
@@ -1051,6 +1080,44 @@ mod tests {
         assert_eq!(LOGIN_COOKIE_KEYS, ["sessionid", "sessionid_ss"]);
     }
 
+    /// P3-5: the event payload's `outcome` serialization contract —
+    /// `None` renders as an absent/null grain (the active arm and the
+    /// store-failure arm both carry no grain), and each grain renders
+    /// as its snake_case string. The store-failure arm itself cannot
+    /// be injected under the mock runtime (the in-memory store's
+    /// writes cannot be made to fail from outside, and the cipher
+    /// constructor consumes the provider before the landing arm), so
+    /// the arm's `outcome: None` is pinned here at the payload
+    /// contract level plus the aborted/timeout arms' own assertions
+    /// above.
+    #[test]
+    fn login_state_event_outcome_serialization() {
+        let active = LoginStateEvent {
+            status: "active",
+            account_id: Some("a-1".to_owned()),
+            platform: "douyin".to_owned(),
+            outcome: None,
+        };
+        let json = serde_json::to_value(&active).expect("serialize");
+        assert_eq!(json["status"], "active");
+        assert!(json["outcome"].is_null());
+
+        for (grain, constant) in [
+            (LOGIN_OUTCOME_TIMEOUT, LOGIN_OUTCOME_TIMEOUT),
+            (LOGIN_OUTCOME_USER_CLOSE, LOGIN_OUTCOME_USER_CLOSE),
+        ] {
+            let event = LoginStateEvent {
+                status: "aborted",
+                account_id: None,
+                platform: "douyin".to_owned(),
+                outcome: Some(constant),
+            };
+            let json = serde_json::to_value(&event).expect("serialize");
+            assert_eq!(json["outcome"], grain);
+            assert_eq!(json["status"], "aborted");
+        }
+    }
+
     // -----------------------------------------------------------------
     // The outcome landing (land_login_outcome) — the mock runtime
     // -----------------------------------------------------------------
@@ -1060,6 +1127,7 @@ mod tests {
     struct LandedEvent {
         status: String,
         account_id: Option<String>,
+        outcome: Option<String>,
     }
 
     /// A mock app whose `account_state_changed` events land in a
@@ -1080,6 +1148,7 @@ mod tests {
                 sink.lock().expect("event sink").push(LandedEvent {
                     status: payload["status"].as_str().unwrap_or_default().to_owned(),
                     account_id: payload["account_id"].as_str().map(str::to_owned),
+                    outcome: payload["outcome"].as_str().map(str::to_owned),
                 });
             }
         });
@@ -1113,12 +1182,15 @@ mod tests {
             emitted[0].account_id.as_deref(),
             Some(rows[0].account_id.as_str())
         );
+        // A landing needs no grain (P3-5: the active arm carries
+        // outcome=None — the page shows the landed card, no notice).
+        assert_eq!(emitted[0].outcome, None);
     }
 
     /// The timed-out outcome (超时 → aborted): the window is closed
     /// (a no-op under the mock runtime — the real window's close is
-    /// the dev run's walk), the event says `aborted`, and **no row**
-    /// exists — 无幽灵账号.
+    /// the dev run's walk), the event says `aborted` with the
+    /// `timeout` outcome grain, and **no row** exists — 无幽灵账号.
     #[tokio::test]
     async fn a_timed_out_login_closes_and_leaves_no_row() {
         let (app, events) = listening_app();
@@ -1136,11 +1208,13 @@ mod tests {
         assert_eq!(emitted.len(), 1);
         assert_eq!(emitted[0].status, "aborted");
         assert_eq!(emitted[0].account_id, None);
+        // The outcome grain the page's timeout copy keys on (U2-A4).
+        assert_eq!(emitted[0].outcome.as_deref(), Some(LOGIN_OUTCOME_TIMEOUT));
     }
 
     /// The abandoned outcome (用户关窗 → aborted, J4-E): the event
-    /// says `aborted` and no row exists — the same no-row contract as
-    /// the timeout arm.
+    /// says `aborted` with the `user_close` outcome grain, and no row
+    /// exists — the same no-row contract as the timeout arm.
     #[tokio::test]
     async fn an_abandoned_login_leaves_no_row() {
         let (app, events) = listening_app();
@@ -1157,6 +1231,11 @@ mod tests {
         let emitted = events.lock().expect("event sink").clone();
         assert_eq!(emitted.len(), 1);
         assert_eq!(emitted[0].status, "aborted");
+        // The outcome grain the page's user-close copy keys on (U2-A4).
+        assert_eq!(
+            emitted[0].outcome.as_deref(),
+            Some(LOGIN_OUTCOME_USER_CLOSE)
+        );
     }
 
     // -----------------------------------------------------------------
@@ -1275,6 +1354,12 @@ mod tests {
         assert_eq!(emitted.len(), 1);
         assert_eq!(emitted[0].status, "aborted");
         assert_eq!(emitted[0].account_id.as_deref(), Some(account_id.as_str()));
+        // P3-5: the re-login lane's abort carries the user_close grain
+        // (the same event contract as the add lane's abort).
+        assert_eq!(
+            emitted[0].outcome.as_deref(),
+            Some(LOGIN_OUTCOME_USER_CLOSE)
+        );
     }
 
     /// The use case's own guard: a row that is not `expired` refuses

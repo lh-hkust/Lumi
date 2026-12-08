@@ -289,11 +289,27 @@
     }
   },
   "accounts": {
-    "add_douyin": "添加账号（抖音）",
+    "add_douyin": "登录抖音账号",
     "multi_note": "同一平台可以添加多个账号，各自独立保存登录态。",
     "relogin": "重新登录",
     "relogin_note": "登录已失效，重新登录后恢复使用",
-    "window_open": "登录窗口已打开，请在其中完成登录；关闭窗口即放弃登录。",
+    "backup_entry": {
+      "note": "登录窗口打不开或扫码不可用？",
+      "link": "使用备用方式（粘贴 Cookie）"
+    },
+    "login_waiting": {
+      "title": "已打开抖音登录窗口",
+      "hint": "请在弹出窗口中扫码，或用手机号登录；完成后自动返回本页。",
+      "deadline": "请在 10 分钟内完成登录，超时将自动结束。",
+      "reopen": "重新打开登录窗口"
+    },
+    "login_notice": {
+      "title": "本次登录未完成",
+      "reason_timeout": "登录超时：窗口已关闭，未检测到登录成功。可重新打开登录窗口再试。",
+      "reason_user_close": "登录窗口被关闭，未完成登录。可重新打开登录窗口再试。",
+      "retry": "重新打开登录窗口",
+      "dismiss_aria": "关闭提示"
+    },
     "empty": {
       "title": "还没有账号",
       "guidance": "添加一个账号，解锁“我的点赞/收藏夹”归档。"
@@ -329,13 +345,18 @@
       "delete_failed": "操作未完成，请重试。",
       "relogin_invalid": "该账号当前无需重新登录（添加账号可登录新账号）"
     },
-    "add_paste": "粘贴 Cookie",
     "placeholder": {
       "hint": "等待你在登录窗口完成登录……"
     },
     "paste": {
-      "title": "粘贴 Cookie 登录",
+      "title": "备用方式：粘贴 Cookie 登录",
       "description": "粘贴浏览器 F12 中复制的 Cookie 请求头（形如 sessionid=…; ttwid=…），验证通过后自动添加账号。",
+      "guidance": {
+        "title": "何时使用 / 如何获取 / 安全说明",
+        "when": "适用场景：登录窗口打不开、或扫码/手机号登录不可用时使用。",
+        "how": "如何获取：1) 在电脑浏览器登录 www.douyin.com；2) 按 F12 打开开发者工具 →「网络」标签，刷新页面后点任意请求；3) 在「请求标头」里找到 cookie 一行，完整复制。",
+        "security": "安全提示：Cookie 等同于账号密码，请勿泄露给他人；粘贴后仅加密保存在本机。"
+      },
       "aria": "Cookie 请求头",
       "placeholder": "Cookie: sessionid=…; ttwid=…",
       "submit": "验证并添加",

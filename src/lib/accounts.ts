@@ -30,11 +30,19 @@ export interface AccountRecord {
   last_used_at: string | null;
 }
 
-/** The login flow's state event: `active` (landed) or `aborted`. */
+/**
+ * The login flow's state event: `active` (landed) or `aborted` (given
+ * up). On `aborted`, `outcome` carries the finer grain the page's
+ * feedback copy keys on — `"timeout"` (the deadline closed the window)
+ * or `"user_close"` (the user closed it); `null` on `active` and on
+ * the store-failure arm (the generic incomplete copy). Presentation
+ * only — the state machine's `aborted` semantics are unchanged.
+ */
 export interface LoginStateEvent {
   status: "active" | "aborted";
   account_id: string | null;
   platform: string;
+  outcome: "timeout" | "user_close" | null;
 }
 
 /**
