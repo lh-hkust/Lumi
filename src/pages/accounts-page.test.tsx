@@ -52,7 +52,7 @@ vi.mock("react-router", async (importOriginal) => {
 // `accounts-state.test.ts` covers the transitions (U2-A4's
 // timeout/user-close split asserts there).
 
-import { AccountsPage } from "@/pages/accounts-page";
+import { AccountsPage, AccountCard } from "@/pages/accounts-page";
 
 /** Renders the page to static HTML (the SSR smoke pattern). */
 function renderPage(): string {
@@ -233,5 +233,123 @@ describe("U2-A5 (guard): the accounts state machine still holds list-bearing row
     });
     expect(state.accounts).toHaveLength(1);
     expect(state.accounts[0].status).toBe("active");
+  });
+});
+
+// The T U.7 component tests (U7V-A1/A2): the AccountCard rendered
+// directly (the U2 sub-component precedent — the page's own export
+// surface) with its full prop set, asserting the delete entry's icon
+// form and the expired card's entry-weight hierarchy. The card's
+// copy assertions run against the shipped zh-CN resources (the
+// locale-reference pattern this suite uses) so the assertions and
+// the UI stay in lockstep.
+
+/** Renders one AccountCard with the page's full prop wiring (SSR smoke). */
+function renderCard(account: AccountRecord): string {
+  const noop = () => undefined;
+  const html = renderToString(
+    createElement(AccountCard, {
+      account,
+      reloginBusy: false,
+      editing: null,
+      onDraftChange: noop,
+      onCommit: noop,
+      onCancel: noop,
+      onStartEdit: noop,
+      onRequestDelete: noop,
+      onRequestRelogin: noop,
+      onArchiveMy: noop,
+      onOpenFollowing: noop,
+    }),
+  );
+  return html;
+}
+
+/** The full `<button …>…</button>` element carrying the given data hook. */
+function buttonElement(html: string, hook: string): string {
+  const match = html.match(new RegExp(`<button[^>]*${hook}[^>]*>[\\s\\S]*?</button>`));
+  if (!match) throw new Error(`no button element carries ${hook}`);
+  return match[0];
+}
+
+describe("U7V-A1: the delete entry is a quiet icon button (UX-R1-14 demotion)", () => {
+  it("renders the delete entry as an icon button — no text, quiet style, aria-label present", () => {
+    const html = renderCard(fixtureAccount());
+
+    // The hook survives the demotion (the drives/tests contract).
+    expect(html).toContain('data-account-delete="a-1"');
+
+    // The entry's own element: the pencil-button quiet pattern
+    // (muted foreground + foreground hover), carrying the aria-label
+    // and the title from the new locale key.
+    const deleteButton = buttonElement(html, "data-account-delete");
+    expect(deleteButton).toContain(`aria-label="${zhCN.accounts.delete.aria}"`); // i18n-check-disable-line — attr-value template over the locale resource, no literal copy
+    expect(deleteButton).toContain(`title="${zhCN.accounts.delete.aria}"`); // i18n-check-disable-line — attr-value template over the locale resource, no literal copy
+    expect(deleteButton).toContain("text-muted-foreground");
+    expect(deleteButton).toContain("hover:text-foreground");
+
+    // Icon form: the button's entire content is exactly the trash
+    // icon (one svg, no text node) — the confirm copy belongs to the
+    // IA-05 dialog, never to the card entry. (The aria-label itself
+    // contains the locale verb, so the no-copy claim is scoped to
+    // the element's content, not the raw string scan.)
+    const deleteContent = deleteButton
+      .replace(/^<button[^>]*>/, "")
+      .replace(/<\/button>$/, "");
+    expect(deleteContent).toMatch(/^<svg[\s\S]*<\/svg>$/);
+
+    // Not a danger-solid button: the destructive fill class is gone
+    // from the entry (the demotion's core claim).
+    expect(deleteButton).not.toContain("bg-destructive");
+  });
+
+  it("the delete aria key ships in both locales (the i18n parity pin)", async () => {
+    const enUS = (await import("@/locales/en-US.json")).default;
+    expect(typeof zhCN.accounts.delete.aria).toBe("string");
+    expect(zhCN.accounts.delete.aria.length).toBeGreaterThan(1);
+    expect(typeof enUS.accounts.delete.aria).toBe("string");
+    expect(enUS.accounts.delete.aria.length).toBeGreaterThan(1);
+    // The confirm key stays shipped (the IA-05 dialog keeps it).
+    expect(typeof zhCN.accounts.delete.confirm).toBe("string");
+    expect(typeof enUS.accounts.delete.confirm).toBe("string");
+  });
+});
+
+describe("U7V-A2: the expired card's recovery outweighs its delete", () => {
+  it("renders the solid re-login button beside the quiet delete icon (recovery > delete)", () => {
+    const expired = { ...fixtureAccount(), status: "expired" as const };
+    const html = renderCard(expired);
+
+    // Both entries coexist on the expired card — the recovery lane
+    // and the delete lane, one each.
+    expect(html).toContain('data-account-relogin="a-1"');
+    expect((html.match(/data-account-relogin/g) ?? []).length).toBe(1);
+    expect((html.match(/data-account-delete/g) ?? []).length).toBe(1);
+
+    // The weight hierarchy: the re-login entry keeps the solid
+    // primary fill (the heavier visual weight)...
+    const reloginButton = buttonElement(html, "data-account-relogin");
+    expect(reloginButton).toContain("bg-primary");
+    expect(reloginButton).toContain(zhCN.accounts.relogin);
+
+    // ...while the delete entry is the quiet icon form (no fill, no
+    // danger, no copy) — the recovery outweighs it by construction.
+    const deleteButton = buttonElement(html, "data-account-delete");
+    expect(deleteButton).toContain("text-muted-foreground");
+    expect(deleteButton).not.toContain("bg-primary");
+    expect(deleteButton).not.toContain("bg-destructive");
+    const deleteContent = deleteButton
+      .replace(/^<button[^>]*>/, "")
+      .replace(/<\/button>$/, "");
+    expect(deleteContent).toMatch(/^<svg[\s\S]*<\/svg>$/);
+  });
+
+  it("the active card shows the delete icon entry and no recovery entry", () => {
+    const html = renderCard(fixtureAccount());
+
+    // The healthy card: the quiet delete entry is present, the
+    // recovery entry does not render (only the expired lane has it).
+    expect(html).toContain('data-account-delete="a-1"');
+    expect(html).not.toContain("data-account-relogin");
   });
 });

@@ -718,8 +718,12 @@ function LoginPlaceholderCard() {
 /** One account card: platform badge, label (inline edit), status, audit.
  * An expired card carries the FR-AC-06-A2 re-login entry — the recovery
  * lane that transitions the existing row back to active (the add
- * entries land a *new* row instead; T 3.2's recorded behavior). */
-function AccountCard({
+ * entries land a *new* row instead; T 3.2's recorded behavior).
+ * Exported for the T U.7 component tests (the U2 sub-component
+ * precedent: LoginGuidanceCard / LoginNoticeCard) — the card's own
+ * entry structure (the quiet delete icon vs the solid re-login)
+ * renders deterministically without driving the page's IPC seam. */
+export function AccountCard({
   account,
   reloginBusy,
   editing,
@@ -829,15 +833,21 @@ function AccountCard({
               {t("accounts.relogin")}
             </AppButton>
           ) : null}
-          <AppButton
-            variant="danger"
-            size="sm"
+          {/* T U.7 (UX-R1-14): the delete entry demoted from a resident
+              danger-solid button to a quiet icon entry (the label-edit
+              pencil pattern); the recovery entry above stays the heavier
+              visual weight (hook + IA-05 chain unchanged; the aria-label
+              keeps the entry reachable for screen readers). */}
+          <button
+            type="button"
             onClick={onRequestDelete}
+            aria-label={t("accounts.delete.aria")}
+            title={t("accounts.delete.aria")}
+            className="text-muted-foreground hover:text-foreground shrink-0 rounded p-1"
             data-account-delete={account.account_id}
           >
             <Trash2Icon className="size-3.5" aria-hidden />
-            {t("accounts.delete.confirm")}
-          </AppButton>
+          </button>
         </div>
       </div>
       {/* — the J3 entries (T 3.4 / FR-DL-05/06): archive-my buttons —

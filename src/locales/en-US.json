@@ -330,7 +330,8 @@
       "description": "This removes {{label}}'s login state. This cannot be undone.",
       "affected_title": "{{count}} tasks will be unbound from this account:",
       "affected_fallback": "Task #{{id}}",
-      "confirm": "Delete"
+      "confirm": "Delete",
+      "aria": "Delete this account"
     },
     "audit": {
       "created": "Added {{time}}",
