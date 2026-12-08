@@ -1,14 +1,15 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-LumiCatch pre-commit check chain - full chain (Phase 0 / T 0.8).
+LumiCatch pre-commit check chain - full chain (Phase 0 / T 0.8, audit-r1).
 
 .DESCRIPTION
 PowerShell twin of scripts/check.sh. Order: cargo fmt -> cargo clippy
--> cargo test -> cargo build -> pnpm build -> i18n gate. Every step
-prints a pass/fail line with its duration; any failure stops the chain
-with a non-zero exit. This is the local gate that stands in for CI
-(the "clean clone runs green in one command" acceptance of T 0.8).
+-> cargo test -> cargo build -> pnpm build -> pnpm test -> i18n gate
+-> artifact fake-data gate. Every step prints a pass/fail line with its
+duration; any failure stops the chain with a non-zero exit. This is the
+local gate that stands in for CI (the "clean clone runs green in one
+command" acceptance of T 0.8).
 
 .USAGE
 powershell -ExecutionPolicy Bypass -File scripts/check.ps1
@@ -22,7 +23,9 @@ Split commands (each runnable alone):
         cargo build
     From the repo root:
         pnpm build              (tsc -b && vite build)
+        pnpm test               (vitest run)
         ./scripts/check-i18n.ps1
+        ./scripts/check-artifact.ps1
 
 Prerequisites (checked up front, never installed automatically):
     cargo  - Rust toolchain (this repo pins rustc 1.87; https://rustup.rs)
@@ -111,16 +114,26 @@ $runWeb = {
     pnpm build
     Pop-Location
 }
+$runVitest = {
+    Push-Location $RootDir
+    pnpm test
+    Pop-Location
+}
 $runI18n = {
     & (Join-Path $ScriptDir 'check-i18n.ps1')
 }
+$runArtifact = {
+    & (Join-Path $ScriptDir 'check-artifact.ps1')
+}
 
-Step '1/6' 'cargo fmt --check' $runFmt
-Step '2/6' 'cargo clippy --all-targets -- -D warnings' $runClippy
-Step '3/6' 'cargo test' $runTest
-Step '4/6' 'cargo build' $runBuild
-Step '5/6' 'pnpm build (tsc -b && vite build)' $runWeb
-Step '6/6' './scripts/check-i18n.ps1' $runI18n
+Step '1/8' 'cargo fmt --check' $runFmt
+Step '2/8' 'cargo clippy --all-targets -- -D warnings' $runClippy
+Step '3/8' 'cargo test' $runTest
+Step '4/8' 'cargo build' $runBuild
+Step '5/8' 'pnpm build (tsc -b && vite build)' $runWeb
+Step '6/8' 'pnpm test (vitest run)' $runVitest
+Step '7/8' './scripts/check-i18n.ps1' $runI18n
+Step '8/8' './scripts/check-artifact.ps1' $runArtifact
 
 Write-Host "==> [check] all steps passed"
 exit 0

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { toCommandError } from "@/lib/acquisition";
-import type { TaskRunStats } from "@/lib/tasks";
+import { normalizeTaskRunStats, type TaskRunStats } from "@/lib/tasks";
 
 /**
  * Schedules bindings (T 3.8, FR-SC-07 / J5): typed wrappers over the
@@ -70,6 +70,51 @@ function hasTauriBridge(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+// ---------------------------------------------------------------------------
+// DTO normalizers (defensive against serde drift — trigger ?? default)
+// ---------------------------------------------------------------------------
+
+/** The safe default trigger when the Rust side omits/ nulls it. */
+const DEFAULT_TRIGGER: ScheduleTrigger = { kind: "interval", secs: 0 };
+
+/** Normalizes a raw ScheduleRow — `trigger ?? DEFAULT_TRIGGER` prevents render-time TypeError. */
+export function normalizeScheduleRow(row: unknown): ScheduleRow {
+  const r = (row ?? {}) as Partial<ScheduleRow>;
+  const trigger = (r.trigger ?? {}) as Partial<ScheduleTrigger>;
+  const kind = trigger.kind === "idle" ? "idle" : trigger.kind === "interval" ? "interval" : DEFAULT_TRIGGER.kind;
+  const secs = typeof trigger.secs === "number" ? trigger.secs : DEFAULT_TRIGGER.secs;
+  return {
+    task_id: typeof r.task_id === "number" ? r.task_id : 0,
+    title: typeof r.title === "string" ? r.title : "",
+    mode: r.mode ?? null,
+    platform: r.platform ?? null,
+    state: r.state === "disabled" ? "disabled" : "active",
+    trigger: { kind, secs },
+    next_run_at: r.next_run_at ?? null,
+    has_active_run: r.has_active_run ?? false,
+  };
+}
+
+/**
+ * Normalizes a raw ScheduleRun — `stats` is recursively normalized (6
+ * counters, each `typeof number` guarded) and `state` gets a string
+ * guard (default `"queued"`) so a serde-drift null/undefined never
+ * throws at the render-time `.stats.discovered` dereference in
+ * schedules-list.tsx.
+ */
+export function normalizeScheduleRun(run: unknown): ScheduleRun {
+  const r = (run ?? {}) as Partial<ScheduleRun>;
+  return {
+    run_id: typeof r.run_id === "number" ? r.run_id : 0,
+    state: typeof r.state === "string" ? r.state : "queued",
+    stats: normalizeTaskRunStats(r.stats),
+    failure_code: r.failure_code ?? null,
+    queued_at: typeof r.queued_at === "string" ? r.queued_at : "",
+    started_at: r.started_at ?? null,
+    finished_at: r.finished_at ?? null,
+  };
+}
+
 /**
  * Lists the schedules page's rows: every scheduled task (interval +
  * idle, both states) with its trigger, next-run projection, and
@@ -78,7 +123,8 @@ function hasTauriBridge(): boolean {
 export async function listSchedules(): Promise<ScheduleRow[]> {
   if (!hasTauriBridge()) return [];
   try {
-    return await invoke<ScheduleRow[]>("list_schedules");
+    const rows = await invoke<ScheduleRow[]>("list_schedules");
+    return rows.map(normalizeScheduleRow);
   } catch (error) {
     throw toCommandError(error);
   }
@@ -92,7 +138,8 @@ export async function listSchedules(): Promise<ScheduleRow[]> {
 export async function scheduleRuns(taskId: number): Promise<ScheduleRun[]> {
   if (!hasTauriBridge()) return [];
   try {
-    return await invoke<ScheduleRun[]>("schedule_runs", { taskId });
+    const runs = await invoke<ScheduleRun[]>("schedule_runs", { taskId });
+    return runs.map(normalizeScheduleRun);
   } catch (error) {
     throw toCommandError(error);
   }

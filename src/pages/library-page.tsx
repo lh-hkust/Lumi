@@ -262,23 +262,29 @@ export function LibraryPage() {
     };
     window.addEventListener("paste", onPaste);
 
-    // Dev-only screenshot automation: Ctrl+Shift+P injects a fixture
-    // video URL and triggers the preview flow (the L4 screenshot's
-    // deterministic drive — keyboard simulation is unreliable for
-    // WebView2's Chromium canvas; this shortcut is the deterministic
-    // path). Inert without LUMICATCH_DEV_FIXTURES=1 (the fixture
-    // adapter is not registered).
-    const onDevInject = (event: KeyboardEvent) => {
-      if (event.ctrlKey && event.shiftKey && (event.key === "P" || event.key === "p")) {
-        event.preventDefault();
-        startPreview("https://fixture.local/video/demo");
-      }
-    };
-    window.addEventListener("keydown", onDevInject);
+    let cleanup: (() => void) | null = null;
+    if (import.meta.env.DEV) {
+      // Dev-only screenshot automation: Ctrl+Shift+P injects a fixture
+      // video URL and triggers the preview flow (the L4 screenshot's
+      // deterministic drive — keyboard simulation is unreliable for
+      // WebView2's Chromium canvas; this shortcut is the deterministic
+      // path). Inert without LUMICATCH_DEV_FIXTURES=1 (the fixture
+      // adapter is not registered). The entire handler is DEV-gated so
+      // Vite tree-shakes it — the fixture.local string never enters
+      // the production bundle.
+      const onDevInject = (event: KeyboardEvent) => {
+        if (event.ctrlKey && event.shiftKey && (event.key === "P" || event.key === "p")) {
+          event.preventDefault();
+          startPreview("https://fixture.local/video/demo");
+        }
+      };
+      window.addEventListener("keydown", onDevInject);
+      cleanup = () => window.removeEventListener("keydown", onDevInject);
+    }
 
     return () => {
       window.removeEventListener("paste", onPaste);
-      window.removeEventListener("keydown", onDevInject);
+      if (cleanup) cleanup();
     };
   }, [startPreview]);
 
@@ -292,17 +298,21 @@ export function LibraryPage() {
   // two duplicate run rows in the progress screenshot). The guard
   // fires the effect exactly once per page load, then clears the URL
   // parameter so a future Strict Mode remount finds nothing to do.
+  //
+  // Hash routing: the query params live inside the hash fragment, so
+  // the router's own useSearchParams (not window.location.search) is
+  // the parsed source — the same pattern the focus param uses below.
+  const [searchParams, setSearchParams] = useSearchParams();
   const devAutoFired = useRef(false);
   useEffect(() => {
-    if (typeof window === "undefined" || devAutoFired.current) return;
-    const params = new URLSearchParams(window.location.search);
-    const previewUrl = params.get("preview");
-    const collectUrl = params.get("collect");
+    if (devAutoFired.current) return;
+    const previewUrl = searchParams.get("preview");
+    const collectUrl = searchParams.get("collect");
     if (!previewUrl && !collectUrl) return;
     devAutoFired.current = true;
     // Clear the query param so a Strict Mode remount or a manual
     // refresh does not re-trigger the flow.
-    window.history.replaceState(null, "", window.location.pathname);
+    setSearchParams({}, { replace: true });
     if (previewUrl) {
       startPreview(previewUrl);
     } else if (collectUrl) {
@@ -317,7 +327,8 @@ export function LibraryPage() {
           dispatch({ type: "preview-failed", url: collectUrl, code: error.code ?? "network" });
         });
     }
-  }, [startPreview, startCollect]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   // — the smart-bar focus request (the tasks empty state's button,
   // feedback §3): the task center navigates here with `?focus=bar`
@@ -325,7 +336,6 @@ export function LibraryPage() {
   // effect focuses the bar once and clears the param. The query lives
   // inside the hash (hash routing), so the router's own search
   // params — not window.location.search — are the parsed source.
-  const [searchParams, setSearchParams] = useSearchParams();
   const focusFired = useRef(false);
   useEffect(() => {
     if (focusFired.current || searchParams.get("focus") !== "bar") return;
@@ -342,12 +352,19 @@ export function LibraryPage() {
     const promise = onRunProgress((snapshot) => {
       dispatch({ type: "progress", snapshot });
     });
-    listWorkRuns().then((snapshots) => {
-      if (disposed) return;
-      for (const snapshot of snapshots) {
-        dispatch({ type: "run-snapshot", snapshot });
-      }
-    });
+    listWorkRuns()
+      .then((snapshots) => {
+        if (disposed) return;
+        for (const snapshot of snapshots) {
+          dispatch({ type: "run-snapshot", snapshot });
+        }
+      })
+      .catch((error: { code?: string }) => {
+        if (!disposed) return;
+        // Log the IPC rejection — the progress feed still works; the
+        // retained-run display is best-effort (the empty state is fine).
+        console.warn("[library-page] listWorkRuns failed", error);
+      });
     return () => {
       disposed = true;
       void promise.then((unlisten) => unlisten());

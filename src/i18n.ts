@@ -32,6 +32,20 @@ void i18next.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 });
 
+// Dev-only fixture locale key: the `fixture` platform's display name is
+// injected at runtime only in DEV builds so Vite tree-shakes the string
+// from the production bundle. The static locale JSON keys are managed
+// by others (i18n gate enforces parity — the static keys will be removed
+// separately by the locales owner).
+if (import.meta.env.DEV) {
+  i18next.addResourceBundle("zh-CN", "translation", {
+    library: { browse: { platform: { fixture: "fixture" } } },
+  });
+  i18next.addResourceBundle("en-US", "translation", {
+    library: { browse: { platform: { fixture: "fixture" } } },
+  });
+}
+
 /** True when running inside the Tauri shell (IPC bridge present). */
 function hasTauriBridge(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;

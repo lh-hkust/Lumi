@@ -61,6 +61,9 @@ export interface LibraryBrowseState {
   /** The query generation — stale answers (a late page from a superseded
    * filter/search) are ignored by seq mismatch, like the journey bar. */
   requestSeq: number;
+  /** Whether the last load-more failed — the sentinel stops re-firing
+   * and the retry button surfaces this. */
+  loadMoreError: string | null;
 }
 
 /** The events the page dispatches. */
@@ -80,6 +83,8 @@ export type LibraryBrowseEvent =
       seq: number;
     }
   | { type: "load-failed"; message: string }
+  | { type: "load-more-failed"; message: string }
+  | { type: "load-more-retry" }
   | { type: "entry-created" };
 
 /** The initial state: first screen, grid view, no filters, loading. */
@@ -97,6 +102,7 @@ export function initialBrowseState(): LibraryBrowseState {
     error: null,
     pendingNewEntries: 0,
     requestSeq: 0,
+    loadMoreError: null,
   };
 }
 
@@ -133,6 +139,7 @@ export function browseReducer(
         nextOffset: offset + event.page.entries.length,
         hasMore: offset + event.page.entries.length < event.page.total,
         pendingNewEntries: 0,
+        loadMoreError: null,
       };
     }
     case "page-appended": {
@@ -149,10 +156,23 @@ export function browseReducer(
         total: event.page.total,
         nextOffset,
         hasMore: nextOffset < event.page.total,
+        loadMoreError: null,
       };
     }
     case "load-failed":
       return { ...state, status: "error", error: event.message };
+    case "load-more-failed":
+      // Stop the sentinel from re-firing on every intersection: set
+      // hasMore=false so nextPageQuery returns null. The retry button
+      // dispatches load-more-retry to re-arm the sentinel.
+      return { ...state, hasMore: false, loadMoreError: event.message };
+    case "load-more-retry":
+      // Re-arm the sentinel: hasMore is true again if there are more pages.
+      return {
+        ...state,
+        loadMoreError: null,
+        hasMore: state.nextOffset < state.total,
+      };
     case "entry-created":
       return { ...state, pendingNewEntries: state.pendingNewEntries + 1 };
   }
@@ -232,6 +252,7 @@ function resetResults(state: LibraryBrowseState): LibraryBrowseState {
     nextOffset: 0,
     hasMore: false,
     error: null,
+    loadMoreError: null,
   };
 }
 

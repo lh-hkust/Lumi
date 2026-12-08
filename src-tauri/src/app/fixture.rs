@@ -75,6 +75,30 @@ use crate::platform::{AdapterRegistry, PlatformAdapter};
 /// The fixture platform's id.
 pub const FIXTURE_PLATFORM: PlatformId = PlatformId::new("fixture");
 
+// Compile-time guard: the literal 'fixture' hardcoded in
+// `app::purge_fixture_rows` (mod.rs) must match this platform id's value.
+// If this constant changes, the purge SQL in `app::mod.rs` must be
+// updated too — the purge step runs in release builds where this module
+// does not exist, so it cannot reference this constant directly.
+//
+// `&str == &str` is not const-evaluable, so we compare the raw bytes.
+#[allow(dead_code)] // used only in the const _ assertion below
+const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const _: () = assert!(bytes_eq(FIXTURE_PLATFORM.as_str().as_bytes(), b"fixture"));
+
 /// The fixture link host (not a real DNS name — parse is local, only
 /// the media server is real loopback traffic).
 const FIXTURE_HOST: &str = "https://fixture.local/";

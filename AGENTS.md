@@ -13,13 +13,34 @@ LumiCatch（拾光）：桌面端社交平台作品收藏器。用户粘贴链�
 ## Commands
 
 ```bash
-./scripts/check.sh         # 提交前全量检查（clippy + fmt + test + build）
-./scripts/dev.sh           # 开发模式启动（tauri dev）
-./scripts/build.sh         # 生产构建（NSIS / DMG）
+./scripts/check.sh         # pre-commit full check (8 steps, see below)
+./scripts/dev.sh           # dev mode (tauri dev)
+./scripts/build.sh         # production build (NSIS / DMG)
 ```
 
-> 脚本封装了完整命令链。如需单独执行某一步，脚本内注释了拆分命令。
-> Windows 原生 PowerShell 环境用同名 `.ps1`（行为与 `.sh` 一致）；修改检查链时两套入口须同步更新。
+The check chain is **8 steps** — every step must pass; any failure stops the chain:
+
+1. `cargo fmt --check` — format check
+2. `cargo clippy --all-targets -- -D warnings` — lint
+3. `cargo test` — Rust unit/integration tests
+4. `cargo build` — Rust build
+5. `pnpm build` — frontend build (tsc -b && vite build)
+6. `pnpm test` — frontend tests (vitest run)
+7. i18n gate (`check-i18n.sh`)
+8. artifact fake-data gate (`check-artifact.sh`)
+
+> The script wraps the full chain. Split commands for individual steps are in the script header comments.
+> Windows PowerShell uses the `.ps1` variant (same behavior); both entry points must be kept in sync when the check chain changes.
+
+## Verification evidence
+
+- Any "fixed / verified" claim must bind to **reproducible evidence**: a test name
+  (vitest / `cargo test` output), a screenshot file path, or a command output.
+  **No evidence = not fixed**; the PR is treated as incomplete.
+- `./scripts/check.sh` passing green is a **minimum threshold, not a sufficient
+  condition**. UI changes must attach per-route screenshots that include at
+  least: empty state, normal state, and one **hostile state** (missing DTO field /
+  failed response). Fixture seed states (happy path) do not count as evidence.
 
 ## Design stance
 
@@ -38,6 +59,12 @@ LumiCatch（拾光）：桌面端社交平台作品收藏器。用户粘贴链�
 - Squash 合并后不做完整性断言就清理分支——先跑内容级 diff 断言（分支引入变更 ⊆ 合入内容），再打 `merged/` 标签并删除分支（流程见贡献规范"合并策略"）。
 - 用 `127.0.0.1` 做浏览器测试——本机代理可能拦截，使用 `localhost`。
 - 碰付费/DRM 加密内容——检测到即拒绝下载并提示用户。
+- Dev seeds (`LUMICATCH_DEV_*_SEED`) writing into the real `app_data_dir` — redirect
+  `LUMICATCH_DATA_DIR` to a sandbox directory first.
+- Release artifacts (`dist/` and release binaries) containing `fixture` / `mock` / 样例
+  wording — the artifact fake-data gate must block the release.
+- Closing a user-reported defect without registering an Issue and recording it in
+  CHANGELOG — verbal-only closure is prohibited.
 
 
 ## Go deeper

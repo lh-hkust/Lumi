@@ -103,8 +103,26 @@ export function VirtualScroller({
 
   // The row measurement: heights flow back into the model; a change
   // shifts only the offsets after the row (the suffix recompute).
+  //
+  // Circuit breaker: the ResizeObserver callback bumps `revision`, the
+  // effect re-observes, the observer fires immediately, bumping
+  // `revision` again — a measure→render→measure loop. Two guards:
+  // 1. If a row's measured height hasn't changed, skip the revision
+  //    bump (setMeasuredHeight already returns false for no-change, but
+  //    we also unobserve to stop the observer from re-firing for the
+  //    same stable height).
+  // 2. A revision budget caps the loop: after `REVISION_BUDGET`
+  //    revisions the observer stops bumping (convergence is expected;
+  //    a runaway loop is a bug, not a render path).
+  const revisionCount = useRef(0);
+  const REVISION_BUDGET = 50;
   const win = visibleWindow(model, scrollTop, viewport, overscan);
   useLayoutEffect(() => {
+    // Reset the revision budget for this window membership — the budget
+    // caps revisions per *window* (per start/end/resetKey change), not
+    // across the component's entire lifecycle. Without this reset a long
+    // scroll session would exhaust the budget and stop converging.
+    revisionCount.current = 0;
     const container = containerRef.current;
     if (!container) return;
     const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-vrow]"));
@@ -115,10 +133,22 @@ export function VirtualScroller({
         const element = record.target as HTMLElement;
         const index = Number(element.dataset.vrow);
         if (Number.isInteger(index)) {
-          changed = setMeasuredHeight(modelRef.current, index, element.offsetHeight) || changed;
+          const didChange = setMeasuredHeight(modelRef.current, index, element.offsetHeight);
+          if (didChange) {
+            changed = true;
+          } else {
+            // Height is stable for this row: unobserve to stop the
+            // measure→render→measure feedback (the circuit breaker).
+            observer.unobserve(element);
+          }
         }
       }
-      if (changed) setRevision((value) => value + 1);
+      if (changed) {
+        revisionCount.current += 1;
+        if (revisionCount.current <= REVISION_BUDGET) {
+          setRevision((value) => value + 1);
+        }
+      }
     });
     for (const row of rows) observer.observe(row);
     return () => observer.disconnect();

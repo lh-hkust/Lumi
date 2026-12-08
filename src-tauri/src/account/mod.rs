@@ -39,6 +39,7 @@ pub mod crypto;
 pub mod login;
 pub mod maintenance;
 pub mod manage;
+#[cfg(debug_assertions)]
 pub mod mock_login;
 pub mod paste;
 pub mod probe;

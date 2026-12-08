@@ -221,8 +221,7 @@
       "platform": {
         "douyin": "抖音",
         "tiktok": "TikTok",
-        "wechat": "视频号",
-        "fixture": "fixture"
+        "wechat": "视频号"
       }
     },
     "toast": {

@@ -25,6 +25,65 @@ export interface StoredFile {
   size: number;
 }
 
+// ---------------------------------------------------------------------------
+// DTO normalizers (defensive against serde drift — never throw on missing fields)
+// ---------------------------------------------------------------------------
+
+/** Normalizes a raw StoredFile (Rust serde may omit/ null fields on migration drift). */
+function normalizeFile(file: unknown): StoredFile {
+  const f = (file ?? {}) as Partial<StoredFile>;
+  return {
+    path: typeof f.path === "string" ? f.path : "",
+    size: typeof f.size === "number" ? f.size : 0,
+  };
+}
+
+/** Normalizes a raw LibraryEntryDto — fills missing/ null fields with safe defaults. */
+export function normalizeEntry(entry: unknown): LibraryEntryDto {
+  const e = (entry ?? {}) as Partial<LibraryEntryDto>;
+  return {
+    platform: typeof e.platform === "string" ? e.platform : "",
+    work_id: typeof e.work_id === "string" ? e.work_id : "",
+    author_name: typeof e.author_name === "string" ? e.author_name : "",
+    author_id: e.author_id ?? null,
+    title: e.title ?? null,
+    description: e.description ?? null,
+    published_at: e.published_at ?? null,
+    media_type: typeof e.media_type === "string" ? e.media_type : "video",
+    mode: e.mode ?? null,
+    recorded_at: typeof e.recorded_at === "string" ? e.recorded_at : "",
+    files: Array.isArray(e.files) ? e.files.map(normalizeFile) : [],
+  };
+}
+
+/** Normalizes a raw LibraryPage — the query answer with normalized entries. */
+function normalizePage(page: unknown): LibraryPage {
+  const p = (page ?? {}) as Partial<LibraryPage>;
+  const entries = Array.isArray(p.entries) ? p.entries.map(normalizeEntry) : [];
+  return {
+    entries,
+    total: typeof p.total === "number" ? p.total : entries.length,
+    offset: typeof p.offset === "number" ? p.offset : 0,
+    limit: typeof p.limit === "number" ? p.limit : 0,
+  };
+}
+
+/** Normalizes raw LibraryFacets — the filter dropdowns' options. */
+function normalizeFacets(facets: unknown): LibraryFacets {
+  const f = (facets ?? {}) as Partial<LibraryFacets>;
+  return {
+    platforms: Array.isArray(f.platforms) ? f.platforms.filter((p) => typeof p === "string") : [],
+    authors: Array.isArray(f.authors)
+      ? f.authors
+          .map((a) => (a ?? {}) as Partial<AuthorFacet>)
+          .map((a) => ({
+            author_id: typeof a.author_id === "string" ? a.author_id : "",
+            author_name: typeof a.author_name === "string" ? a.author_name : "",
+          }))
+      : [],
+  };
+}
+
 /** One library entry's browse projection (the card/row data). */
 export interface LibraryEntryDto {
   platform: string;
@@ -110,7 +169,7 @@ function emptyPage(offset: number, limit: number): LibraryPage {
 export async function queryLibrary(query: LibraryQueryDto): Promise<LibraryPage> {
   if (!hasTauriBridge()) return emptyPage(query.offset, query.limit);
   try {
-    return await invoke<LibraryPage>("query_library", { query });
+    return normalizePage(await invoke<LibraryPage>("query_library", { query }));
   } catch (error) {
     throw toCommandError(error);
   }
@@ -119,7 +178,11 @@ export async function queryLibrary(query: LibraryQueryDto): Promise<LibraryPage>
 /** The filter facets: the distinct platforms and authors with entries. */
 export async function libraryFacets(): Promise<LibraryFacets> {
   if (!hasTauriBridge()) return { platforms: [], authors: [] };
-  return invoke<LibraryFacets>("library_facets");
+  try {
+    return normalizeFacets(await invoke<LibraryFacets>("library_facets"));
+  } catch {
+    return { platforms: [], authors: [] };
+  }
 }
 
 /**
@@ -145,25 +208,46 @@ export function onLibraryEntryCreated(
 }
 
 // ---------------------------------------------------------------------------
-// The thumbnail cache (the cover lane)
+// The thumbnail cache (the cover lane) — LRU bounded
 // ---------------------------------------------------------------------------
+
+/** The maximum number of cached cover data URLs (LRU eviction beyond this). */
+const COVER_CACHE_MAX = 200;
 
 /**
  * Path → data URL. Covers are kilobytes and immutable (a registered
  * file never changes), so one fetch per path per session is enough —
  * the virtual list unmounts/remounts rows on scroll and must not
  * re-IPC a cover it already showed.
+ *
+ * Bounded by LRU eviction (COVER_CACHE_MAX=200): long browsing sessions
+ * that scroll past thousands of entries do not accumulate hundreds of
+ * MB of base64 strings in the WebView heap. On set, the oldest entry
+ * is evicted when the cap is exceeded (Map preserves insertion order
+ * in JS, so deleting the first key evicts the oldest).
  */
 const coverCache = new Map<string, string>();
 
 /** The cached data URL, when the path was fetched before. */
 export function cachedCover(path: string): string | null {
-  return coverCache.get(path) ?? null;
+  // Move-to-end on read: recently accessed entries survive eviction.
+  const value = coverCache.get(path);
+  if (value === undefined) return null;
+  coverCache.delete(path);
+  coverCache.set(path, value);
+  return value;
 }
 
 /** Records a fetched file's data URL. */
 export function rememberCover(path: string, dataUrl: string): void {
+  if (coverCache.has(path)) coverCache.delete(path);
   coverCache.set(path, dataUrl);
+  // LRU eviction: drop the oldest entries past the cap.
+  while (coverCache.size > COVER_CACHE_MAX) {
+    const oldest = coverCache.keys().next();
+    if (oldest.done) break;
+    coverCache.delete(oldest.value);
+  }
 }
 
 /**
@@ -207,13 +291,27 @@ export function modeKey(mode: string | null): (typeof MODE_KEYS)[keyof typeof MO
   return MODE_KEYS[mode as keyof typeof MODE_KEYS] ?? null;
 }
 
-/** The known platform codes → display-name locale keys. */
-const PLATFORM_KEYS = {
+/** The known platform codes → display-name locale keys (production set). */
+const PLATFORM_KEYS_PROD = {
+  douyin: "library.browse.platform.douyin",
+  tiktok: "library.browse.platform.tiktok",
+  wechat: "library.browse.platform.wechat",
+} as const;
+
+/** The known platform codes → display-name locale keys (dev set, includes fixture). */
+const PLATFORM_KEYS_DEV = {
   douyin: "library.browse.platform.douyin",
   tiktok: "library.browse.platform.tiktok",
   wechat: "library.browse.platform.wechat",
   fixture: "library.browse.platform.fixture",
 } as const;
+
+/**
+ * The platform key map is DEV-gated: in production, `import.meta.env.DEV`
+ * is statically replaced with `false`, Vite tree-shakes the DEV branch,
+ * and the `fixture` key string never enters the production bundle.
+ */
+const PLATFORM_KEYS = import.meta.env.DEV ? PLATFORM_KEYS_DEV : PLATFORM_KEYS_PROD;
 
 /** The locale key of a platform's display name; `null` for unknown codes. */
 export function platformKey(

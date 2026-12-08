@@ -65,6 +65,7 @@ use url::Url;
 
 use crate::account::cookies::KeyCookies;
 use crate::account::crypto::{AccountCipher, CryptoError, MasterKeyError};
+#[cfg(debug_assertions)]
 use crate::account::mock_login;
 use crate::account::session::{SessionEvent, SessionStatus};
 use crate::account::store::{AccountStore, AccountStoreError, NewAccount, StatusWrite};
@@ -845,6 +846,7 @@ mod tests {
     /// FR-AC-01-A1's detection half: device-only cookies first, then
     /// the mock login page's markers appear — the detector lands on
     /// LoggedIn with the retained key cookies.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn detector_lands_once_the_markers_appear() {
         let source = Arc::new(ScriptedSource::new(vec![
@@ -1021,6 +1023,7 @@ mod tests {
 
     /// FR-AC-01-A1's landing half: the detected set is sealed and
     /// stored as one `active` row; the store holds exactly one account.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn landing_stores_one_active_account() {
         let store = AccountStore::open_in_memory().expect("store");
@@ -1086,6 +1089,7 @@ mod tests {
     /// The landed outcome (the window-scoped `logging_in → active`
     /// edge materialized): one `active` row, one `active` event
     /// carrying the account id.
+    #[cfg(debug_assertions)]
     #[tokio::test]
     async fn landing_the_outcome_stores_and_announces_active() {
         let (app, events) = listening_app();

@@ -272,6 +272,40 @@ export interface FollowingAuthorSelection {
 }
 
 // ---------------------------------------------------------------------------
+// DTO normalizers (defensive against serde drift on the J7 following lane)
+// ---------------------------------------------------------------------------
+
+/** Normalizes a raw AuthorProfile — `nickname ?? ""` prevents render-time TypeError. */
+function normalizeAuthorProfile(profile: unknown): AuthorProfile {
+  const p = (profile ?? {}) as Partial<AuthorProfile>;
+  return {
+    author_id: typeof p.author_id === "string" ? p.author_id : "",
+    nickname: typeof p.nickname === "string" ? p.nickname : "",
+    avatar_url: p.avatar_url ?? null,
+    bio: p.bio ?? null,
+  };
+}
+
+/** Normalizes a raw FollowedAuthor — its profile is normalized; `posts_url ?? ""`. */
+function normalizeFollowedAuthor(author: unknown): FollowedAuthor {
+  const a = (author ?? {}) as Partial<FollowedAuthor>;
+  return {
+    profile: normalizeAuthorProfile(a.profile),
+    posts_url: typeof a.posts_url === "string" ? a.posts_url : "",
+  };
+}
+
+/** Normalizes a raw FollowingPage — every author's profile is defensively filled. */
+function normalizeFollowingPage(page: unknown): FollowingPage {
+  const p = (page ?? {}) as Partial<FollowingPage>;
+  const authors = Array.isArray(p.authors) ? p.authors.map(normalizeFollowedAuthor) : [];
+  return {
+    authors,
+    next_cursor: p.next_cursor ?? null,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
 
@@ -394,7 +428,9 @@ export async function listFollowingPage(
   cursor: string | null,
 ): Promise<FollowingPage> {
   try {
-    return await invoke<FollowingPage>("list_following_page", { accountId, cursor });
+    return normalizeFollowingPage(
+      await invoke<FollowingPage>("list_following_page", { accountId, cursor }),
+    );
   } catch (error) {
     throw toCommandError(error);
   }

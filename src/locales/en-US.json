@@ -221,8 +221,7 @@
       "platform": {
         "douyin": "Douyin",
         "tiktok": "TikTok",
-        "wechat": "Channels",
-        "fixture": "fixture"
+        "wechat": "Channels"
       }
     },
     "toast": {

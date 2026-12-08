@@ -10,6 +10,7 @@
 //! `shell.close_behavior`, FR-SH-02); the exit-guard every quit path
 //! consults lives in [`shutdown`].
 
+#[cfg(debug_assertions)]
 pub mod fixture;
 pub mod logging;
 pub mod shutdown;
@@ -20,6 +21,84 @@ pub mod tray;
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager, Runtime};
+
+/// Resolves the application data directory, honoring the
+/// `LUMICATCH_DATA_DIR` override.
+///
+/// When `LUMICATCH_DATA_DIR` is set, the entire data directory — logs,
+/// library, accounts — is redirected to the given path so dev fixture
+/// seeds never touch the real `app_data_dir`. This is the primary
+/// dev/prod data-isolation gate (audit r1, channel 1).
+///
+/// Without the override, falls back to Tauri's `app_data_dir()` — the
+/// canonical per-identifier path the identifier resolves to.
+pub(crate) fn resolve_data_dir<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+) -> Result<std::path::PathBuf, String> {
+    if let Ok(dir) = std::env::var("LUMICATCH_DATA_DIR") {
+        let path = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&path).map_err(|e| {
+            format!(
+                "failed to create LUMICATCH_DATA_DIR {}: {e}",
+                path.display()
+            )
+        })?;
+        tracing::info!(
+            data_dir = %path.display(),
+            "data directory redirected (LUMICATCH_DATA_DIR override)"
+        );
+        return Ok(path);
+    }
+    app.path()
+        .app_data_dir()
+        .map_err(|error| format!("failed to resolve the application data directory: {error}"))
+}
+
+/// Release-startup idempotent purge: deletes fixture-platform rows from
+/// `library_entry`, `task`, `run_item`, and `account`.
+///
+/// Dev fixture seeds are isolated by `LUMICATCH_DATA_DIR`, but a prior dev
+/// run that shared the real `app_data_dir` may have left fixture rows in
+/// the production database — this sweep removes them on every release
+/// startup so the pollution does not persist or spread.
+///
+/// Idempotent: a no-op when no fixture rows exist (and silent — no log
+/// line is emitted for a zero-count purge). When rows are deleted, the
+/// per-table counts are logged via `tracing::info`.
+pub fn purge_fixture_rows(
+    db: &crate::storage::database::Database,
+) -> Result<(), crate::storage::database::DbError> {
+    db.with_conn(|conn| {
+        // The account table is created lazily by AccountStore, which
+        // may not have run yet at purge time. The other tables are
+        // created by numbered migrations that Database::open already
+        // applied. Creating the account table here is idempotent
+        // (IF NOT EXISTS). The DDL is the same constant AccountStore
+        // uses, so the purge step never drifts from the live schema.
+        conn.execute_batch(crate::account::store::ACCOUNT_DDL)?;
+        // The literal 'fixture' below mirrors `app::fixture::FIXTURE_PLATFORM`'s
+        // value ("fixture"). The fixture module is debug-only
+        // (`#[cfg(debug_assertions)]`), so it cannot be referenced here in
+        // release builds — the value is asserted at compile time in the
+        // fixture module to prevent drift.
+        let library = conn.execute("DELETE FROM library_entry WHERE platform = 'fixture'", [])?;
+        let tasks = conn.execute("DELETE FROM task WHERE platform = 'fixture'", [])?;
+        let items = conn.execute("DELETE FROM run_item WHERE platform = 'fixture'", [])?;
+        let accounts = conn.execute("DELETE FROM account WHERE platform = 'fixture'", [])?;
+        let total = library + tasks + items + accounts;
+        if total > 0 {
+            tracing::info!(
+                library,
+                tasks,
+                items,
+                accounts,
+                total,
+                "fixture-platform rows purged (release startup idempotent cleanup)"
+            );
+        }
+        Ok(())
+    })
+}
 
 /// Build and run the Tauri application shell.
 ///
@@ -209,11 +288,21 @@ fn init_engine_state(
     Box<dyn std::error::Error>,
 > {
     let handle = app.handle();
-    let data_dir = handle
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("failed to resolve the application data directory: {error}"))?;
+    let data_dir = resolve_data_dir(handle)?;
     let db_path = data_dir.join(ENGINE_DB_FILE_NAME);
+
+    // Release-only idempotent purge (audit r1, channel 1): remove any
+    // fixture-platform rows a prior dev run may have left in the real
+    // app_data_dir before LUMICATCH_DATA_DIR isolation existed. Dev builds
+    // never need this (the dev lane is gated out of release, and dev runs
+    // redirect to a sandbox directory); the purge is silent when no rows
+    // match.
+    #[cfg(not(debug_assertions))]
+    {
+        let purge_db = crate::storage::database::Database::open(&db_path)?;
+        purge_fixture_rows(&purge_db)?;
+    }
+
     let default_root = data_dir.join(crate::storage::library::DEFAULT_LIBRARY_DIR_NAME);
 
     let settings = crate::storage::settings::SettingsStore::open(&db_path)?;
@@ -245,6 +334,7 @@ fn init_engine_state(
     // only): a second platform adapter plus a loopback media server
     // driving the real preview/download chains for the L4 screenshots —
     // the platform-plugin extension point used exactly as designed.
+    #[cfg(debug_assertions)]
     if fixture::enabled() {
         let base = tauri::async_runtime::block_on(fixture::start_media_server());
         fixture::register(&mut registry, base.clone());
@@ -265,6 +355,7 @@ fn init_engine_state(
     // webview mounts so the empty browse and the welcome fork are
     // exactly what the detection sees. Same dev-only lane; a no-op
     // once the library or the manifest exists.
+    #[cfg(debug_assertions)]
     if fixture::enabled() {
         if let Ok(requested) = std::env::var("LUMICATCH_DEV_LIBRARY_SEED") {
             if let Ok(count) = requested.trim().parse::<usize>() {
@@ -286,6 +377,10 @@ fn init_engine_state(
     // same way (the scheduler reads the task table and writes only the
     // `next_run_at` projection; every run it starts goes through the
     // engine's `spawn_run`).
+    //
+    // `tasks_for_seed` is only used inside the debug-only fixture seed
+    // block below; prefix with underscore so release builds do not warn.
+    #[allow(unused_variables)]
     let tasks_for_seed = Arc::clone(&tasks);
     let tasks_for_scheduler = Arc::clone(&tasks);
     // T 3.4: the binding source's share — cloned before the engine
@@ -352,6 +447,7 @@ fn init_engine_state(
     // seed must land BEFORE the scheduler starts (the scan is the
     // first evaluation pass; a seed after it would leave the past
     // projection until the next rescan tick).
+    #[cfg(debug_assertions)]
     if fixture::enabled() {
         if let Ok(requested) = std::env::var("LUMICATCH_DEV_TASK_SEED") {
             if let Ok(count) = requested.trim().parse::<usize>() {
@@ -440,10 +536,7 @@ fn init_account_state(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle();
     app.manage(crate::account::LoginWatch::default());
-    let data_dir = handle
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("failed to resolve the application data directory: {error}"))?;
+    let data_dir = resolve_data_dir(handle)?;
     // Option, always managed: a vault failure degrades the account
     // surface (the login command's readable error) instead of taking
     // the app down.
@@ -464,6 +557,7 @@ fn init_account_state(
             // binding source overrides the real one so the seeded
             // accounts (which have no bound tasks) still show the
             // dialog's example list.
+            #[cfg(debug_assertions)]
             if fixture::enabled() {
                 service.bindings = Arc::new(fixture::FixtureAccountBindings);
                 if let Ok(requested) = std::env::var("LUMICATCH_DEV_ACCOUNT_SEED") {

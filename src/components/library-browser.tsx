@@ -170,6 +170,8 @@ export function LibraryBrowser() {
   const loadMore = useCallback(() => {
     if (inFlight.current) return;
     const latest = stateRef.current;
+    // Stop re-firing on a persistent failure — the retry button re-arms.
+    if (latest.loadMoreError) return;
     const query = nextPageQuery(latest);
     if (!query) return;
     inFlight.current = true;
@@ -179,7 +181,7 @@ export function LibraryBrowser() {
       .then((page) => dispatch({ type: "page-appended", page, seq }))
       .catch((error: { code?: string; message?: string }) => {
         dispatch({
-          type: "load-failed",
+          type: "load-more-failed",
           message: `${error.code ?? "unknown"}: ${error.message ?? ""}`,
         });
       })
@@ -466,6 +468,10 @@ export function LibraryBrowser() {
     setColumns((previous) => (previous === next ? previous : next));
   }, []);
 
+  const retryLoadMore = useCallback(() => {
+    dispatch({ type: "load-more-retry" });
+  }, []);
+
   const showSkeleton = state.status === "loading" && state.entries.length === 0;
   const showError = state.status === "error" && state.entries.length === 0;
 
@@ -589,6 +595,17 @@ export function LibraryBrowser() {
                   <LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
                   {t("library.browse.loading_more")}
                 </p>
+              ) : state.loadMoreError ? (
+                <div
+                  className="text-destructive flex items-center gap-2 py-2 text-sm"
+                  role="alert"
+                  data-browse-load-more-error={state.loadMoreError}
+                >
+                  <span>{t("library.browse.load_failed")}</span>
+                  <AppButton variant="outline" size="sm" onClick={retryLoadMore}>
+                    {t("library.browse.retry")}
+                  </AppButton>
+                </div>
               ) : null}
               <div ref={sentinelRef} style={{ height: 1 }} aria-hidden="true" />
             </>

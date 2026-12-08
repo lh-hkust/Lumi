@@ -97,6 +97,33 @@ function commandError(error: unknown, fallbackCode: string): AccountCommandError
   return { code: fallbackCode, message: String(error) } satisfies AccountCommandError;
 }
 
+// ---------------------------------------------------------------------------
+// DTO normalizers (defensive against serde drift — unknown status -> "aborted")
+// ---------------------------------------------------------------------------
+
+/** The set of valid session-status codes. */
+const VALID_STATUSES: ReadonlySet<SessionStatus> = new Set([
+  "logging_in",
+  "active",
+  "expired",
+  "aborted",
+]);
+
+/** Normalizes a raw AccountRecord — an unknown `status` falls back to "aborted". */
+export function normalizeAccountRecord(account: unknown): AccountRecord {
+  const a = (account ?? {}) as Partial<AccountRecord>;
+  const status = a.status && VALID_STATUSES.has(a.status) ? a.status : "aborted";
+  return {
+    account_id: typeof a.account_id === "string" ? a.account_id : "",
+    platform: typeof a.platform === "string" ? a.platform : "",
+    label: typeof a.label === "string" ? a.label : "",
+    status,
+    created_at: typeof a.created_at === "string" ? a.created_at : "",
+    last_validated_at: a.last_validated_at ?? null,
+    last_used_at: a.last_used_at ?? null,
+  };
+}
+
 /**
  * Opens the independent WebView login window (J4 step 1). The command
  * returns once the window is up; outcomes arrive as
@@ -113,7 +140,9 @@ export async function openLoginWindow(): Promise<void> {
 /** Every account row — the accounts page's card list (multi-account). */
 export async function listAccounts(): Promise<AccountRecord[]> {
   if (!hasTauriBridge()) return [];
-  return invoke<AccountRecord[]>("list_accounts");
+  return invoke<AccountRecord[]>("list_accounts").then((accounts) =>
+    accounts.map(normalizeAccountRecord),
+  );
 }
 
 /** Renames one account's label (H1); returns the updated card. */
@@ -122,7 +151,7 @@ export async function renameAccountLabel(accountId: string, label: string): Prom
     return await invoke<AccountRecord>("rename_account_label", {
       accountId,
       label,
-    });
+    }).then(normalizeAccountRecord);
   } catch (error) {
     throw commandError(error, "account_label_invalid");
   }
@@ -154,7 +183,8 @@ export async function deleteAccount(accountId: string): Promise<DeleteOutcome> {
  */
 export async function pasteCookie(text: string): Promise<PasteLoginResult> {
   try {
-    return await invoke<PasteLoginResult>("paste_cookie", { text });
+    const result = await invoke<PasteLoginResult>("paste_cookie", { text });
+    return { ...result, account: normalizeAccountRecord(result.account) };
   } catch (error) {
     throw commandError(error, "account_paste_unverifiable");
   }

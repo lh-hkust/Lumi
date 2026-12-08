@@ -248,7 +248,7 @@ main
 | 自动清理 | 默认保留 30 天，用户可配置 |
 | 敏感信息 | Cookie/Token 自动脱敏（`[REDACTED]`） |
 | Span | 使用 `#[instrument]` 标注函数 span，携带 task_id/item_id 上下文 |
-| UI 层 | React Error Boundary + 统一错误上报，不裸 `console.error` |
+| UI 层 | 每个路由必须有 `errorElement`（React Error Boundary）；不裸 `console.error`；新增页面 PR 必须附一个"坏 payload 不白屏"的组件测试（`*.test.tsx`） |
 | crash 日志 | 有大小上限和自动轮转，不无限增长 |
 
 ### TypeScript / React
@@ -278,9 +278,9 @@ main
 ./scripts/check.ps1         # Windows PowerShell（5.1 与 7 均可）
 ```
 
-脚本先做 preflight（cargo / pnpm / node / node_modules 可用性检测，依赖缺失时报错并给出安装指引），然后按固定顺序执行六步：`cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test` → `cargo build` → `pnpm build`（tsc -b && vite build）→ i18n 门禁（bash 调 `check-i18n.sh`、PowerShell 调 `check-i18n.ps1`，二者都转发到 `check-i18n.mjs`）。`.ps1` 与 `.sh` 行为一一对应，修改检查链时两套入口须同步更新。
+脚本先做 preflight（cargo / pnpm / node / node_modules 可用性检测，依赖缺失时报错并给出安装指引），然后按固定顺序执行八步：`cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test` → `cargo build` → `pnpm build`（tsc -b && vite build）→ `pnpm test`（vitest run）→ i18n 门禁（bash 调 `check-i18n.sh`、PowerShell 调 `check-i18n.ps1`，二者都转发到 `check-i18n.mjs`）→ 制品禁词门禁（`check-artifact.sh`）。`.ps1` 与 `.sh` 行为一一对应，修改检查链时两套入口须同步更新。
 
-每一步输出 pass/fail 与耗时摘要，任一步失败即以非零退出码中止。拆分命令写在脚本头注释中，可单独执行。前端 lint（`pnpm lint`）与格式检查（`pnpm format:check`）尚未纳入链中，提交前请自行执行。
+每一步输出 pass/fail 与耗时摘要，任一步失败即以非零退出码中止。拆分命令写在脚本头注释中，可单独执行。前端 lint（`pnpm lint`）与格式检查（`pnpm format:check`）尚未纳入链中，提交前请自行执行。check.sh 全绿是最低门槛，不是修复证明——详见 [AGENTS.md](../../AGENTS.md) "Verification evidence" 小节。
 
 ### 暂存规则
 
@@ -445,6 +445,7 @@ git add -A
 | 在 main 分支直接提交 | 必须走特性分支 + PR |
 | 用 `127.0.0.1` 做浏览器测试 | 本机代理可能拦截，使用 `localhost` |
 | 丢弃 squash 合并的完整性断言 | 只跑 check.sh 不证明分支内容全进了 main，见"合并策略"第 4 条 |
+| 以 `check.sh` 全绿作为修复证明 | check.sh 是最低门槛，不是充分条件；宣称修复必须绑定可复现证据（测试名/截图/命令输出），无证据=未修复 |
 | 中断的 agent 换人时不留现场快照 | 先 `git diff > 现场存档` 再交接，防止接手者误还原丢工作 |
 
 ---
@@ -502,6 +503,12 @@ git add -A
 - 浏览器测试使用 `localhost`，不用 `127.0.0.1`（本机代理可能拦截 IP 请求）
 - 测试需控制并发度，避免大量重复进程同时启动导致系统过载
 - 每轮缺陷处理后应正确构建和重启服务，再验证
+
+### 组件测试与敌意数据样本（必选）
+
+- **组件测试必选**：新增页面或修改渲染路径的 PR 必须包含组件测试（`*.test.tsx`，jsdom 环境），覆盖至少一个正常态渲染和**一个敌意数据态**（缺字段 DTO / 失败响应 / 空 profile 不白屏）。当前 11 个 vitest 测试全为 state 矩阵，渲染路径 0 覆盖——此为必选补齐项。
+- **敌意样本纳入必选**：敌意数据样本（缺字段 JSON、serde 枚举漂移 payload、空 profile）须与 fixture 种子态分开管理，命名前缀 `hostile-`，放在 `src-tauri/tests/fixtures/` 下。fixture 种子态（happy path）不计入组件测试覆盖证据。
+- **无组件测试 = 未完成**：PR 缺少 `*.test.tsx` 时视为未完成，审查者直接 Request Changes。
 
 ---
 

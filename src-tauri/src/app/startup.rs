@@ -97,10 +97,7 @@ fn init_logging<R: Runtime>(app: &AppHandle<R>) {
 /// blocking pool (see `ui::settings`); this one-shot open plus migration
 /// is the only storage work that happens synchronously.
 fn init_config<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error::Error>> {
-    let data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| format!("failed to resolve the application data directory: {error}"))?;
+    let data_dir = super::resolve_data_dir(app)?;
     fs::create_dir_all(&data_dir).map_err(|error| {
         format!(
             "failed to create the application data directory {}: {error}",

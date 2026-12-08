@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# LumiCatch pre-commit check chain — full chain (Phase 0 / T 0.8).
+# LumiCatch pre-commit check chain — full chain (Phase 0 / T 0.8, audit-r1).
 #
 # Order: cargo fmt → cargo clippy → cargo test → cargo build → pnpm build
-# → i18n gate. Every step prints a pass/fail line with its duration; any
-# failure stops the chain with a non-zero exit. This is the local gate
-# that stands in for CI (the "clean clone runs green in one command"
-# acceptance of T 0.8).
+# → pnpm test → i18n gate → artifact fake-data gate. Every step prints a
+# pass/fail line with its duration; any failure stops the chain with a
+# non-zero exit. This is the local gate that stands in for CI (the "clean
+# clone runs green in one command" acceptance of T 0.8).
 #
 # Usage:
 #   ./scripts/check.sh
@@ -18,7 +18,9 @@
 #     cargo build
 #   From the repo root:
 #     pnpm build              (tsc -b && vite build)
+#     pnpm test               (vitest run)
 #     ./scripts/check-i18n.sh
+#     ./scripts/check-artifact.sh
 #
 # Prerequisites (checked up front, never installed automatically):
 #   cargo  — Rust toolchain (this repo pins rustc 1.87; https://rustup.rs)
@@ -75,13 +77,17 @@ run_clippy() { (cd "${ROOT_DIR}/src-tauri" && cargo clippy --all-targets -- -D w
 run_test() { (cd "${ROOT_DIR}/src-tauri" && cargo test); }
 run_build() { (cd "${ROOT_DIR}/src-tauri" && cargo build); }
 run_web() { (cd "${ROOT_DIR}" && pnpm build); }
+run_vitest() { (cd "${ROOT_DIR}" && pnpm test); }
 run_i18n() { "${SCRIPT_DIR}/check-i18n.sh"; }
+run_artifact() { "${SCRIPT_DIR}/check-artifact.sh"; }
 
-step "1/6" "cargo fmt --check" run_fmt
-step "2/6" "cargo clippy --all-targets -- -D warnings" run_clippy
-step "3/6" "cargo test" run_test
-step "4/6" "cargo build" run_build
-step "5/6" "pnpm build (tsc -b && vite build)" run_web
-step "6/6" "./scripts/check-i18n.sh" run_i18n
+step "1/8" "cargo fmt --check" run_fmt
+step "2/8" "cargo clippy --all-targets -- -D warnings" run_clippy
+step "3/8" "cargo test" run_test
+step "4/8" "cargo build" run_build
+step "5/8" "pnpm build (tsc -b && vite build)" run_web
+step "6/8" "pnpm test (vitest run)" run_vitest
+step "7/8" "./scripts/check-i18n.sh" run_i18n
+step "8/8" "./scripts/check-artifact.sh" run_artifact
 
 echo "==> [check] all steps passed"

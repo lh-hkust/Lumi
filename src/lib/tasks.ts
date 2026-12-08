@@ -78,6 +78,71 @@ function hasTauriBridge(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
 
+// ---------------------------------------------------------------------------
+// DTO normalizers (defensive against serde drift — work_id ?? "")
+// ---------------------------------------------------------------------------
+
+/** Normalizes a raw TaskItem — `work_id ?? ""` prevents render-time TypeError on .slice(). */
+function normalizeTaskItem(item: unknown): TaskItem {
+  const i = (item ?? {}) as Partial<TaskItem>;
+  return {
+    item_id: typeof i.item_id === "number" ? i.item_id : 0,
+    run_id: typeof i.run_id === "number" ? i.run_id : 0,
+    platform: typeof i.platform === "string" ? i.platform : "",
+    work_id: typeof i.work_id === "string" ? i.work_id : "",
+    state: typeof i.state === "string" ? i.state : "pending",
+    attempt_count: typeof i.attempt_count === "number" ? i.attempt_count : 0,
+    failure_code: i.failure_code ?? null,
+  };
+}
+
+/**
+ * Normalizes a raw TaskRunStats — every counter is a `typeof number`
+ * guard so a null/undefined `stats` object (serde drift) never throws
+ * at the render-time `.discovered` dereference in tasks-center.tsx.
+ */
+export function normalizeTaskRunStats(stats: unknown): TaskRunStats {
+  const s = (stats ?? {}) as Partial<TaskRunStats>;
+  return {
+    discovered: typeof s.discovered === "number" ? s.discovered : 0,
+    completed: typeof s.completed === "number" ? s.completed : 0,
+    skipped: typeof s.skipped === "number" ? s.skipped : 0,
+    failed: typeof s.failed === "number" ? s.failed : 0,
+    rejected: typeof s.rejected === "number" ? s.rejected : 0,
+    retries: typeof s.retries === "number" ? s.retries : 0,
+  };
+}
+
+/**
+ * Normalizes a raw TaskRunRow — recursively normalizes `stats` (6
+ * counters, each `typeof number` guarded) and degrades `live` to
+ * `null` when it is not a well-formed phase object. Applied in
+ * `listTaskRuns` and `getTaskRun` so the page never receives a row
+ * whose `.stats` is null/undefined (the render-time TypeError source).
+ */
+export function normalizeTaskRunRow(row: unknown): TaskRunRow {
+  const r = (row ?? {}) as Partial<TaskRunRow>;
+  const live = r.live;
+  return {
+    run_id: typeof r.run_id === "number" ? r.run_id : 0,
+    task_id: typeof r.task_id === "number" ? r.task_id : 0,
+    title: typeof r.title === "string" ? r.title : "",
+    mode: r.mode ?? null,
+    platform: r.platform ?? null,
+    account_id: r.account_id ?? null,
+    state: typeof r.state === "string" ? r.state : "queued",
+    stats: normalizeTaskRunStats(r.stats),
+    live:
+      live !== null && typeof live === "object" && typeof (live as { phase?: unknown }).phase === "string"
+        ? (live as WorkStatus)
+        : null,
+    failure_code: r.failure_code ?? null,
+    queued_at: typeof r.queued_at === "string" ? r.queued_at : "",
+    started_at: r.started_at ?? null,
+    finished_at: r.finished_at ?? null,
+  };
+}
+
 /**
  * Lists the task center's run rows: every run, newest first, joined
  * with its task's display facts and the hub's live phase. The page
@@ -86,7 +151,8 @@ function hasTauriBridge(): boolean {
 export async function listTaskRuns(): Promise<TaskRunRow[]> {
   if (!hasTauriBridge()) return [];
   try {
-    return await invoke<TaskRunRow[]>("list_task_runs");
+    const rows = await invoke<TaskRunRow[]>("list_task_runs");
+    return rows.map(normalizeTaskRunRow);
   } catch (error) {
     throw toCommandError(error);
   }
@@ -100,7 +166,8 @@ export async function listTaskRuns(): Promise<TaskRunRow[]> {
 export async function getTaskRun(runId: number): Promise<TaskRunRow | null> {
   if (!hasTauriBridge()) return null;
   try {
-    return await invoke<TaskRunRow | null>("get_task_run", { runId });
+    const row = await invoke<TaskRunRow | null>("get_task_run", { runId });
+    return row === null ? null : normalizeTaskRunRow(row);
   } catch (error) {
     throw toCommandError(error);
   }
@@ -110,7 +177,8 @@ export async function getTaskRun(runId: number): Promise<TaskRunRow | null> {
 export async function taskRunItems(runId: number): Promise<TaskItem[]> {
   if (!hasTauriBridge()) return [];
   try {
-    return await invoke<TaskItem[]>("task_run_items", { runId });
+    const items = await invoke<TaskItem[]>("task_run_items", { runId });
+    return items.map(normalizeTaskItem);
   } catch (error) {
     throw toCommandError(error);
   }

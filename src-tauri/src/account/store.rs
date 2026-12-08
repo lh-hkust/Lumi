@@ -45,7 +45,7 @@ use crate::storage::database::{Database, DbError};
 
 /// The account context's own DDL (see the module docs for why it is
 /// not a numbered `storage` migration).
-const ACCOUNT_DDL: &str = "
+pub(crate) const ACCOUNT_DDL: &str = "
 CREATE TABLE IF NOT EXISTS account (
     account_id        TEXT PRIMARY KEY,
     platform          TEXT NOT NULL,

@@ -247,7 +247,7 @@ fn bootstrap_file_logging<R: Runtime>(
 /// not create the directory; `None` only when the data dir itself cannot be
 /// resolved (the degraded-boot condition).
 pub(crate) fn resolve_logs_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    let data_dir = app.path().app_data_dir().ok()?;
+    let data_dir = super::resolve_data_dir(app).ok()?;
     Some(data_dir.join(LOGS_DIR_NAME))
 }
 

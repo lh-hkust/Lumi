@@ -1133,7 +1133,10 @@ mod tests {
     use super::*;
 
     fn base() -> Instant {
-        Instant::from_std(std::time::Instant::now())
+        // Add a day of headroom so that subtracting hours of intervals
+        // never underflows the monotonic clock on fresh-boot / container
+        // hosts where the uptime is shorter than the test's lookback.
+        Instant::from_std(std::time::Instant::now() + Duration::from_secs(86400))
     }
 
     fn run_facts(active: bool, anchor: Instant) -> RunFacts {

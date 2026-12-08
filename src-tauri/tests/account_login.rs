@@ -23,6 +23,13 @@
 //! test would pollute machine state; the vault provider stays thin and
 //! is verified by the dev run).
 
+// In release test builds (cargo test --release) debug_assertions is OFF,
+// so mock_login (which is #[cfg(debug_assertions)]) does not exist. The
+// mock-login tests below are gated with #[cfg(debug_assertions)], and the
+// helper items they use become dead code in release — this allow keeps
+// clippy clean without masking issues in debug builds.
+#![cfg_attr(not(debug_assertions), allow(unused_imports, dead_code))]
+
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -37,6 +44,7 @@ use lumicatch_lib::account::crypto::{AccountCipher, StaticKeyProvider};
 use lumicatch_lib::account::login::{
     complete_login, detect_login, CookieSource, LoginDetection, LoginError, POLL_TIMEOUT,
 };
+#[cfg(debug_assertions)]
 use lumicatch_lib::account::mock_login;
 use lumicatch_lib::account::store::AccountStore;
 use lumicatch_lib::utils::redact::RedactingMakeWriter;
@@ -141,6 +149,7 @@ impl CookieSource for AbandoningSource {
 /// with ciphertext (never plaintext) in the row.
 #[allow(clippy::await_holding_lock)] // the serialization guard is
 /// held across the test body on purpose — see SERIALIZE's docs
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn fr_ac_01_a1_mock_page_login_lands_active() {
     let _serial = SERIALIZE.lock().expect("the serialization lock");
@@ -282,6 +291,7 @@ impl Write for SharedBuffer {
 /// `Cookie:` line into `[REDACTED]`.
 #[allow(clippy::await_holding_lock)] // the serialization guard is
 /// held across the test body on purpose — see SERIALIZE's docs
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn fr_ac_01_n1_logs_never_carry_cookie_plaintext() {
     let _serial = SERIALIZE.lock().expect("the serialization lock");
