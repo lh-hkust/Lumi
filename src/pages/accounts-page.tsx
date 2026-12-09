@@ -428,14 +428,17 @@ export function AccountsPage() {
         </button>
       </p>
 
-      {/* T U.2 point 3: the last flow's one-shot unfinished notice —
-          an inline feedback card (with the retry entry), never a
-          modal. The outcome grain picks the reason line. */}
+      {/* T U.2 point 3 / T U.9 point 2: the last flow's one-shot
+          unfinished notice — an inline feedback card (with the retry
+          entry), never a modal. The outcome grain picks the reason
+          line; the unreachable grain renders the error face with the
+          backup-method entry (open the paste-Cookie dialog). */}
       {state.loginNotice ? (
         <LoginNoticeCard
           notice={state.loginNotice}
           onRetry={handleAdd}
           onDismiss={() => dispatch({ type: "login_notice_dismissed" })}
+          onUseBackup={() => dispatch({ type: "paste_dialog_opened" })}
         />
       ) : null}
 
@@ -646,21 +649,42 @@ export function LoginGuidanceCard({ onReopen }: { onReopen: () => void }) {
  * keyed on the outcome grain, and the retry entry. Rendered once
  * after the window closed (timeout or user-close); a new attempt or
  * the notice's own dismissal clears it. Never a modal — a quiet
- * inline card. */
+ * inline card.
+ *
+ * T U.9 point 2: the `unreachable` grain renders the notice's error
+ * face — the same card shape with the error title/reason copy and
+ * TWO recovery entries: the retry (reopen the login window) and the
+ * backup method (open the paste-Cookie dialog — the degraded lane the
+ * unreachable state is exactly the use case for). The error face stays
+ * this one component (not a separate card): the notice is already the
+ * page's inline non-modal feedback surface, its lifecycle (one-shot,
+ * dismissed, replaced by the next flow) is outcome-agnostic, and only
+ * the copy + the second entry differ — a new component would fork the
+ * lifecycle rules for no state-machine gain. */
 export function LoginNoticeCard({
   notice,
   onRetry,
   onDismiss,
+  onUseBackup,
 }: {
   notice: LoginOutcomeNotice;
   onRetry: () => void;
   onDismiss: () => void;
+  /** T U.9: the unreachable face's second entry — open the paste-Cookie
+   * dialog (the backup lane's degraded recovery). */
+  onUseBackup: () => void;
 }) {
   const { t } = useTranslation();
   const reasonKey =
     notice === "timeout"
       ? "accounts.login_notice.reason_timeout"
-      : "accounts.login_notice.reason_user_close";
+      : notice === "user_close"
+        ? "accounts.login_notice.reason_user_close"
+        : "accounts.login_notice.reason_unreachable";
+  const titleKey =
+    notice === "unreachable"
+      ? "accounts.login_notice.unreachable_title"
+      : "accounts.login_notice.title";
   return (
     <div
       data-login-notice={notice}
@@ -668,7 +692,7 @@ export function LoginNoticeCard({
       className="bg-secondary/40 flex flex-col gap-1.5 rounded-lg border p-4"
     >
       <div className="flex items-center justify-between gap-3">
-        <p className="text-sm font-medium">{t("accounts.login_notice.title")}</p>
+        <p className="text-sm font-medium">{t(titleKey)}</p>
         <button
           type="button"
           className="text-muted-foreground hover:text-foreground rounded p-1"
@@ -684,6 +708,16 @@ export function LoginNoticeCard({
         <AppButton size="sm" onClick={onRetry} data-login-notice-retry>
           {t("accounts.login_notice.retry")}
         </AppButton>
+        {notice === "unreachable" ? (
+          <AppButton
+            size="sm"
+            variant="secondary"
+            onClick={onUseBackup}
+            data-login-notice-backup
+          >
+            {t("accounts.login_notice.use_backup")}
+          </AppButton>
+        ) : null}
       </div>
     </div>
   );

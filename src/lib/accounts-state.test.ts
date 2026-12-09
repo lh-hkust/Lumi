@@ -247,6 +247,57 @@ describe("the unfinished notice (T U.2 point 3 / U2-A4)", () => {
     expect(state.loginNotice).toBe("user_close");
   });
 
+  // U9-A3's reducer half: the unreachable grain rides the same
+  // notice lane — the page's error face (retry + backup entries)
+  // renders from this notice value.
+  it("an unreachable login leaves the unreachable-grain notice behind (U9-A3)", () => {
+    const state = drive([
+      { type: "accounts_loaded", accounts: [account("a-1")] },
+      { type: "login_window_opened" },
+      { type: "login_flow_ended", status: "aborted", outcome: "unreachable" },
+    ]);
+    expect(state.loginInFlight).toBe(false);
+    expect(state.loginNotice).toBe("unreachable");
+    // No card was added — the unreachable login leaves no row.
+    expect(state.accounts.map((row) => row.account_id)).toEqual(["a-1"]);
+  });
+
+  it("a landed flow clears any stale unreachable notice (the retry entry landed)", () => {
+    const state = drive([
+      { type: "login_window_opened" },
+      { type: "login_flow_ended", status: "aborted", outcome: "unreachable" },
+      { type: "login_window_opened" },
+      { type: "login_flow_ended", status: "active", outcome: null },
+    ]);
+    expect(state.loginNotice).toBeNull();
+  });
+
+  // U9-A4's reducer half: the unreachable notice's retry entry takes
+  // the add lane again — a new attempt replaces the notice and the
+  // guidance card takes the foreground.
+  it("an unreachable notice is replaced by the next attempt (the retry entry runs, U9-A4)", () => {
+    const state = drive([
+      { type: "login_flow_ended", status: "aborted", outcome: "unreachable" },
+      { type: "login_window_opened" },
+    ]);
+    expect(state.loginNotice).toBeNull();
+    expect(state.loginInFlight).toBe(true);
+  });
+
+  // The unreachable face's backup entry: the paste dialog opens from
+  // the notice's own entry (the page dispatches paste_dialog_opened
+  // — the reducer's existing event, reused unchanged).
+  it("the backup-method entry opens the paste dialog over the unreachable notice", () => {
+    const state = drive([
+      { type: "login_flow_ended", status: "aborted", outcome: "unreachable" },
+      { type: "paste_dialog_opened" },
+    ]);
+    expect(state.pasting).toEqual({ draft: "", busy: false, error: null });
+    // The notice stays visible behind the dialog (the user may cancel
+    // the backup method and come back to the retry entry).
+    expect(state.loginNotice).toBe("unreachable");
+  });
+
   it("a landed flow clears any stale notice instead of leaving one", () => {
     const state = drive([
       { type: "login_window_opened" },

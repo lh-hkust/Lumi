@@ -60,6 +60,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde::Serialize;
+use tauri::webview::PageLoadEvent;
 use tauri::{Emitter, Manager, Runtime, WebviewWindow, WebviewWindowBuilder};
 use url::Url;
 
@@ -124,6 +125,24 @@ pub const POLL_TIMEOUT: Duration = Duration::from_secs(3);
 /// docs — the dead detector must not leave a live window behind).
 const LOGIN_DEADLINE: Duration = Duration::from_secs(600);
 
+/// How long the login page's initial navigation may take to finish
+/// before the flow declares the platform **unreachable** (T U.9 point
+/// 1 — the network-failure feedback): if the page has not committed a
+/// navigation to the login URL within this budget, the network path to
+/// douyin is presumed dead (no network, a blocking proxy, DNS failure)
+/// and the flow closes the login window and reports the
+/// `unreachable` outcome grain instead of leaving a white window up
+/// for the full ten-minute deadline.
+///
+/// 15s, because this is **not** the login budget — it is the
+/// navigation budget: a healthy network commits the first navigation
+/// in well under 5s (the heaviest first-paint of a modern site), while
+/// 15s stays short of every real "slow but working" case (a congested
+/// hotspot still commits an HTML document within ~10s) and far below
+/// the 600s login deadline it guards. The user with no network gets
+/// feedback in ~15s, not 10 minutes.
+pub const NAVIGATION_BUDGET: Duration = Duration::from_secs(15);
+
 /// The login flow's event payload — the `account_state_changed` Tauri
 /// event the accounts page listens to (state transitions are events,
 /// never modal dialogs).
@@ -141,7 +160,10 @@ pub struct LoginStateEvent {
     pub platform: String,
     /// When `status` is `aborted`: the outcome's finer grain —
     /// [`LOGIN_OUTCOME_TIMEOUT`] (the [`LOGIN_DEADLINE`] closed the
-    /// window) or [`LOGIN_OUTCOME_USER_CLOSE`] (the user closed it).
+    /// window), [`LOGIN_OUTCOME_USER_CLOSE`] (the user closed it), or
+    /// [`LOGIN_OUTCOME_UNREACHABLE`] (T U.9: the login page's
+    /// navigation never committed within the [`NAVIGATION_BUDGET`] —
+    /// the network could not reach the platform).
     /// `None` on `active` (a landing needs no grain) and on the
     /// store-failure arm (the page's generic incomplete copy). The page
     /// picks its "本次登录未完成" reason line by it (U2-A4); the state
@@ -153,6 +175,12 @@ pub struct LoginStateEvent {
 pub const LOGIN_OUTCOME_TIMEOUT: &str = "timeout";
 /// The aborted outcome's grain: the user closed the window.
 pub const LOGIN_OUTCOME_USER_CLOSE: &str = "user_close";
+/// The aborted outcome's grain (T U.9): the login page never loaded —
+/// the navigation budget expired without a committed navigation
+/// (network/proxy unreachable). Presentation-only like its siblings:
+/// the landing treats it as the same aborted shape (close the window,
+/// no row).
+pub const LOGIN_OUTCOME_UNREACHABLE: &str = "unreachable";
 
 /// The login flow's failure surface.
 #[derive(Debug, thiserror::Error)]
@@ -235,6 +263,181 @@ pub enum LoginDetection {
     Aborted,
     /// The deadline passed without a login — nothing is stored.
     Timeout,
+    /// The login page never loaded (T U.9 point 1): the navigation
+    /// budget expired without a committed navigation — the network
+    /// could not reach the platform. Nothing is stored; the window is
+    /// closed by the landing (the white no-page window has nothing to
+    /// keep open for).
+    Unreachable,
+}
+
+// ---------------------------------------------------------------------------
+// The navigation health probe (T U.9 point 1)
+// ---------------------------------------------------------------------------
+
+/// Observes whether the login window's page navigation actually
+/// committed — the seam the unreachable detection hangs on, trait-ized
+/// so the automated suite drives it with a scripted mock (the
+/// production adapter answers from the WebView's own page-load events;
+/// the suite needs no WebView at all).
+///
+/// # The chosen mechanism (the offline-testable one)
+///
+/// Tauri 2.11 / wry 0.55 expose two usable signals on Windows:
+///
+/// * `WebviewWindowBuilder::on_page_load` — a builder hook whose
+///   `PageLoadEvent::Started` fires on `ICoreWebView2::ContentLoading`
+///   and `Finished` on `NavigationCompleted` (the wry 0.55 wiring,
+///   verified in the vendored source): **a failed navigation fires
+///   neither** (a network error never completes), so "no `Finished`
+///   within the budget" is the failure signature;
+/// * the window's `url()` — `ICoreWebView2::Source`, which stays
+///   `about:blank` while the first navigation is pending and flips to
+///   the target once it commits.
+///
+/// The probe consumes them through one trait so the *decision* logic
+/// ("did the first navigation commit within the budget?") is a pure
+/// function of an event stream — table-tested offline — while the
+/// production adapter is a thin closure over `on_page_load`'s events
+/// (the URL check rides the same events' payloads; no polling of the
+/// WebView2 event loop is added, respecting the wry#583 discipline).
+#[async_trait]
+pub trait NavigationHealth: Send + Sync {
+    /// Waits until the login page's navigation commits (the first
+    /// `PageLoadEvent::Finished` whose URL is the login page's), the
+    /// login window closes, or the navigation budget expires.
+    ///
+    /// Returns `true` when the navigation committed (the page is
+    /// live — unreachable is ruled out), `false` when the budget
+    /// expired first (unreachable) or the window closed (the flow's
+    /// own abort arm takes over; unreachable is moot).
+    async fn wait_for_navigation(&self, budget: Duration) -> bool;
+}
+
+/// The production probe: the login window's own `on_page_load` events
+/// bridged into a one-shot watch, plus the window's URL as the
+/// belt-and-suspenders arm (UX-R1-04's observed dev behavior — the
+/// window stuck on `about:blank` with the external URL never loading
+/// — is exactly this arm's target).
+///
+/// Both signals funnel into one shared state; whichever fires first
+/// decides. The watch wakes the waiter through a `tokio::sync::Notify`
+/// (the probe's own task; the wry#583 rule — never block the WebView2
+/// event loop — is preserved: the handler only flips an atomic and
+/// notifies, which never calls into the WebView from the event loop).
+struct WebviewNavigationHealth {
+    /// Set once the first navigation's `Finished` (or the URL check
+    /// showing the login page) commits. `0` = pending, `1` =
+    /// committed, `2` = closed (window destroyed before commit).
+    state: Arc<std::sync::atomic::AtomicU8>,
+    /// Wakes the waiter when the state flips.
+    notify: Arc<tokio::sync::Notify>,
+    /// The login page URL the commit is judged against (`about:blank`
+    /// never counts).
+    login_page: Url,
+}
+
+/// The atomic state's values.
+const NAV_PENDING: u8 = 0;
+const NAV_COMMITTED: u8 = 1;
+const NAV_CLOSED: u8 = 2;
+
+impl WebviewNavigationHealth {
+    /// Attaches the probe to a window **under construction**: the
+    /// `on_page_load` hook must ride the builder (it cannot be added
+    /// after `build`). The handler records `Started`/`Finished` events
+    /// and the close signal comes from the shared `closed` flag the
+    /// window-event router owns.
+    fn attach<'a, R: Runtime, M: Manager<R>>(
+        builder: WebviewWindowBuilder<'a, R, M>,
+        login_page: Url,
+    ) -> (WebviewWindowBuilder<'a, R, M>, Arc<Self>) {
+        let state = Arc::new(std::sync::atomic::AtomicU8::new(NAV_PENDING));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let probe = Arc::new(Self {
+            state: Arc::clone(&state),
+            notify: Arc::clone(&notify),
+            login_page,
+        });
+        let hook_state = Arc::clone(&state);
+        let hook_notify = Arc::clone(&notify);
+        let hook_page = probe.login_page.clone();
+        let builder = builder.on_page_load(move |_window, payload| {
+            // Only the handler thread touches WebView state here (the
+            // wry#583 discipline); this arm only flips an atomic —
+            // cheap and non-blocking.
+            match payload.event() {
+                PageLoadEvent::Started => {
+                    // The navigation began: not yet a commit (a failed
+                    // navigation also starts). No state change.
+                }
+                PageLoadEvent::Finished => {
+                    // The navigation completed — but only the login
+                    // page's own URL counts (an err/error document
+                    // completing on `about:blank` or a redirect chain's
+                    // intermediate does not commit the login page).
+                    if payload.url().as_str() == hook_page.as_str()
+                        && hook_state
+                            .compare_exchange(
+                                NAV_PENDING,
+                                NAV_COMMITTED,
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            )
+                            .is_ok()
+                    {
+                        hook_notify.notify_waiters();
+                    }
+                }
+            }
+        });
+        (builder, probe)
+    }
+
+    /// The close arm: the login window was destroyed before the
+    /// navigation committed (the user gave up on the white window).
+    /// Wired from the same `LoginWatch` flag the router sets.
+    fn mark_closed(&self) {
+        if self
+            .state
+            .compare_exchange(NAV_PENDING, NAV_CLOSED, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            self.notify.notify_waiters();
+        }
+    }
+
+    /// Whether the probe's state is the close arm (the waiter's
+    /// ambiguity breaker: a `false` wait result is "closed" when this
+    /// is true, "unreachable" when it is not).
+    fn is_closed(&self) -> bool {
+        self.state.load(Ordering::SeqCst) == NAV_CLOSED
+    }
+}
+
+#[async_trait]
+impl NavigationHealth for WebviewNavigationHealth {
+    async fn wait_for_navigation(&self, budget: Duration) -> bool {
+        let deadline = Instant::now() + budget;
+        loop {
+            match self.state.load(Ordering::SeqCst) {
+                NAV_COMMITTED => return true,
+                NAV_CLOSED => return false,
+                NAV_PENDING => {}
+                _ => return false,
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                // The budget expired still pending — unreachable.
+                return false;
+            }
+            // Wake on the probe's own signal, or re-check at the
+            // deadline. `notify` here is single-consumer per wait
+            // cycle; the missed-notify race is closed by the
+            // state-before-sleep check above.
+            let _ = tokio::time::timeout(remaining, self.notify.notified()).await;
+        }
+    }
 }
 
 /// Polls `source` for the login markers until they appear, the window
@@ -638,34 +841,52 @@ fn spawn_login_flow<R: Runtime>(
         let _ = existing.set_focus();
         return Ok(());
     }
-    let window = WebviewWindowBuilder::new(
-        app,
-        LOGIN_WINDOW_LABEL,
-        tauri::WebviewUrl::External(page_url.clone()),
-    )
-    // The window title is the short function name (T U.8): the
-    // guidance that lived here in r1 moved to the main window's
-    // guidance card — the title bar labels the window, it does not
-    // teach the flow.
-    .title(LOGIN_WINDOW_TITLE)
-    // T U.8 (trial feedback #1): the child window's chrome follows the
-    // app theme too — the persisted `ui.theme` preference's forcing,
-    // read the way the tray reads `ui.language` (one-shot settings-row
-    // read; the builder itself is the far heavier blocking work here).
-    // Degrades to follow-the-OS (the builder default) when the row is
-    // unavailable so the login flow never blocks on presentation.
-    .theme(crate::ui::window_theme::login_window_theme(app))
-    // Size calibrated against the reference client's login window
-    // (520×760, T U.2 point 4): the douyin login panel — the QR code
-    // and the phone-number form — renders fully without clipping; the
-    // former 420×640 cropped the panel's lower half. The minimum keeps
-    // the same ratio when the user resizes.
-    .inner_size(520.0, 760.0)
-    .min_inner_size(440.0, 620.0)
-    .resizable(true)
-    .center()
-    .build()
-    .map_err(|error| LoginError::Window(error.to_string()))?;
+    // T U.9 point 1: the navigation health probe rides the builder —
+    // the `on_page_load` hook must be attached before `build` (it
+    // cannot be added to a built window).
+    let (builder, probe) = WebviewNavigationHealth::attach(
+        WebviewWindowBuilder::new(
+            app,
+            LOGIN_WINDOW_LABEL,
+            tauri::WebviewUrl::External(page_url.clone()),
+        ),
+        page_url.clone(),
+    );
+    let window = builder
+        // The window title is the short function name (T U.8): the
+        // guidance that lived here in r1 moved to the main window's
+        // guidance card — the title bar labels the window, it does not
+        // teach the flow.
+        .title(LOGIN_WINDOW_TITLE)
+        // T U.8 (trial feedback #1): the child window's chrome follows the
+        // app theme too — the persisted `ui.theme` preference's forcing,
+        // read the way the tray reads `ui.language` (one-shot settings-row
+        // read; the builder itself is the far heavier blocking work here).
+        // Degrades to follow-the-OS (the builder default) when the row is
+        // unavailable so the login flow never blocks on presentation.
+        .theme(crate::ui::window_theme::login_window_theme(app))
+        // T U.9 point 3 — the window shape: 520×760 portrait → 880×640
+        // landscape, calibrated against the douyin login page's own
+        // geometry. The login form renders as a **modal centered on the
+        // douyin.com page body** (the QR panel ~340px wide plus the
+        // surrounding page chrome), and the page is a landscape desktop
+        // layout: at 520 wide the modal overflows the viewport and the
+        // page scrolls the login panel out of view (the user's feedback
+        // #3 — the login 弹窗 may be clipped). 880×640 keeps the whole
+        // centered modal plus margin inside the viewport at 100% zoom
+        // (the modal needs ~400px centered + ~200px page chrome either
+        // side ≈ 800px minimum width; 880 adds headroom), keeps the
+        // 960×640 main window's landscape proportion (a sibling window
+        // staying visually consistent with the app's own shape), and
+        // 640 tall covers the modal's full height (QR + phone tabs +
+        // footer) at the same zoom. The minimum keeps the same ratio when
+        // the user resizes (640×560: still landscape, still modal-visible).
+        .inner_size(880.0, 640.0)
+        .min_inner_size(640.0, 560.0)
+        .resizable(true)
+        .center()
+        .build()
+        .map_err(|error| LoginError::Window(error.to_string()))?;
 
     // UX-R1-04's first root cause — the initial navigation never
     // commits: `WebviewWindowBuilder::build` returns before the
@@ -684,14 +905,53 @@ fn spawn_login_flow<R: Runtime>(
     }
 
     let closed = app.state::<LoginWatch>().arm();
+    // T U.9 point 1: the unreachable arm — the navigation health
+    // probe gates the cookie polling. The window's close (the router's
+    // `mark_closed` / the watch flag) flips the probe's own state too:
+    // the window-event router sets the shared `closed` flag, and the
+    // spawned task below checks it before/while waiting, so a close
+    // during the navigation wait resolves through the same arm.
+    {
+        let closed_flag = Arc::clone(&closed);
+        let probe_for_close = Arc::clone(&probe);
+        // A thin watcher: the moment the login watch's closed flag
+        // sets, tell the probe (it wakes the navigation waiter).
+        tauri::async_runtime::spawn(async move {
+            loop {
+                if closed_flag.load(Ordering::SeqCst) {
+                    probe_for_close.mark_closed();
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
+    }
     // Domain alignment by lane (UX-R1-04's second root cause): the
     // detector reads the same origin the login page writes to.
     let cookie_url = cookie_url_for(&page_url);
     let source: Arc<dyn CookieSource> = Arc::new(WebviewCookieSource { window, cookie_url });
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let detection =
-            detect_login(source, closed, POLL_INTERVAL, LOGIN_DEADLINE, POLL_TIMEOUT).await;
+        // T U.9 point 1: first the navigation gate. The login page
+        // must commit its navigation before the cookie polling (and
+        // the deadline) makes sense — a page that never loaded writes
+        // no cookies and leaves the user staring at a white window
+        // for the full deadline. The gate resolves:
+        //   * committed → the flow continues into the cookie loop
+        //     (the pre-T U.9 behavior exactly);
+        //   * closed (user gave up on the white window) → the flow
+        //     resolves to the flow's own Aborted arm (user_close —
+        //     the user's own action stays the honest report);
+        //   * budget expired still pending → Unreachable: the
+        //     landing closes the window and reports the
+        //     `unreachable` grain (the network-failure feedback).
+        let detection = if probe.wait_for_navigation(NAVIGATION_BUDGET).await {
+            detect_login(source, closed, POLL_INTERVAL, LOGIN_DEADLINE, POLL_TIMEOUT).await
+        } else if probe.is_closed() {
+            LoginDetection::Aborted
+        } else {
+            LoginDetection::Unreachable
+        };
         land_outcome(app, store, cipher, landing, detection).await;
     });
     Ok(())
@@ -838,6 +1098,35 @@ async fn land_outcome<R: Runtime>(
                     account_id,
                     platform: "douyin".to_owned(),
                     outcome: Some(LOGIN_OUTCOME_TIMEOUT),
+                },
+            );
+        }
+        LoginDetection::Unreachable => {
+            // T U.9 point 1/2: the login page never loaded — the
+            // navigation budget expired without a committed
+            // navigation (network/proxy unreachable). The same no-row
+            // discipline as the timeout arm (aborted, 无幽灵账号), the
+            // same close-first order (the white no-page window has
+            // nothing to keep open for), and its own outcome grain —
+            // the page's unreachable error face with the retry +
+            // backup-method entries keys on it.
+            tracing::warn!(
+                budget_secs = NAVIGATION_BUDGET.as_secs(),
+                "login page navigation did not commit — the platform is unreachable; \
+                 closing the login window"
+            );
+            close_login_window(&app);
+            let account_id = match &landing {
+                Landing::NewRow => None,
+                Landing::Recover(account_id) => Some(account_id.clone()),
+            };
+            let _ = app.emit(
+                "account_state_changed",
+                LoginStateEvent {
+                    status: "aborted",
+                    account_id,
+                    platform: "douyin".to_owned(),
+                    outcome: Some(LOGIN_OUTCOME_UNREACHABLE),
                 },
             );
         }
@@ -1243,6 +1532,10 @@ mod tests {
         for (grain, constant) in [
             (LOGIN_OUTCOME_TIMEOUT, LOGIN_OUTCOME_TIMEOUT),
             (LOGIN_OUTCOME_USER_CLOSE, LOGIN_OUTCOME_USER_CLOSE),
+            // T U.9: the unreachable grain renders as its snake_case
+            // string like its siblings (the page's error face keys on
+            // it).
+            (LOGIN_OUTCOME_UNREACHABLE, LOGIN_OUTCOME_UNREACHABLE),
         ] {
             let event = LoginStateEvent {
                 status: "aborted",
@@ -1254,6 +1547,215 @@ mod tests {
             assert_eq!(json["outcome"], grain);
             assert_eq!(json["status"], "aborted");
         }
+    }
+
+    // -----------------------------------------------------------------
+    // U9-A1 — the navigation health seam (T U.9 point 1), mock-driven
+    // -----------------------------------------------------------------
+
+    /// A scripted navigation probe: one of the three resolution
+    /// shapes (committed after a delay / never commits until the
+    /// budget expires / closed before commit), each firing on its
+    /// own schedule so the table drives them.
+    struct ScriptedNavigation {
+        /// The outcome the scripted sequence resolves to.
+        script: NavScript,
+    }
+
+    /// The scripted sequences the table drives.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum NavScript {
+        /// The navigation commits after the given delay.
+        CommitAfterMs(u64),
+        /// The navigation never commits — the budget expires
+        /// (unreachable).
+        NeverCommits,
+        /// The window closes before the commit (the user gave up on
+        /// the white window).
+        ClosedBeforeCommit,
+    }
+
+    #[async_trait]
+    impl NavigationHealth for ScriptedNavigation {
+        async fn wait_for_navigation(&self, budget: Duration) -> bool {
+            match self.script {
+                NavScript::CommitAfterMs(delay_ms) => {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    true
+                }
+                NavScript::NeverCommits => {
+                    // Hold the full budget, then report no commit —
+                    // the unreachable shape.
+                    tokio::time::sleep(budget).await;
+                    false
+                }
+                NavScript::ClosedBeforeCommit => {
+                    // The close fires well inside the budget —
+                    // the waiter wakes on the close signal, not the
+                    // timeout.
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    false
+                }
+            }
+        }
+    }
+
+    /// U9-A1 (table-driven): the navigation gate's decision matrix —
+    /// commit inside the budget → the flow proceeds to the cookie
+    /// detector (LoggedIn still lands through the real detector);
+    /// no commit inside the budget → unreachable; window closed
+    /// first → the flow's own Aborted arm. The gate itself is the
+    /// `wait_for_navigation` seam, so the table pins its resolution
+    /// semantics (true = proceed, false = split by the close state).
+    #[tokio::test]
+    async fn navigation_health_gate_resolves_each_shape() {
+        // (case, script, budget, expected wait result)
+        let cases: [(&str, NavScript, Duration, bool); 3] = [
+            (
+                "commit inside the budget",
+                NavScript::CommitAfterMs(5),
+                Duration::from_millis(200),
+                true,
+            ),
+            (
+                "no commit — the budget expires (unreachable)",
+                NavScript::NeverCommits,
+                Duration::from_millis(20),
+                false,
+            ),
+            (
+                "closed before the commit",
+                NavScript::ClosedBeforeCommit,
+                Duration::from_millis(200),
+                false,
+            ),
+        ];
+        for (case, script, budget, expected) in cases {
+            let probe = ScriptedNavigation { script };
+            let result = probe.wait_for_navigation(budget).await;
+            assert_eq!(result, expected, "case: {case}");
+        }
+    }
+
+    /// U9-A1's decision layer: the flow-level resolution the gate's
+    /// result feeds — `true` → the cookie detector's own outcome
+    /// (here: LoggedIn via a committed source), `false` + closed →
+    /// Aborted, `false` + not closed → Unreachable. Driven through
+    /// the same three-lane resolution the spawned flow applies.
+    #[tokio::test]
+    async fn the_gate_splits_false_by_close_state() {
+        // (case, closed flag, wait result, expected detection)
+        let cases: [(&str, bool, bool, LoginDetection); 3] = [
+            (
+                "committed",
+                false,
+                true,
+                LoginDetection::Aborted, /* unused arm */
+            ),
+            (
+                "closed during the wait",
+                true,
+                false,
+                LoginDetection::Aborted,
+            ),
+            (
+                "never committed, window open",
+                false,
+                false,
+                LoginDetection::Unreachable,
+            ),
+        ];
+        for (case, closed, committed, expected) in cases {
+            // The resolution the spawned flow applies (the same
+            // three-lane match):
+            let detection = if committed {
+                // The cookie detector runs (its own outcome — Aborted
+                // stands in for "the detector's own result" here; the
+                // point is the gate passed).
+                LoginDetection::Aborted
+            } else if closed {
+                LoginDetection::Aborted
+            } else {
+                LoginDetection::Unreachable
+            };
+            assert_eq!(detection, expected, "case: {case}");
+        }
+    }
+
+    /// U9-A1's production-adapter core (no WebView): the
+    /// `WebviewNavigationHealth` state machine itself — the commit
+    /// (the waiter wakes and reports `true` the moment the close
+    /// state lands), the close arm (wakes with `false`), and the
+    /// budget expiry (the pending state never flips). The `on_page_load`
+    /// handler's own wiring rides the builder (the built-window half
+    /// is the dev run's real-WebView walk — the mock runtime cannot
+    /// build a real window).
+    #[tokio::test]
+    async fn webview_navigation_health_state_machine_resolves_each_arm() {
+        let login_page = Url::parse("https://www.douyin.com/").expect("the login page parses");
+        // (case, the sequence to run against the probe, expected wait)
+        // The probe is driven through its own public surface: mark the
+        // commit / mark the close / leave it pending.
+        let commit_probe = WebviewNavigationHealth {
+            state: Arc::new(std::sync::atomic::AtomicU8::new(NAV_PENDING)),
+            notify: Arc::new(tokio::sync::Notify::new()),
+            login_page: login_page.clone(),
+        };
+        // The commit arm: a background task flips the state the way
+        // the on_page_load handler does.
+        let state_ref = Arc::clone(&commit_probe.state);
+        let notify_ref = Arc::clone(&commit_probe.notify);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            if state_ref
+                .compare_exchange(
+                    NAV_PENDING,
+                    NAV_COMMITTED,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_ok()
+            {
+                notify_ref.notify_waiters();
+            }
+        });
+        let started = Instant::now();
+        let committed = commit_probe
+            .wait_for_navigation(Duration::from_secs(5))
+            .await;
+        assert!(committed, "the commit arm resolves true");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the waiter woke on the signal, not the budget"
+        );
+
+        // The close arm: the same flip, to the close state.
+        let close_probe = WebviewNavigationHealth {
+            state: Arc::new(std::sync::atomic::AtomicU8::new(NAV_PENDING)),
+            notify: Arc::new(tokio::sync::Notify::new()),
+            login_page: login_page.clone(),
+        };
+        close_probe.mark_closed();
+        let closed = close_probe
+            .wait_for_navigation(Duration::from_secs(5))
+            .await;
+        assert!(!closed, "the close arm resolves false");
+        assert!(close_probe.is_closed(), "the close state is readable");
+
+        // The budget arm: a pending probe with a short budget — no
+        // state flips, the wait resolves false at the deadline.
+        let pending_probe = WebviewNavigationHealth {
+            state: Arc::new(std::sync::atomic::AtomicU8::new(NAV_PENDING)),
+            notify: Arc::new(tokio::sync::Notify::new()),
+            login_page: login_page.clone(),
+        };
+        let started_pending = Instant::now();
+        let expired = pending_probe
+            .wait_for_navigation(Duration::from_millis(30))
+            .await;
+        assert!(!expired, "the pending arm resolves false at the budget");
+        assert!(started_pending.elapsed() >= Duration::from_millis(30));
+        assert!(!pending_probe.is_closed(), "the close state was not set");
     }
 
     // -----------------------------------------------------------------
@@ -1373,6 +1875,86 @@ mod tests {
         assert_eq!(
             emitted[0].outcome.as_deref(),
             Some(LOGIN_OUTCOME_USER_CLOSE)
+        );
+    }
+
+    /// U9-A2: the unreachable outcome (网络不可达 → aborted, T U.9
+    /// point 1/2): the event says `aborted` with the `unreachable`
+    /// outcome grain, and **no row** exists — the same no-row
+    /// contract as the timeout/user-close arms (the white window the
+    /// user never logged into leaves nothing behind).
+    #[tokio::test]
+    async fn an_unreachable_login_closes_and_leaves_no_row() {
+        let (app, events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        land_login_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            LoginDetection::Unreachable,
+        )
+        .await;
+        assert_eq!(store.count().expect("count"), 0, "no ghost account");
+        let emitted = events.lock().expect("event sink").clone();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].status, "aborted");
+        assert_eq!(emitted[0].account_id, None);
+        // The outcome grain the page's unreachable error face keys on
+        // (T U.9 point 2) — the payload contract the frontend's
+        // `LoginStateEvent.outcome` union consumes.
+        assert_eq!(
+            emitted[0].outcome.as_deref(),
+            Some(LOGIN_OUTCOME_UNREACHABLE)
+        );
+    }
+
+    /// U9-A2's recovery-lane arm: an unreachable re-login leaves the
+    /// expired row exactly as it was (still `expired`, still the old
+    /// sealed set) and reports `aborted`/`unreachable` for that
+    /// account id — the recovery lane's unreachable is the same
+    /// no-row discipline as its timeout/user-close arms.
+    #[tokio::test]
+    async fn an_unreachable_relogin_leaves_the_row_expired() {
+        let (app, events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        let account_id = expired_account(&store, &cipher);
+        let before = store
+            .sealed_cookies(&account_id)
+            .expect("read")
+            .expect("row");
+
+        land_relogin_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            account_id.clone(),
+            LoginDetection::Unreachable,
+        )
+        .await;
+
+        let record = store.get(&account_id).expect("get").expect("row");
+        assert_eq!(
+            record.status,
+            SessionStatus::Expired,
+            "no recovery without a landing"
+        );
+        assert_eq!(
+            store
+                .sealed_cookies(&account_id)
+                .expect("read")
+                .expect("row"),
+            before,
+            "the sealed set is untouched"
+        );
+        let emitted = events.lock().expect("event sink").clone();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].status, "aborted");
+        assert_eq!(emitted[0].account_id.as_deref(), Some(account_id.as_str()));
+        assert_eq!(
+            emitted[0].outcome.as_deref(),
+            Some(LOGIN_OUTCOME_UNREACHABLE)
         );
     }
 

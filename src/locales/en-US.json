@@ -310,7 +310,10 @@
       "reason_timeout": "The login timed out: the window closed before a successful sign-in was detected. You can reopen the login window and try again.",
       "reason_user_close": "The login window was closed before the login completed. You can reopen the login window and try again.",
       "retry": "Reopen the login window",
-      "dismiss_aria": "Dismiss the notice"
+      "dismiss_aria": "Dismiss the notice",
+      "unreachable_title": "Could not reach Douyin",
+      "reason_unreachable": "The login page failed to load: Douyin is unreachable (check your network or proxy and retry), or use the backup method and paste a Cookie.",
+      "use_backup": "Use the backup method (paste a Cookie)"
     },
     "empty": {
       "title": "No accounts yet",

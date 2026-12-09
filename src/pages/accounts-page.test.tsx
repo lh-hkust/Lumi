@@ -178,6 +178,7 @@ describe("U2-A4: the unfinished notice card — reason lines keyed on the outcom
         notice: "timeout",
         onRetry: () => undefined,
         onDismiss: () => undefined,
+        onUseBackup: () => undefined,
       }),
     );
     expect(html).toContain(zhCN.accounts.login_notice.title);
@@ -194,6 +195,7 @@ describe("U2-A4: the unfinished notice card — reason lines keyed on the outcom
         notice: "user_close",
         onRetry: () => undefined,
         onDismiss: () => undefined,
+        onUseBackup: () => undefined,
       }),
     );
     expect(html).toContain(zhCN.accounts.login_notice.title);
@@ -212,10 +214,121 @@ describe("U2-A4: the unfinished notice card — reason lines keyed on the outcom
         notice: "timeout",
         onRetry: () => undefined,
         onDismiss: () => undefined,
+        onUseBackup: () => undefined,
       }),
     );
     expect(html).toContain('role="status"');
     expect(html).not.toContain('role="dialog"');
+  });
+});
+
+describe("U9-A3: the unreachable error face — error copy + the retry and backup entries", () => {
+  it("renders the unreachable error title, reason line, and BOTH recovery entries", async () => {
+    const { LoginNoticeCard } = await import("@/pages/accounts-page");
+    const html = renderToString(
+      createElement(LoginNoticeCard, {
+        notice: "unreachable",
+        onRetry: () => undefined,
+        onDismiss: () => undefined,
+        onUseBackup: () => undefined,
+      }),
+    );
+    // The error face's own title (not the generic incomplete one) and
+    // the unreachable reason line — pinned against the locale
+    // resources the card renders.
+    expect(html).toContain(zhCN.accounts.login_notice.unreachable_title);
+    expect(html).toContain(zhCN.accounts.login_notice.reason_unreachable);
+    expect(html).not.toContain(zhCN.accounts.login_notice.title);
+    // Both recovery entries: the retry (reopen the login window) and
+    // the backup method (open the paste-Cookie dialog) — the
+    // unreachable state's degraded-lane guidance.
+    expect(html).toContain(zhCN.accounts.login_notice.retry);
+    expect(html).toContain(zhCN.accounts.login_notice.use_backup);
+    expect(html).toContain('data-login-notice="unreachable"');
+    expect(html).toContain("data-login-notice-retry");
+    expect(html).toContain("data-login-notice-backup");
+    // The timeout reason line is absent (the face is the unreachable
+    // one, not a mixed copy).
+    expect(html).not.toContain(zhCN.accounts.login_notice.reason_timeout);
+    expect(html).not.toContain(zhCN.accounts.login_notice.reason_user_close);
+  });
+
+  it("the non-unreachable faces carry NO backup entry (the second entry is the error face's own)", async () => {
+    const { LoginNoticeCard } = await import("@/pages/accounts-page");
+    for (const notice of ["timeout", "user_close"] as const) {
+      const html = renderToString(
+        createElement(LoginNoticeCard, {
+          notice,
+          onRetry: () => undefined,
+          onDismiss: () => undefined,
+          onUseBackup: () => undefined,
+        }),
+      );
+      expect(html).toContain('data-login-notice-retry');
+      expect(html).not.toContain("data-login-notice-backup");
+    }
+  });
+
+  it("the unreachable error face is an inline status region, not a modal", async () => {
+    const { LoginNoticeCard } = await import("@/pages/accounts-page");
+    const html = renderToString(
+      createElement(LoginNoticeCard, {
+        notice: "unreachable",
+        onRetry: () => undefined,
+        onDismiss: () => undefined,
+        onUseBackup: () => undefined,
+      }),
+    );
+    expect(html).toContain('role="status"');
+    expect(html).not.toContain('role="dialog"');
+  });
+
+  it("the unreachable i18n keys ship in both locales (the parity pin)", async () => {
+    const enUS = (await import("@/locales/en-US.json")).default;
+    for (const key of ["unreachable_title", "reason_unreachable", "use_backup"] as const) {
+      expect(typeof zhCN.accounts.login_notice[key]).toBe("string");
+      expect(zhCN.accounts.login_notice[key].length).toBeGreaterThan(4);
+      expect(typeof enUS.accounts.login_notice[key]).toBe("string");
+      expect(enUS.accounts.login_notice[key].length).toBeGreaterThan(4);
+    }
+  });
+});
+
+describe("U9-A4: the network-recovered retry path (reducer-driven)", () => {
+  it("an unreachable flow's ended event, a new attempt, and the retry entry's window-open all ride the same lane", async () => {
+    // The full reducer walk: unreachable notice → retry entry runs
+    // (login_window_opened — the page's own handler for the notice's
+    // retry button) → the network recovered and the flow lands
+    // active → the notice is gone and the landed card arrives with
+    // the refresh.
+    const { accountsReducer, initialAccountsState } = await import("@/lib/accounts-state");
+    const state = accountsReducer(initialAccountsState(), {
+      type: "login_flow_ended",
+      status: "aborted",
+      outcome: "unreachable",
+    });
+    expect(state.loginNotice).toBe("unreachable");
+
+    // The retry entry: the page's handleAdd dispatches
+    // login_window_opened (the same entry the primary CTA drives).
+    const retried = accountsReducer(state, { type: "login_window_opened" });
+    expect(retried.loginInFlight).toBe(true);
+    expect(retried.loginNotice).toBeNull();
+
+    // The network recovered: the flow lands active and the refresh's
+    // accounts_loaded adds the card.
+    const landed = accountsReducer(retried, {
+      type: "login_flow_ended",
+      status: "active",
+      outcome: null,
+    });
+    expect(landed.loginInFlight).toBe(false);
+    expect(landed.loginNotice).toBeNull();
+    const refreshed = accountsReducer(landed, {
+      type: "accounts_loaded",
+      accounts: [fixtureAccount()],
+    });
+    expect(refreshed.accounts).toHaveLength(1);
   });
 });
 

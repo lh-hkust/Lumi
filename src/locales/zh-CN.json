@@ -310,7 +310,10 @@
       "reason_timeout": "登录超时：窗口已关闭，未检测到登录成功。可重新打开登录窗口再试。",
       "reason_user_close": "登录窗口被关闭，未完成登录。可重新打开登录窗口再试。",
       "retry": "重新打开登录窗口",
-      "dismiss_aria": "关闭提示"
+      "dismiss_aria": "关闭提示",
+      "unreachable_title": "无法连接抖音",
+      "reason_unreachable": "登录页加载失败：无法连接抖音（请检查网络或代理后重试），也可使用备用方式粘贴 Cookie。",
+      "use_backup": "使用备用方式（粘贴 Cookie）"
     },
     "empty": {
       "title": "还没有账号",

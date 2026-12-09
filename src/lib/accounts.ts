@@ -33,16 +33,18 @@ export interface AccountRecord {
 /**
  * The login flow's state event: `active` (landed) or `aborted` (given
  * up). On `aborted`, `outcome` carries the finer grain the page's
- * feedback copy keys on — `"timeout"` (the deadline closed the window)
- * or `"user_close"` (the user closed it); `null` on `active` and on
- * the store-failure arm (the generic incomplete copy). Presentation
- * only — the state machine's `aborted` semantics are unchanged.
+ * feedback copy keys on — `"timeout"` (the deadline closed the window),
+ * `"user_close"` (the user closed it), or `"unreachable"` (the login
+ * page never loaded — the network/proxy could not reach the platform,
+ * T U.9 point 2); `null` on `active` and on the store-failure arm (the
+ * generic incomplete copy). Presentation only — the state machine's
+ * `aborted` semantics are unchanged.
  */
 export interface LoginStateEvent {
   status: "active" | "aborted";
   account_id: string | null;
   platform: string;
-  outcome: "timeout" | "user_close" | null;
+  outcome: "timeout" | "user_close" | "unreachable" | null;
 }
 
 /**

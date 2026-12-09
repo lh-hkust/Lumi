@@ -83,8 +83,11 @@ export interface AccountsState {
    * `login_flow_ended` or the entry's own refusal). */
   reloginInFlight: string | null;
   /** The last J4 flow's one-shot incomplete notice (T U.2 point 3):
-   * `"timeout"` (the deadline closed the window) or `"user_close"`
-   * (the user closed it) when the last **add-lane** flow ended
+   * `"timeout"` (the deadline closed the window), `"user_close"`
+   * (the user closed it), or `"unreachable"` (T U.9 point 2 — the
+   * login page never loaded: the network/proxy could not reach the
+   * platform; the notice renders the error face with the retry and
+   * backup-method entries) when the last **add-lane** flow ended
    * `aborted`; `null` when the last flow landed `active`, none ran
    * yet, or the aborted flow belonged to the re-login lane (the
    * expired card's own inline button is that lane's recovery entry —
@@ -96,8 +99,9 @@ export interface AccountsState {
 }
 
 /** The aborted outcome's grain the event carries (see
- * `LoginStateEvent.outcome`) — the notice's own copy keys on it. */
-export type LoginOutcomeNotice = "timeout" | "user_close";
+ * `LoginStateEvent.outcome`) — the notice's own copy keys on it. The
+ * `unreachable` grain (T U.9) renders the notice's error face. */
+export type LoginOutcomeNotice = "timeout" | "user_close" | "unreachable";
 
 /** The initial state (the load's answer arrives as `accounts_loaded`). */
 export function initialAccountsState(): AccountsState {
