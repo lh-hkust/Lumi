@@ -48,6 +48,27 @@ function applyThemeClass(resolved: ResolvedTheme): void {
   document.documentElement.classList.toggle("dark", resolved === "dark");
 }
 
+/**
+ * Mirrors the applied theme onto the native window chrome (T U.8 /
+ * trial feedback #1): dispatches the `sync_window_theme` IPC command
+ * with the *preference* so the title bar follows the same rule the
+ * content does — light/dark force the chrome to match, `system`
+ * un-forces it onto the OS. The command reaches every open window (main
+ * + login), so no chrome drifts out of sync.
+ *
+ * Error-silent by contract: a window-API hiccup must never roll the UI
+ * back — the failure is warned and forgotten (the persistence write
+ * below keeps the same stance).
+ */
+async function syncWindowTheme(theme: SupportedTheme): Promise<void> {
+  if (!hasTauriBridge()) return;
+  try {
+    await invoke("sync_window_theme", { preference: theme });
+  } catch (error) {
+    console.warn("theme: the window chrome sync failed", error);
+  }
+}
+
 let currentTheme: SupportedTheme = DEFAULT_THEME;
 
 export function getCurrentTheme(): SupportedTheme {
@@ -72,6 +93,9 @@ export async function applyPersistedTheme(): Promise<void> {
     if (isSupportedTheme(stored)) currentTheme = stored;
   }
   applyThemeClass(resolveTheme(currentTheme));
+  // The window chrome follows the preference the content just applied
+  // (T U.8): the boot path aligns the title bar before the shell paints.
+  void syncWindowTheme(currentTheme);
 }
 
 /**
@@ -79,10 +103,13 @@ export async function applyPersistedTheme(): Promise<void> {
  *
  * The class toggle is synchronous (no React render in between), so the
  * switch applies instantly; the settings write happens afterwards.
+ * The window chrome mirrors the switch (T U.8) — title bar and content
+ * land on the same theme in the same breath, not one OS-reboot apart.
  */
 export async function setTheme(theme: SupportedTheme): Promise<void> {
   currentTheme = theme;
   applyThemeClass(resolveTheme(theme));
+  void syncWindowTheme(theme);
   if (!hasTauriBridge()) return;
   try {
     await invoke("set_setting", { key: THEME_SETTING_KEY, value: theme });
@@ -96,9 +123,12 @@ export async function setTheme(theme: SupportedTheme): Promise<void> {
  *
  * Callers use this on matchMedia change events while the preference is
  * "system"; it reports the freshly resolved theme for state updates.
+ * The window chrome is re-synced with the `system` preference (T U.8):
+ * un-forced, it tracks the same OS change the content just picked up.
  */
 export function refreshSystemTheme(): ResolvedTheme {
   const resolved = resolveSystemTheme();
   applyThemeClass(resolved);
+  void syncWindowTheme(currentTheme);
   return resolved;
 }

@@ -73,6 +73,14 @@ use crate::account::store::{AccountStore, AccountStoreError, NewAccount, StatusW
 /// The login window's label (the window-event router matches it).
 pub const LOGIN_WINDOW_LABEL: &str = "login";
 
+/// The login window's title (T U.8 / trial feedback #1): a short
+/// function name — app name + what the window does. The r1-era
+/// action guidance («请在窗口内扫码或手机号登录») lives on the main
+/// window's guidance card instead; a title bar is a label, not a
+/// tutorial slot. Pinned by a unit test (U8-A1) so the guidance
+/// wording cannot silently creep back in.
+const LOGIN_WINDOW_TITLE: &str = "LumiCatch · 登录抖音";
+
 /// The login page the window loads: douyin's homepage login flow (the
 /// reference client's `LOGIN_URL` — the login form appears there).
 const DOUYIN_LOGIN_URL: &str = "https://www.douyin.com/";
@@ -635,10 +643,18 @@ fn spawn_login_flow<R: Runtime>(
         LOGIN_WINDOW_LABEL,
         tauri::WebviewUrl::External(page_url.clone()),
     )
-    // The window title carries the action cue (T U.2): the douyin login
-    // panel is a QR/phone form the user must act inside, so the title
-    // says what to do, not just the app's name.
-    .title("LumiCatch · 登录抖音 · 请在窗口内扫码或手机号登录")
+    // The window title is the short function name (T U.8): the
+    // guidance that lived here in r1 moved to the main window's
+    // guidance card — the title bar labels the window, it does not
+    // teach the flow.
+    .title(LOGIN_WINDOW_TITLE)
+    // T U.8 (trial feedback #1): the child window's chrome follows the
+    // app theme too — the persisted `ui.theme` preference's forcing,
+    // read the way the tray reads `ui.language` (one-shot settings-row
+    // read; the builder itself is the far heavier blocking work here).
+    // Degrades to follow-the-OS (the builder default) when the row is
+    // unavailable so the login flow never blocks on presentation.
+    .theme(crate::ui::window_theme::login_window_theme(app))
     // Size calibrated against the reference client's login window
     // (520×760, T U.2 point 4): the douyin login panel — the QR code
     // and the phone-number form — renders fully without clipping; the
@@ -1137,6 +1153,28 @@ mod tests {
     #[test]
     fn login_marker_vocabulary() {
         assert_eq!(LOGIN_COOKIE_KEYS, ["sessionid", "sessionid_ss"]);
+    }
+
+    /// U8-A1 — the login window's title is a short function name: the
+    /// app + what the window does, with no action-guidance wording. The
+    /// r1 title («… · 请在窗口内扫码或手机号登录») put the tutorial in
+    /// the title bar; that guidance belongs to the main window's card,
+    /// and the exact r1 suffix is pinned out so it cannot silently
+    /// return (trial feedback #1).
+    #[test]
+    fn login_window_title_is_a_short_function_name() {
+        assert_eq!(LOGIN_WINDOW_TITLE, "LumiCatch · 登录抖音");
+        // The guidance suffix that motivated the change is absent...
+        assert!(
+            !LOGIN_WINDOW_TITLE.contains("请在窗口内扫码"),
+            "the title must not carry action guidance: {LOGIN_WINDOW_TITLE}"
+        );
+        // ...while the window still names its function (not just the
+        // app — the title must tell the user what this window is for).
+        assert!(
+            LOGIN_WINDOW_TITLE.contains("登录"),
+            "the title names the login function: {LOGIN_WINDOW_TITLE}"
+        );
     }
 
     /// U4C-A1 — the cookie URL's lane selection, table-driven

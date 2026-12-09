@@ -26,7 +26,9 @@
 //! `create_scheduled_task` — `schedules`); T 3.9 adds the J6 recovery
 //! surface (`detect_restore_offer` / `import_manifest` /
 //! `verify_library` / `redownload_missing` / `register_orphan` —
-//! `recovery`).
+//! `recovery`); T U.8 adds the window-theme sync command
+//! (`sync_window_theme` — `window_theme`, the title-bar/content
+//! coordination seam).
 
 pub mod account;
 pub mod acquisition;
@@ -37,3 +39,4 @@ pub mod schedules;
 pub mod settings;
 pub mod tasks;
 pub mod tray;
+pub mod window_theme;

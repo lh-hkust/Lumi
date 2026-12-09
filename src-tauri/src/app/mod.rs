@@ -127,6 +127,7 @@ pub fn run() {
             crate::ui::settings::set_setting_bool,
             crate::ui::settings::set_concurrency_limit,
             crate::ui::settings::get_concurrency_limit,
+            crate::ui::window_theme::sync_window_theme,
             crate::ui::logging::get_log_directory,
             crate::ui::tray::refresh_tray_menu,
             crate::ui::acquisition::start_single_work,
