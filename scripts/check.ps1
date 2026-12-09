@@ -27,13 +27,15 @@ Split commands (each runnable alone):
         ./scripts/check-i18n.ps1
         ./scripts/check-artifact.ps1
 
-Prerequisites (checked up front, never installed automatically):
+Prerequisites (checked up front; use build.ps1/dev.ps1 -Install to
+auto-install missing dependencies):
     cargo  - Rust toolchain (this repo pins rustc 1.87; https://rustup.rs)
     pnpm   - frontend package manager (Corepack: `corepack enable`,
              or zero-install: `npx -y pnpm@10.28.2 <command>`)
     node   - required by pnpm and by the i18n gate script
-    node_modules/ - frontend dependencies; when missing install them
-             from the repo root with: npx -y pnpm@10.28.2 install
+    node_modules/             - frontend dependencies
+    node_modules/.bin/tauri   - Tauri CLI (@tauri-apps/cli in devDependencies)
+    Rust toolchain 1.87.0     - verified via `rustup toolchain list` when rustup is present
 #>
 [CmdletBinding()]
 param()
@@ -88,8 +90,18 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 if (-not (Test-Path (Join-Path $RootDir 'node_modules'))) {
     Write-Host "    node_modules/ is missing. Install the frontend dependencies first (from the repo root):"
     Write-Host "        npx -y pnpm@10.28.2 install"
-    Write-Host "    This script never installs dependencies automatically."
     exit 1
+}
+if (-not (Test-Path (Join-Path $RootDir 'node_modules\.bin\tauri.CMD'))) {
+    Write-Host "    tauri CLI not found in node_modules. Run 'pnpm install' first."
+    exit 1
+}
+if (Get-Command rustup -ErrorAction SilentlyContinue) {
+    $toolchains = (rustup toolchain list 2>$null) -join "`n"
+    if ($toolchains -notmatch '1\.87\.0') {
+        Write-Host "    Rust toolchain 1.87.0 not installed. Run 'rustup toolchain install 1.87.0' first."
+        exit 1
+    }
 }
 Write-Host "    ok"
 

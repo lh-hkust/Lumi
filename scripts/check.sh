@@ -22,13 +22,15 @@
 #     ./scripts/check-i18n.sh
 #     ./scripts/check-artifact.sh
 #
-# Prerequisites (checked up front, never installed automatically):
+# Prerequisites (checked up front; use build.sh/dev.sh --install to
+# auto-install missing dependencies):
 #   cargo  — Rust toolchain (this repo pins rustc 1.87; https://rustup.rs)
 #   pnpm   — frontend package manager (Corepack: `corepack enable`,
 #            or zero-install: `npx -y pnpm@10.28.2 <command>`)
 #   node   — required by pnpm and by the i18n gate script
-#   node_modules/ — frontend dependencies; when missing install them
-#            from the repo root with: npx -y pnpm@10.28.2 install
+#   node_modules/            — frontend dependencies
+#   node_modules/.bin/tauri  — Tauri CLI (@tauri-apps/cli in devDependencies)
+#   Rust toolchain 1.87.0    — verified via `rustup toolchain list` when rustup is present
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -67,8 +69,17 @@ fi
 if [ ! -d "${ROOT_DIR}/node_modules" ]; then
   echo "    node_modules/ is missing. Install the frontend dependencies first (from the repo root):" >&2
   echo "        npx -y pnpm@10.28.2 install" >&2
-  echo "    This script never installs dependencies automatically." >&2
   exit 1
+fi
+if [ ! -x "${ROOT_DIR}/node_modules/.bin/tauri" ]; then
+  echo "    tauri CLI not found in node_modules. Run 'pnpm install' first." >&2
+  exit 1
+fi
+if command -v rustup >/dev/null 2>&1; then
+  if ! rustup toolchain list 2>/dev/null | grep -q "1.87.0"; then
+    echo "    Rust toolchain 1.87.0 not installed. Run 'rustup toolchain install 1.87.0' first." >&2
+    exit 1
+  fi
 fi
 echo "    ok"
 
