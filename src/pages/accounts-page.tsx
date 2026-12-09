@@ -299,6 +299,16 @@ export function AccountsPage() {
     }
   }, [followingState, pullFollowingPage]);
 
+  // T U.11 — the error card's retry entry: a fresh page-1 walk over
+  // the same account (the reducer's retry_started resets the loaded
+  // face; the pull restarts from cursor null).
+  const retryFollowing = useCallback(() => {
+    const accountId = followingState.accountId;
+    if (accountId === null) return;
+    followingDispatch({ type: "retry_started" });
+    pullFollowingPage(accountId, null);
+  }, [followingState.accountId, pullFollowingPage]);
+
   // J7 step 4: the expansion — one author_posts task per checked
   // author. The tasks are public (no account binding); the login may
   // have died mid-pull (J7-E) and the creation still proceeds on the
@@ -555,6 +565,7 @@ export function AccountsPage() {
         onToggle={(authorId) => followingDispatch({ type: "author_toggled", author_id: authorId })}
         onSearch={(value) => followingDispatch({ type: "search_changed", value })}
         onLoadMore={loadMoreFollowing}
+        onRetry={retryFollowing}
         onCreate={createFollowing}
         onRelogin={reloginFollowing}
         onClose={() => followingDispatch({ type: "dialog_closed" })}

@@ -1,4 +1,4 @@
-import { CheckIcon, LoaderCircleIcon, UsersRoundIcon } from "lucide-react";
+import { CheckIcon, LoaderCircleIcon, RotateCcwIcon, UsersRoundIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { AppButton } from "@/components/app/app-button";
@@ -14,7 +14,9 @@ import { errorKey } from "@/lib/journey-copy";
 import {
   canLoadMore,
   selectedCount,
+  showingLoadFailure,
   showingSkeleton,
+  showingTrueEmpty,
   visibleAuthors,
   type FollowingSelectionState,
 } from "@/lib/following-state";
@@ -34,6 +36,13 @@ import { cn } from "@/lib/utils";
 // - J7-E: the banner keeps the loaded grid and the selection (the
 //   loaded data stays — never a white screen); its re-login entry
 //   reuses the account card's own recovery lane;
+// - T U.11 (feedback #5): an initial-pull failure renders the error
+//   card (the honest rate_limited/sign_failure copy) with a retry
+//   entry, and HIDES the search box — a "search nickname or ID"
+//   affordance over a dead pull told users to hand-type what the API
+//   should have fetched. The search shows only once data exists (or
+//   a true-empty pull proved the list is genuinely empty — the two
+//   empty branches' split);
 // - J7 step 3's wording is the journey table's own: the bar reads
 //   "N selected · Create archive tasks" (the create action's label).
 //
@@ -50,6 +59,9 @@ export interface FollowingSelectDialogProps {
   onSearch: (value: string) => void;
   /** The load-more button clicked (J7 step 2's incremental loading). */
   onLoadMore: () => void;
+  /** T U.11 — the error card's retry entry clicked (a fresh page-1
+   * pull after an initial-pull failure). */
+  onRetry: () => void;
   /** The create action clicked (J7 step 4). */
   onCreate: () => void;
   /** The banner's re-login entry clicked (J7-E's recovery). */
@@ -63,6 +75,7 @@ export function FollowingSelectDialog({
   onToggle,
   onSearch,
   onLoadMore,
+  onRetry,
   onCreate,
   onRelogin,
   onClose,
@@ -73,6 +86,15 @@ export function FollowingSelectDialog({
   const selected = selectedCount(state);
   const skeleton = showingSkeleton(state);
   const more = canLoadMore(state);
+  // T U.11's two empty branches: a failed initial pull (error card,
+  // search hidden) vs a genuinely empty list (search kept — the pull
+  // succeeded, the list is just empty).
+  const pullFailed = showingLoadFailure(state);
+  const trueEmpty = showingTrueEmpty(state);
+  // The search shows only when it means something: pages loaded (the
+  // local filter over the arrived set) or a proven-empty pull. A
+  // failed pull hides it (feedback #5's misleading affordance).
+  const searchVisible = !pullFailed && (state.authors.length > 0 || trueEmpty);
 
   return (
     <AppDialog open={open} onOpenChange={(changed) => (!changed ? onClose() : undefined)}>
@@ -100,23 +122,57 @@ export function FollowingSelectDialog({
           </div>
         ) : null}
 
-        {/* — J7 step 2: the local search over the loaded set — */}
-        <AppInput
-          value={state.search}
-          onChange={(event) => onSearch(event.target.value)}
-          placeholder={t("accounts.following.search_placeholder")}
-          aria-label={t("accounts.following.search_aria")}
-          className="h-8"
-          data-following-search="true"
-        />
+        {/* — T U.11 (feedback #5): the initial-pull failure's error card —
+            the honest failure copy (rate_limited/sign_failure's risk-control
+            wording) plus the retry entry. The search box is HIDDEN here: it
+            told users to hand-type what the pull should have fetched. — */}
+        {pullFailed ? (
+          <div
+            className="border-destructive/40 bg-destructive/5 text-destructive flex flex-col gap-2 rounded-md border p-3 text-sm"
+            role="alert"
+            data-following-error={state.loadError}
+          >
+            <p className="min-w-0 flex-1">{t(errorKey(state.loadError ?? "unknown"))}</p>
+            <div className="flex items-center justify-end">
+              <AppButton
+                size="sm"
+                onClick={onRetry}
+                data-following-retry="true"
+                disabled={state.opening}
+              >
+                <RotateCcwIcon className="size-3.5" aria-hidden />
+                {t("accounts.following.retry")}
+              </AppButton>
+            </div>
+          </div>
+        ) : null}
 
-        {/* — the grid: skeleton / cards / empty faces — */}
+        {/* — J7 step 2: the local search over the loaded set (hidden on a
+            failed initial pull — T U.11) — */}
+        {searchVisible ? (
+          <AppInput
+            value={state.search}
+            onChange={(event) => onSearch(event.target.value)}
+            placeholder={t("accounts.following.search_placeholder")}
+            aria-label={t("accounts.following.search_aria")}
+            className="h-8"
+            data-following-search="true"
+          />
+        ) : null}
+
+        {/* — the grid: skeleton / the failure card's body / cards / empty faces — */}
         <div
           className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1"
           data-following-grid="true"
         >
           {skeleton ? (
             <FollowingSkeleton />
+          ) : pullFailed ? (
+            // The pull failed before anything landed — the error card
+            // above owns the message; the grid area stays an empty
+            // placeholder so the layout keeps its height (no
+            // misleading "no authors" copy here).
+            <div data-following-failed-body="true" className="min-h-24" />
           ) : state.loadError ? (
             <p
               className="text-destructive p-2 text-sm"

@@ -107,6 +107,11 @@ const FIXTURE_HOST: &str = "https://fixture.local/";
 /// media/cover/avatar URLs rewrite onto.
 struct FixtureAdapter {
     base: String,
+    /// How many FIRST-page following pulls the `fixture-follow-rate`
+    /// marker has refused (T U.11's L4 lane) — one refusal, then the
+    /// marker stops firing so the error card's retry entry demonstrably
+    /// recovers (a retry that never lands would fake the recovery).
+    rate_refusals: std::sync::atomic::AtomicUsize,
 }
 
 impl FixtureAdapter {
@@ -445,6 +450,36 @@ impl PlatformAdapter for FixtureAdapter {
                 platform: FIXTURE_PLATFORM,
             });
         }
+        // T U.11's L4 lane (cookie-keyed, the expire lane's own
+        // pattern): a session carrying the rate marker answers
+        // RateLimited on the FIRST pull — the J7 failure state's
+        // capture driver (error card + retry, the search hidden). The
+        // refusal fires ONCE per adapter: the retry lands on the
+        // normal pages, so the error card's retry entry demonstrably
+        // recovers (the L4 walk's second capture).
+        if cursor.is_none()
+            && session.as_cookie_header().contains("fixture-follow-rate")
+            && self
+                .rate_refusals
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                == 0
+        {
+            return Err(AdapterError::RateLimited {
+                platform: FIXTURE_PLATFORM,
+                retry_after: Some(Duration::from_secs(1)),
+            });
+        }
+        // T U.11's L4 lane: a session carrying the empty marker
+        // answers a genuinely EMPTY first page (next_cursor null) —
+        // the true-empty face's capture driver (a pull that succeeds
+        // with zero authors; the search box stays — the affordance
+        // that separates this state from the failure one).
+        if session.as_cookie_header().contains("fixture-follow-empty") {
+            return Ok(FollowingBatch {
+                authors: Vec::new(),
+                next_cursor: None,
+            });
+        }
         let page = match cursor.as_ref() {
             None => 0,
             Some(cursor) => cursor.as_str().parse::<usize>().unwrap_or(0),
@@ -620,7 +655,10 @@ pub async fn start_media_server() -> String {
 /// over `base` (the running media server's URL). Called from the engine
 /// wiring, debug builds only (see [`enabled`]).
 pub fn register(registry: &mut AdapterRegistry, base: String) {
-    registry.register(Box::new(FixtureAdapter { base }));
+    registry.register(Box::new(FixtureAdapter {
+        base,
+        rate_refusals: std::sync::atomic::AtomicUsize::new(0),
+    }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1372,9 +1410,16 @@ pub fn seed_accounts(service: &crate::account::AccountService, count: usize) {
 /// (the session supply unseals and injects exactly like a douyin
 /// account's would). `count` >= 2 lands the second card with the
 /// A2 cookie marker (`fixture-follow-expire`) — the J7-E screenshot's
-/// account (its second page answers LoginExpired). Pair with
-/// `LUMICATCH_PROBE_URL` pointing at a mock probe that answers valid,
-/// or the before-use inspection expires the fake cookies on page 1.
+/// account (its second page answers LoginExpired). `count` >= 3 lands
+/// the T U.11 L4 cards: the rate card (`fixture-follow-rate`) — its
+/// first pull answers RateLimited once (the J7 failure-state
+/// screenshot's account; the adapter's one-shot rule makes the error
+/// card's retry land) — and the empty card (`fixture-follow-empty`) —
+/// its pull succeeds with zero authors (the true-empty face's
+/// account). Pair
+/// with `LUMICATCH_PROBE_URL` pointing at a mock probe that answers
+/// valid, or the before-use inspection expires the fake cookies on
+/// page 1.
 ///
 /// Idempotent per **its own** rows: skipped when a fixture-platform
 /// account already exists (the douyin dev seeds may coexist — the
@@ -1393,7 +1438,7 @@ pub fn seed_following_accounts(service: &crate::account::AccountService, count: 
             return;
         }
     }
-    let seeds: [(&str, &str); 2] = [
+    let seeds: [(&str, &str); 4] = [
         (
             "fixture·关注演示",
             "sessionid=fixture-follow-demo; ttwid=fixture-follow-ttwid",
@@ -1401,6 +1446,14 @@ pub fn seed_following_accounts(service: &crate::account::AccountService, count: 
         (
             "fixture·关注失效演示",
             "sessionid=fixture-follow-expire; ttwid=fixture-follow-ttwid",
+        ),
+        (
+            "fixture·关注限流演示",
+            "sessionid=fixture-follow-rate; ttwid=fixture-follow-ttwid",
+        ),
+        (
+            "fixture·关注空演示",
+            "sessionid=fixture-follow-empty; ttwid=fixture-follow-ttwid",
         ),
     ];
     for (label, header) in seeds.iter().take(count.max(1)) {
@@ -1493,5 +1546,37 @@ mod tests {
             link, "https://fixture.local/video/demo",
             "the link table's standard video work link"
         );
+    }
+
+    /// T U.11 (U11-H1's driver): the `fixture-follow-rate` marker
+    /// refuses the FIRST first-page pull with RateLimited (the error
+    /// card's capture lane), then the very next pull lands the normal
+    /// pages — the one-shot rule the error card's retry entry rides.
+    /// The mock probe's pattern: no network, no store, the adapter's
+    /// own scripted answer.
+    #[tokio::test]
+    async fn the_rate_marker_refuses_once_then_recovers() {
+        let mut registry = crate::platform::AdapterRegistry::new();
+        register(&mut registry, "http://localhost:0/".to_owned());
+        let adapter = registry
+            .get(FIXTURE_PLATFORM)
+            .expect("the fixture adapter is registered");
+        let session =
+            AdapterSession::new("sessionid=fixture-follow-rate; ttwid=fixture-follow-ttwid");
+
+        // The first pull refuses RateLimited (the J7 failure state).
+        let refusal = adapter
+            .list_following(None, Some(&session))
+            .await
+            .expect_err("the marker's first pull refuses");
+        assert!(matches!(refusal, AdapterError::RateLimited { .. }));
+
+        // The very next pull (the error card's retry) lands the normal
+        // first page — the recovery the L4 walk captures.
+        let recovered = adapter
+            .list_following(None, Some(&session))
+            .await
+            .expect("the retry lands");
+        assert!(!recovered.authors.is_empty(), "the pages answer again");
     }
 }

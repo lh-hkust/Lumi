@@ -7,7 +7,9 @@ import {
   followingReducer,
   selectedAuthors,
   selectedCount,
+  showingLoadFailure,
   showingSkeleton,
+  showingTrueEmpty,
   visibleAuthors,
   type FollowingSelectionState,
 } from "@/lib/following-state";
@@ -236,5 +238,91 @@ describe("the create lifecycle (J7 step 4)", () => {
   it("resets the whole state on close", () => {
     const state = followingReducer(checked(), { type: "dialog_closed" });
     expect(state).toEqual(initialFollowingState());
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T U.11 — the failure-state branches (feedback #5): a failed INITIAL
+// pull vs a genuinely empty list, and the error card's retry walk.
+// ---------------------------------------------------------------------------
+
+describe("the T U.11 failure/empty branches (U11-A3)", () => {
+  it("a failed initial pull raises the failure face (not the true-empty one)", () => {
+    let state = opened();
+    state = followingReducer(state, { type: "page_failed", code: "rate_limited" });
+    expect(showingLoadFailure(state)).toBe(true);
+    expect(showingTrueEmpty(state)).toBe(false);
+    expect(state.loadError).toBe("rate_limited");
+    // Nothing was loaded — the failure state coexisted with no pages.
+    expect(state.authors).toHaveLength(0);
+  });
+
+  it("a genuinely empty list (pull succeeded, 0 authors, walk ended) is the true-empty face", () => {
+    let state = opened();
+    state = followingReducer(state, {
+      type: "page_loaded",
+      authors: [],
+      next_cursor: null,
+    });
+    expect(showingTrueEmpty(state)).toBe(true);
+    expect(showingLoadFailure(state)).toBe(false);
+    expect(state.loadError).toBeNull();
+  });
+
+  it("a mid-walk failure keeps the loaded pages out of the failure face (the inline family)", () => {
+    let state = opened();
+    state = followingReducer(state, {
+      type: "page_loaded",
+      authors: [author(0)],
+      next_cursor: "page-2",
+    });
+    state = followingReducer(state, { type: "page_failed", code: "network" });
+    // Pages exist — the inline retry family, not the initial-pull
+    // error card (the loaded data stays, the existing semantics).
+    expect(showingLoadFailure(state)).toBe(false);
+    expect(state.authors).toHaveLength(1);
+    expect(state.loadError).toBe("network");
+  });
+
+  it("the login-expiry lane is neither face (the banner family, unchanged)", () => {
+    let state = opened();
+    state = followingReducer(state, { type: "page_failed", code: "login_expired" });
+    expect(showingLoadFailure(state)).toBe(false);
+    expect(showingTrueEmpty(state)).toBe(false);
+    expect(state.loginExpired).toBe(true);
+  });
+
+  it("the error card's retry restarts a fresh page-1 walk (retry_started)", () => {
+    let state = opened();
+    state = followingReducer(state, { type: "page_failed", code: "rate_limited" });
+    state = followingReducer(state, { type: "retry_started" });
+    // The failure clears and the skeleton's own face returns (a
+    // first-page pull in flight, nothing loaded).
+    expect(state.loadError).toBeNull();
+    expect(showingSkeleton(state)).toBe(true);
+    expect(state.opening).toBe(true);
+    // The walk landed a page after the retry — the recovery completes.
+    state = followingReducer(state, {
+      type: "page_loaded",
+      authors: [author(0), author(1)],
+      next_cursor: null,
+    });
+    expect(state.authors).toHaveLength(2);
+    expect(showingTrueEmpty(state)).toBe(false);
+    expect(showingLoadFailure(state)).toBe(false);
+  });
+
+  it("a retry after a stale search resets the search with the fresh walk", () => {
+    let state = opened();
+    state = followingReducer(state, {
+      type: "page_loaded",
+      authors: [author(0)],
+      next_cursor: null,
+    });
+    state = followingReducer(state, { type: "search_changed", value: "North" });
+    state = followingReducer(state, { type: "retry_started" });
+    expect(state.search).toBe("");
+    expect(state.authors).toHaveLength(0);
+    expect(state.opening).toBe(true);
   });
 });

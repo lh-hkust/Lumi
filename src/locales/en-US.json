@@ -401,7 +401,9 @@
       "create": "Create archive tasks",
       "created_notice": "Created {{count}} tasks",
       "login_expired": "The login has expired — the loaded authors stay selectable; re-login to keep loading.",
-      "relogin": "Re-login"
+      "relogin": "Re-login",
+      "retry": "Retry the pull",
+      "error_hint": "Failed to load the following list"
     }
   },
   "actions": {
@@ -415,8 +417,8 @@
     "quit": "Quit"
   },
   "errors": {
-    "network": "Network connection failed. Check the network and retry.",
-    "rate_limited": "The platform is rate limiting. Backing off and retrying automatically.",
+    "network": "The network is unreachable. Check the network or proxy and retry.",
+    "rate_limited": "Likely platform risk control: this API needs a web-page signature, which the current version cannot produce over a direct connection. Retry later or try another time slot.",
     "login_expired": "The account session has expired. Please sign in again.",
     "paid_content": "This work is paid content and cannot be downloaded. Only publicly visible content is supported; paid or copyright-protected content is out of scope.",
     "drm_content": "This content is DRM-protected and cannot be downloaded. Only publicly visible content is supported; paid or copyright-protected content is out of scope.",
@@ -425,7 +427,7 @@
     "unsupported_link": "Unsupported link. Paste a link from a supported platform.",
     "short_link_unresolved": "The short link could not be resolved. Check the link and retry.",
     "deferred_target": "This link type arrives with the batch version.",
-    "sign_failure": "The platform API is temporarily unavailable. Retrying automatically.",
+    "sign_failure": "Likely platform risk control: this API needs a web-page signature, which the current version cannot produce over a direct connection. Retry later or try another time slot.",
     "disk_full": "The disk is full. Change the save location or free up space, then retry.",
     "disk_error": "Saving to disk failed. Check the disk or change the save location, then retry.",
     "invalid_naming_template": "The naming template is invalid. Fix the template and retry.",

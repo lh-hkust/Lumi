@@ -100,6 +100,10 @@ export type FollowingEvent =
   /** A pull failed. `login_expired` raises the J7-E banner and keeps
    * everything; other codes land inline (the load-more retry). */
   | { type: "page_failed"; code: string }
+  /** T U.11 — the error card's retry clicked: the last failure's face
+   * clears and the first-page pull restarts (the page's own IPC walk;
+   * the event carries no cursor — a retry always re-pulls page 1). */
+  | { type: "retry_started" }
   /** J7 step 2: the search box changed (local filter). */
   | { type: "search_changed"; value: string }
   /** A load-more pull started (the button's own busy face). */
@@ -182,6 +186,23 @@ export function followingReducer(
       return { ...state, ...busyOff, loadError: event.code };
     }
 
+    case "retry_started":
+      // T U.11's error-card retry: the failure's face clears and the
+      // first-page pull restarts. A page-1 failure may carry stale
+      // page data from an earlier open — a retry is a fresh walk, so
+      // the loaded set resets (the failure state never coexisted with
+      // authors anyway; resetting keeps the semantics total). The
+      // search box clears with the set it filters.
+      return {
+        ...state,
+        authors: [],
+        cursor: null,
+        search: "",
+        opening: true,
+        loadingMore: false,
+        loadError: null,
+      };
+
     case "search_changed":
       return { ...state, search: event.value };
 
@@ -259,4 +280,29 @@ export function showingSkeleton(state: FollowingSelectionState): boolean {
  * and no banner (J7-E stops the walk — recovery comes first). */
 export function canLoadMore(state: FollowingSelectionState): boolean {
   return state.cursor !== null && !state.opening && !state.loadingMore && !state.loginExpired;
+}
+
+/** T U.11 — whether the pull-failure face shows: a non-login failure
+ * (loadError set) on the initial pull (nothing loaded yet). A failure
+ * PAST loaded pages keeps the grid (the inline retry family); this
+ * face is the "the pull never landed" one the error card owns. */
+export function showingLoadFailure(state: FollowingSelectionState): boolean {
+  return state.loadError !== null && state.authors.length === 0;
+}
+
+/** T U.11 — whether the true-empty face shows: the pull SUCCEEDED
+ * (no error, not loading), the walk ended (cursor null), and there
+ * are zero authors — a genuinely empty following list, the state the
+ * search box stays visible for (search filters what loaded; an empty
+ * list has nothing to filter, but the affordance is honest only when
+ * the data actually arrived). */
+export function showingTrueEmpty(state: FollowingSelectionState): boolean {
+  return (
+    state.loadError === null &&
+    !state.loginExpired &&
+    !state.opening &&
+    !state.loadingMore &&
+    state.cursor === null &&
+    state.authors.length === 0
+  );
 }

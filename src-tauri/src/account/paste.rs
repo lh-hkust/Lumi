@@ -17,13 +17,20 @@
 //! * semicolon-separated segments, `=` inside values kept whole
 //!   (base64 padding), empty segments skipped.
 //!
-//! The pairs filter through the key-cookie whitelist (`cookies`),
-//! last value winning per name. Two refusals are parse-level and
-//! never reach the probe:
+//! The pairs filter through the key-cookie retention vocabulary
+//! (`cookies` — the exact whitelist plus the prefix families, T U.11's
+//! T4-aligned expansion), last value winning per name. Two refusals
+//! are parse-level and never reach the probe:
 //!
 //! * no parseable pair at all ([`PasteParseError::NoPairs`]);
 //! * the login markers are missing ([`PasteParseError::MissingLoginKeys`]
 //!   — FR-AC-02-A2: the refusal names the fields).
+//!
+//! Retention ≠ required (T U.11's two-sided semantics): the expansion
+//! widens what a paste **keeps** (UIFID and the Argus auxiliary keys
+//! now survive into the store); the **required** rule is untouched —
+//! the login markers (`sessionid`/`sessionid_ss`) still gate the paste,
+//! and a paste missing them still refuses before any probe (below).
 //!
 //! # The validation (probe, then store)
 //!

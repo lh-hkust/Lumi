@@ -116,9 +116,21 @@ fn the_parse_table_drives_every_request_header_shape() {
             skipped: vec![],
         },
         ParseCase {
-            name: "non-whitelisted names drop out silently (not bad lines)",
-            pasted: "sessionid=one; __ac_nonce=junk; s_v_web_id=verify",
+            name: "non-retained names drop out silently (not bad lines)",
+            pasted: "sessionid=one; totally_unknown=junk; s_v_web_id=verify",
             retained: vec!["sessionid", "s_v_web_id"],
+            skipped: vec![],
+        },
+        ParseCase {
+            name: "T U.11 — the Argus auxiliary keys are retained (UIFID rides the paste)",
+            pasted: "sessionid=one; UIFID=uifid-mock; __ac_signature=sig-mock; __ac_nonce=nonce-mock; UIFID_TEMP=temp-mock",
+            retained: vec!["sessionid", "UIFID", "UIFID_TEMP", "__ac_nonce", "__ac_signature"],
+            skipped: vec![],
+        },
+        ParseCase {
+            name: "T U.11 — the prefix families are retained (rolling keys ride the paste)",
+            pasted: "sessionid=one; __security_mc_2bf0=mc; bd_ticket_guard_1703=guard; _bd_ticket_crypt_9d2c=crypt",
+            retained: vec!["sessionid", "__security_mc_2bf0", "bd_ticket_guard_1703", "_bd_ticket_crypt_9d2c"],
             skipped: vec![],
         },
         ParseCase {
@@ -170,7 +182,16 @@ fn the_parse_refusals_carry_specific_reasons() {
     );
     // Missing markers: the names list is exactly the login keys.
     assert_eq!(
-        parse_pasted_cookies("ttwid=device; odin_tt=odin; msToken=short"),
+        parse_pasted_cookies("ttwid=device; odin_tt=odin; msToken=short; UIFID=uifid-only"),
+        Err(PasteParseError::MissingLoginKeys {
+            missing: vec!["sessionid", "sessionid_ss"],
+        })
+    );
+    // T U.11 — the auxiliary keys are NOT login markers: a paste
+    // carrying only UIFID (no sessionid family) still refuses (the
+    // required-key rule is untouched by the retention expansion).
+    assert_eq!(
+        parse_pasted_cookies("UIFID=uifid; __ac_signature=sig; ttwid=device"),
         Err(PasteParseError::MissingLoginKeys {
             missing: vec!["sessionid", "sessionid_ss"],
         })
@@ -507,6 +528,85 @@ async fn the_probe_three_states_land_refuse_or_refuse() {
         lumicatch_lib::account::PasteLoginError::Unverifiable(_)
     ));
     assert_eq!(harness.store.count().expect("count"), 0, "nothing stored");
+}
+
+/// U11-A2 — the auxiliary keys ride a REAL landing: a paste carrying
+/// UIFID/prefix-family cookies over a valid probe answer lands, and the
+/// sealed set opens with the auxiliary keys intact (they now survive
+/// the retention filter into the store — T4's gate vocabulary), while
+/// the required-key refusal (no sessionid) still fires before the
+/// probe for a UIFID-only paste.
+#[tokio::test]
+async fn u11_auxiliary_keys_ride_a_real_landing() {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the probe binds");
+    let addr = listener.local_addr().expect("the address");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    tokio::spawn(serve_probe(listener, Arc::clone(&requests)));
+    let harness = PasteHarness::with_endpoint(&format!("http://{addr}/probe"));
+
+    // The auxiliary-key paste: login markers plus the Argus gate's
+    // own cookie vocabulary (exact + prefix families).
+    let pasted = "Cookie: sessionid=valid-mock; ttwid=paste-ttwid; UIFID=uifid-mock; \
+                  __ac_signature=sig-mock; __security_mc_2bf0=mc-mock; bd_ticket_guard_1703=guard-mock";
+    let outcome = harness
+        .paste(pasted)
+        .await
+        .expect("the auxiliary-key paste lands");
+    assert_eq!(harness.store.count().expect("count"), 1);
+
+    // The sealed set opens with the auxiliary keys intact — the store
+    // now carries the gate vocabulary (retention, not login, rule).
+    let sealed = harness
+        .store
+        .sealed_cookies(&outcome.account.account_id)
+        .expect("the row reads")
+        .expect("the row exists");
+    let opened = harness
+        .cipher
+        .open(&outcome.account.account_id, "douyin", &sealed)
+        .expect("the sealed set opens in memory");
+    for pair in [
+        "UIFID=uifid-mock",
+        "__ac_signature=sig-mock",
+        "__security_mc_2bf0=mc-mock",
+        "bd_ticket_guard_1703=guard-mock",
+    ] {
+        assert!(opened.contains(pair), "the opened header must carry {pair}");
+    }
+    // The probe request carried the auxiliary keys too (the platform
+    // would see the full gate vocabulary).
+    let recorded = requests.lock().expect("probe log").clone();
+    assert_eq!(recorded.len(), 1);
+    assert!(
+        recorded[0]
+            .cookie
+            .as_deref()
+            .unwrap_or_default()
+            .contains("UIFID=uifid-mock"),
+        "the probe request carries the UIFID"
+    );
+
+    // The required-key rule is untouched: a UIFID-only paste (no
+    // sessionid family) still refuses BEFORE the probe, nothing stored
+    // beyond the first landing.
+    let refusal = harness
+        .paste("UIFID=uifid-only; __ac_signature=sig; ttwid=device")
+        .await
+        .expect_err("the UIFID-only paste refuses");
+    assert!(matches!(
+        refusal,
+        lumicatch_lib::account::PasteLoginError::Parse(PasteParseError::MissingLoginKeys {
+            missing: _
+        })
+    ));
+    assert_eq!(harness.store.count().expect("count"), 1, "no second row");
+    assert_eq!(
+        requests.lock().expect("probe log").len(),
+        1,
+        "the refusal fired before the probe"
+    );
 }
 
 /// A non-200 answer classifies unverifiable (never "invalid"): the
