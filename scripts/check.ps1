@@ -39,6 +39,7 @@ Prerequisites (checked up front, never installed automatically):
 param()
 
 $ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3.0
 # Make child-process output (cargo/pnpm/node) decode as UTF-8 where the
 # console allows it; ignore consoles that reject the switch.
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -60,6 +61,9 @@ function Step {
     Write-Host "==> [check $Label] $Description"
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     & $Command
+    # $LASTEXITCODE is captured immediately — PowerShell cmdlets like
+    # Pop-Location (often the last statement in $Command) do NOT overwrite
+    # it; only native executables (cargo/pnpm) set $LASTEXITCODE.
     $code = $LASTEXITCODE
     if ($code -ne 0) {
         Write-Host ("    FAILED ({0}s) - exit {1}" -f [int]$sw.Elapsed.TotalSeconds, $code)

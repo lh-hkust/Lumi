@@ -28,6 +28,7 @@ Prerequisites (checked up front, never installed automatically):
 param()
 
 $ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 3.0
 # Make child-process output (cargo/pnpm/node) decode as UTF-8 where the
 # console allows it; ignore consoles that reject the switch.
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -57,6 +58,8 @@ if (-not (Test-Path (Join-Path $RootDir 'node_modules'))) {
 Write-Host "    ok"
 
 Write-Host "==> [build] starting pnpm tauri build (NSIS / DMG / AppImage)"
-Set-Location $RootDir
+Push-Location $RootDir
 pnpm tauri build
-exit $LASTEXITCODE
+$code = $LASTEXITCODE
+Pop-Location
+exit $code

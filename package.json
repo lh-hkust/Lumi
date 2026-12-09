@@ -4,6 +4,10 @@
   "version": "0.5.0",
   "type": "module",
   "description": "LumiCatch (拾光) — desktop collector for social platform works",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",

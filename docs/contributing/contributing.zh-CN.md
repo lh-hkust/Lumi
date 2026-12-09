@@ -50,9 +50,9 @@
 
 | 依赖 | 版本要求 | 用途 |
 |------|----------|------|
-| Rust | stable (1.75+) | 核心引擎 |
-| Node.js | 18+ | UI 层构建 |
-| pnpm | 9+ | UI 层依赖管理 |
+| Rust | stable (1.87.0+, pinned via rust-toolchain.toml) | 核心引擎 |
+| Node.js | 22+ | UI 层构建 |
+| pnpm | 10+ (recommend 10.28.2 via Corepack) | UI 层依赖管理 |
 | Git | 2.20+ | 版本控制 |
 
 ### 初始化
