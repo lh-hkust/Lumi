@@ -19,6 +19,8 @@
 //!   the deletion flow with the task-binding seam (IA-05 / A2);
 //! * [`login`] — the WebView login flow: the independent login window,
 //!   the cookie-store polling detector, and the abort semantics (J4);
+//! * [`profile`] — the nickname resolution lane (T U.10): the landed
+//!   login's one-shot user-info read that names the default label;
 //! * [`mock_login`] — the loopback mock login page the automated
 //!   scenarios drive;
 //! * [`maintenance`] — the T 3.3 lane: the session inspection primitive
@@ -43,6 +45,7 @@ pub mod manage;
 pub mod mock_login;
 pub mod paste;
 pub mod probe;
+pub mod profile;
 pub mod session;
 pub mod store;
 pub mod supply;
@@ -69,6 +72,7 @@ pub use manage::{
 };
 pub use paste::{ParsedPaste, PasteLoginError, PasteLoginOutcome, PasteParseError};
 pub use probe::{DouyinSessionProbe, ProbeError, ProbeOutcome, SessionProbe};
+pub use profile::{DouyinNicknameResolver, NicknameResolver};
 pub use session::{IllegalSessionTransition, SessionEvent, SessionStatus, UnknownSessionStatus};
 pub use store::{AccountRecord, AccountStore, AccountStoreError, NewAccount, StatusWrite};
 pub use supply::{CreationGate, RunSession, RunSessionSource, SupplyError};

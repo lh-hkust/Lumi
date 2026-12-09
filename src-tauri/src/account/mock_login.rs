@@ -13,6 +13,15 @@
 //!   and points the login WebView at it, so the *real* window walks
 //!   检测 → 加密 → 入库 → 关窗 end to end with no platform traffic.
 //!
+//! T U.10 adds the **mock user-info route** on the same listener:
+//! `GET /aweme/v1/web/im/user/info/` answers the douyin user-info shape
+//! (a `data.user.nickname`, see [`user_info_body`]), so the dev-run
+//! landing's nickname read has a mock answer on the very same origin —
+//! the mock login's account card shows [`mock_nickname`] exactly the
+//! way a real login's card shows the platform nickname. The route is
+//! debug-only with the listener it rides (release builds never serve
+//! this page at all).
+//!
 //! The cookies are `HttpOnly` + `Secure`-shaped fake values over plain
 //! HTTP (a cookie jar accepts the attributes as spelled; only the login
 //! detector's name/value pairs matter here). Values are obviously fake
@@ -37,6 +46,34 @@ pub fn mock_cookie_pairs() -> Vec<(String, String)> {
         .iter()
         .map(|name| (name.to_string(), format!("mock-{name}-value")))
         .collect()
+}
+
+/// The mock user-info answer's nickname (T U.10's dev lane): the
+/// landed account's display label the mock route reports. Obviously
+/// fake on sight, like the cookie values (`mock-…`), and shared by
+/// the route's body builder and the tests that pin the response.
+pub fn mock_nickname() -> &'static str {
+    "mock-昵称-拾光"
+}
+
+/// The mock user-info answer body (T U.10, trial feedback #4): the
+/// douyin user-info route's answer shape — the same object family
+/// `list.rs` reads the own sec_uid from (`data.user.sec_uid`), with
+/// the nickname this lane reports. The body is what the platform
+/// lane's parser reads (`data.user.nickname`), nothing more — the
+/// real route's full envelope is not needed for the label lane.
+fn user_info_body() -> String {
+    serde_json::json!({
+        "status_code": 0,
+        "status_msg": "",
+        "data": {
+            "user": {
+                "sec_uid": "MS4wLjABmock-sec-uid",
+                "nickname": mock_nickname(),
+            }
+        }
+    })
+    .to_string()
 }
 
 /// The mock page's HTML body: a login-form stand-in. The cookies arrive
@@ -76,9 +113,36 @@ async fn serve_connection(mut stream: TcpStream) {
     // Read the request head (the body is never interesting; a GET has
     // none and the connection closes after the response anyway).
     let mut buf = [0u8; 2048];
-    match stream.read(&mut buf).await {
-        Ok(read) if read > 0 => {}
+    let read = match stream.read(&mut buf).await {
+        Ok(read) => read,
         _ => return,
+    };
+    if read == 0 {
+        return;
+    }
+    let head = String::from_utf8_lossy(&buf[..read]);
+    // T U.10: the mock user-info route — `/aweme/v1/web/im/user/info/`
+    // on the same mock origin, answering the shape the platform
+    // lane's nickname parser reads. The dev lane points the resolver
+    // here via `LUMICATCH_PROFILE_URL` (see `login::start_mock_login_
+    // page`), so a mock login's landing labels itself with the mock
+    // nickname exactly the way a real login labels itself with the
+    // platform's.
+    if head
+        .lines()
+        .next()
+        .map(|request| request.contains("/aweme/v1/web/im/user/info/"))
+        .unwrap_or(false)
+    {
+        let body = user_info_body();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.shutdown().await;
+        return;
     }
     let _ = stream.write_all(&http_response()).await;
     let _ = stream.shutdown().await;
@@ -129,5 +193,28 @@ mod tests {
             );
         }
         assert!(raw.contains("HttpOnly"));
+    }
+
+    /// T U.10's mock user-info route: the body answers the shape the
+    /// platform lane's nickname parser reads (`data.user.nickname`,
+    /// the same object family `list.rs` reads the own sec_uid from),
+    /// and the body's JSON parses — the contract the resolver's
+    /// dev-lane answer depends on.
+    #[test]
+    fn the_user_info_body_answers_the_platform_parse_shape() {
+        let body = user_info_body();
+        let value: serde_json::Value =
+            serde_json::from_str(&body).expect("the mock user-info body is JSON");
+        assert_eq!(value["status_code"], 0);
+        // The parse the production resolver performs, pinned against
+        // the mock answer the dev lane serves (the L4 walk's nickname).
+        let nickname = value["data"]["user"]["nickname"]
+            .as_str()
+            .or_else(|| value["data"]["nickname"].as_str())
+            .map(str::trim)
+            .filter(|nickname| !nickname.is_empty());
+        assert_eq!(nickname, Some(mock_nickname()));
+        // Not login-required (the shared classifier must pass it).
+        assert!(!crate::platform::douyin::meta::is_login_required(&value));
     }
 }

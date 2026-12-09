@@ -187,12 +187,19 @@ impl SessionProbe for DouyinSessionProbe {
 /// a login-gated API route answering a redirect must land on the
 /// classifiable final response, not an opaque 302.
 ///
+/// `pub(crate)`: the nickname resolver (`profile`, T U.10) shares this
+/// builder — its user-info round-trip is the same probe-shaped lane
+/// (one light login-gated request, probe budgets), so one client
+/// bootstrap serves both (the budget alignment is deliberate: the
+/// resolver's own 10s total timeout is the nickname budget's first
+/// cap).
+///
 /// `loopback` selects the injected-endpoint lane's client shape
 /// (`no_proxy()` — a machine proxy must never sit between the app and
 /// its own loopback listener, the tests/common rule); the production
 /// client keeps the system proxy settings the platform traffic
 /// expects.
-fn probe_client(loopback: bool) -> reqwest::Client {
+pub(crate) fn probe_client(loopback: bool) -> reqwest::Client {
     // reqwest resolves with `rustls-no-provider` here (shared with
     // tauri-plugin-updater — see Cargo.toml), so a process-default
     // crypto provider must exist before the TLS connector builds

@@ -621,6 +621,17 @@ fn init_account_state(
         let url = tauri::async_runtime::block_on(crate::account::login::start_mock_login_page());
         if let Some(url) = url {
             std::env::set_var("LUMICATCH_LOGIN_URL", url.as_str());
+            // T U.10 (trial feedback #4): the mock lane's user-info
+            // answer — the same listener serves the mock route, so the
+            // nickname resolver reads the mock nickname the way a real
+            // login reads the platform's. The resolver (debug builds)
+            // consults this variable at construction; every login
+            // constructs its own, so the env is set once here before
+            // any login window can open.
+            let profile = url
+                .join("aweme/v1/web/im/user/info/")
+                .expect("the mock user-info route joins the mock origin");
+            std::env::set_var("LUMICATCH_PROFILE_URL", profile.as_str());
             tracing::info!(%url, "mock login page served (LUMICATCH_MOCK_LOGIN=1)");
         }
     }

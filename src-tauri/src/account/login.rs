@@ -68,6 +68,7 @@ use crate::account::cookies::KeyCookies;
 use crate::account::crypto::{AccountCipher, CryptoError, MasterKeyError};
 #[cfg(debug_assertions)]
 use crate::account::mock_login;
+use crate::account::profile::NicknameResolver;
 use crate::account::session::{SessionEvent, SessionStatus};
 use crate::account::store::{AccountStore, AccountStoreError, NewAccount, StatusWrite};
 
@@ -142,6 +143,23 @@ const LOGIN_DEADLINE: Duration = Duration::from_secs(600);
 /// the 600s login deadline it guards. The user with no network gets
 /// feedback in ~15s, not 10 minutes.
 pub const NAVIGATION_BUDGET: Duration = Duration::from_secs(15);
+
+/// The nickname read's budget (T U.10, trial feedback #4): the
+/// user-info round-trip a fresh landing makes before it stores the
+/// default label. Short by design — the nickname is a presentation
+/// nicety and **must never stall the landing** (the task's hard
+/// rule): a resolution that misses the budget degrades the label to
+/// the platform default (`"douyin"`) and the login lands regardless.
+/// The resolver's own client carries the same probe-shaped budgets
+/// (connect 5s / total 10s) as the first cap; this wrap is the hard
+/// outer bound that also covers a stalled body read.
+const NICKNAME_BUDGET: Duration = Duration::from_secs(10);
+
+/// The fallback label a landing stores when no nickname resolved —
+/// the pre-T U.10 default, kept as the degrade target (and still the
+/// paste lane's label: that flow keeps its default until its own
+/// nickname follow-up).
+const DEFAULT_LABEL: &str = "douyin";
 
 /// The login flow's event payload — the `account_state_changed` Tauri
 /// event the accounts page listens to (state transitions are events,
@@ -794,7 +812,18 @@ pub fn start_login_window<R: Runtime>(
     store: Arc<AccountStore>,
     cipher: Arc<AccountCipher>,
 ) -> Result<(), LoginError> {
-    spawn_login_flow(app, login_page_url(), store, cipher, Landing::NewRow)
+    // T U.10: the landing's nickname resolver — the production
+    // douyin lane (the dev mock lane overrides its endpoint through
+    // LUMICATCH_PROFILE_URL; see `profile`'s docs).
+    let resolver = Arc::new(crate::account::profile::DouyinNicknameResolver::new());
+    spawn_login_flow(
+        app,
+        login_page_url(),
+        store,
+        cipher,
+        resolver,
+        Landing::NewRow,
+    )
 }
 
 /// Opens the login window in **recovery mode** (FR-AC-06-A2): the same
@@ -815,11 +844,17 @@ pub fn start_relogin_window<R: Runtime>(
     cipher: Arc<AccountCipher>,
     account_id: String,
 ) -> Result<(), LoginError> {
+    // The recovery lane's resolver is the production douyin lane like
+    // the 添加 lane's — the landing never consults it on the recovery
+    // arm (a row the user labeled explicitly keeps its label), so the
+    // construction is shared for shape parity only.
+    let resolver = Arc::new(crate::account::profile::DouyinNicknameResolver::new());
     spawn_login_flow(
         app,
         login_page_url(),
         store,
         cipher,
+        resolver,
         Landing::Recover(account_id),
     )
 }
@@ -829,12 +864,14 @@ pub fn start_relogin_window<R: Runtime>(
 /// `page_url` is the lane's resolved login page URL (the seam the tests
 /// inject — production resolves it via [`login_page_url`]); the cookie
 /// URL follows the same lane rule ([`cookie_url_for`] — domain
-/// alignment, UX-R1-04).
+/// alignment, UX-R1-04). `resolver` is the nickname seam the landing's
+/// `LoggedIn` arm consults for the new row's default label (T U.10).
 fn spawn_login_flow<R: Runtime>(
     app: &tauri::AppHandle<R>,
     page_url: Url,
     store: Arc<AccountStore>,
     cipher: Arc<AccountCipher>,
+    resolver: Arc<dyn NicknameResolver>,
     landing: Landing,
 ) -> Result<(), LoginError> {
     if let Some(existing) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
@@ -952,7 +989,7 @@ fn spawn_login_flow<R: Runtime>(
         } else {
             LoginDetection::Unreachable
         };
-        land_outcome(app, store, cipher, landing, detection).await;
+        land_outcome(app, store, cipher, resolver, landing, detection).await;
     });
     Ok(())
 }
@@ -994,15 +1031,39 @@ enum Landing {
 /// machine's `aborted` semantics are untouched. A store failure on the
 /// landing arm reports plain `aborted` with no grain: no row changed
 /// either way, and the page's refresh shows the honest state.
+///
+/// `resolver` is the nickname seam (T U.10, trial feedback #4): a
+/// **new** row's default label is the platform nickname when one
+/// resolves inside [`NICKNAME_BUDGET`] — the read rides the landed
+/// session's cookies, the budget is short, and a miss degrades to
+/// [`DEFAULT_LABEL`] without ever blocking the landing. The
+/// **recovery** arm never consults the seam (a row the user labeled
+/// explicitly keeps its label — the nickname is an enhancement on the
+/// 添加 lane, never a rewrite of an existing identity).
 async fn land_outcome<R: Runtime>(
     app: tauri::AppHandle<R>,
     store: Arc<AccountStore>,
     cipher: Arc<AccountCipher>,
+    resolver: Arc<dyn NicknameResolver>,
     landing: Landing,
     detection: LoginDetection,
 ) {
     match detection {
         LoginDetection::LoggedIn(cookies) => {
+            // T U.10: the new row's default label — the platform
+            // nickname when one resolves inside the budget, the
+            // platform default otherwise. The recovery lane never
+            // asks (its row keeps the label it has). Resolved here,
+            // on the async worker, before the blocking landing task:
+            // the label is a plain string by the time SQLite sees it,
+            // and a nickname miss never delays the store write.
+            let label = match &landing {
+                Landing::NewRow => {
+                    default_label(resolver.as_ref(), &cookies, NICKNAME_BUDGET).await
+                }
+                Landing::Recover(_) => None,
+            }
+            .unwrap_or_else(|| DEFAULT_LABEL.to_owned());
             // Blocking SQLite work off the async worker, then land
             // the outcome (J4 step 2: 读取 → 加密 → 入库 → 关窗; the
             // recovery lane swaps 入库 for the row's replace+recover).
@@ -1011,7 +1072,7 @@ async fn land_outcome<R: Runtime>(
                 Landing::Recover(account_id) => Some(account_id.clone()),
             };
             let joined = tauri::async_runtime::spawn_blocking(move || match landing {
-                Landing::NewRow => complete_login(&store, &cipher, "douyin", "douyin", &cookies)
+                Landing::NewRow => complete_login(&store, &cipher, "douyin", &label, &cookies)
                     .map(|id| (id, "douyin".to_owned()))
                     .map_err(|error| error.to_string()),
                 Landing::Recover(account_id) => {
@@ -1140,9 +1201,10 @@ pub async fn land_login_outcome<R: Runtime>(
     app: tauri::AppHandle<R>,
     store: Arc<AccountStore>,
     cipher: Arc<AccountCipher>,
+    resolver: Arc<dyn NicknameResolver>,
     detection: LoginDetection,
 ) {
-    land_outcome(app, store, cipher, Landing::NewRow, detection).await;
+    land_outcome(app, store, cipher, resolver, Landing::NewRow, detection).await;
 }
 
 /// Lands one detector outcome for an **expired** row's recovery
@@ -1152,10 +1214,57 @@ pub async fn land_relogin_outcome<R: Runtime>(
     app: tauri::AppHandle<R>,
     store: Arc<AccountStore>,
     cipher: Arc<AccountCipher>,
+    resolver: Arc<dyn NicknameResolver>,
     account_id: String,
     detection: LoginDetection,
 ) {
-    land_outcome(app, store, cipher, Landing::Recover(account_id), detection).await;
+    land_outcome(
+        app,
+        store,
+        cipher,
+        resolver,
+        Landing::Recover(account_id),
+        detection,
+    )
+    .await;
+}
+
+/// The new row's default label (T U.10): the resolver's nickname read
+/// inside its short budget — `None` on any miss or timeout, never an
+/// error. The timeout is the landing's own hard bound: the resolver's
+/// client is probe-shaped (10s total) but a stalled body read must
+/// still not delay the store write past the budget, so the wrap
+/// covers the whole call. A miss logs key names only (INV-ACC-01 —
+/// the values ride the request inside the resolver, never a log
+/// line).
+async fn default_label(
+    resolver: &dyn NicknameResolver,
+    cookies: &KeyCookies,
+    budget: Duration,
+) -> Option<String> {
+    match tokio::time::timeout(budget, resolver.nickname(cookies)).await {
+        Ok(Some(nickname)) => {
+            tracing::debug!(
+                keys = %cookies.names().collect::<Vec<_>>().join(","),
+                "the landed account's nickname resolved — it becomes the default label"
+            );
+            Some(nickname)
+        }
+        Ok(None) => {
+            tracing::debug!(
+                keys = %cookies.names().collect::<Vec<_>>().join(","),
+                "the nickname resolution missed — the label degrades to the platform default"
+            );
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                budget_secs = budget.as_secs(),
+                "the nickname resolution exceeded its budget — the label degrades to the platform default"
+            );
+            None
+        }
+    }
 }
 
 /// Closes the login window (the success path of J4 step 2).
@@ -1170,6 +1279,12 @@ fn close_login_window<R: Runtime>(app: &tauri::AppHandle<R>) {
 /// Spawns the mock login page on an ephemeral loopback port and returns
 /// its URL — the dev-run verification hook (`LUMICATCH_MOCK_LOGIN=1`,
 /// debug builds only; see `app::init_engine_state`).
+///
+/// T U.10: the same listener also serves the mock user-info route
+/// (`mock_login`'s `/aweme/v1/web/im/user/info/` answer), so the
+/// caller wires `LUMICATCH_PROFILE_URL` to the route on this origin —
+/// a mock login's landing resolves its nickname exactly the way a
+/// real login's does.
 ///
 /// Not registered in release builds: a debug-only path with no
 /// production effect.
@@ -1207,6 +1322,46 @@ mod tests {
     struct ScriptedSource {
         reads: Vec<Vec<(String, String)>>,
         calls: AtomicUsize,
+    }
+
+    /// A nickname resolver seam mock (T U.10): the script the landing
+    /// tests inject where production reads the platform. `None`
+    /// scripts the degrade path; a `Some` scripts a resolved
+    /// nickname; a `delay` longer than the budget scripts the
+    /// timeout path without any HTTP at all.
+    struct ScriptedResolver {
+        answer: Option<String>,
+        delay: Option<Duration>,
+        calls: AtomicUsize,
+    }
+
+    impl ScriptedResolver {
+        fn new(answer: Option<&str>) -> Self {
+            Self {
+                answer: answer.map(str::to_owned),
+                delay: None,
+                calls: AtomicUsize::new(0),
+            }
+        }
+
+        fn stalling(delay: Duration) -> Self {
+            Self {
+                answer: Some("迟到昵称".to_owned()),
+                delay: Some(delay),
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl NicknameResolver for ScriptedResolver {
+        async fn nickname(&self, _cookies: &KeyCookies) -> Option<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(delay) = self.delay {
+                tokio::time::sleep(delay).await;
+            }
+            self.answer.clone()
+        }
     }
 
     impl ScriptedSource {
@@ -1809,6 +1964,7 @@ mod tests {
             app.handle().clone(),
             Arc::clone(&store),
             Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::new(None)),
             LoginDetection::LoggedIn(cookies),
         )
         .await;
@@ -1840,6 +1996,7 @@ mod tests {
             app.handle().clone(),
             Arc::clone(&store),
             Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::new(None)),
             LoginDetection::Timeout,
         )
         .await;
@@ -1864,6 +2021,7 @@ mod tests {
             app.handle().clone(),
             Arc::clone(&store),
             Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::new(None)),
             LoginDetection::Aborted,
         )
         .await;
@@ -1892,6 +2050,7 @@ mod tests {
             app.handle().clone(),
             Arc::clone(&store),
             Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::new(None)),
             LoginDetection::Unreachable,
         )
         .await;
@@ -1929,6 +2088,7 @@ mod tests {
             app.handle().clone(),
             Arc::clone(&store),
             Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::new(None)),
             account_id.clone(),
             LoginDetection::Unreachable,
         )
@@ -1998,6 +2158,7 @@ mod tests {
             app.handle().clone(),
             Arc::clone(&store),
             Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::new(Some("不应出现的昵称"))),
             account_id.clone(),
             LoginDetection::LoggedIn(KeyCookies::from_pairs([
                 ("sessionid".to_owned(), "relogin-fresh".to_owned()),
@@ -2051,6 +2212,7 @@ mod tests {
             app.handle().clone(),
             Arc::clone(&store),
             Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::new(None)),
             account_id.clone(),
             LoginDetection::Aborted,
         )
@@ -2111,5 +2273,189 @@ mod tests {
             matches!(missing, ReloginError::NotFound { .. }),
             "got {missing:?}"
         );
+    }
+
+    // -----------------------------------------------------------------
+    // T U.10 — the nickname label (trial feedback #4)
+    // -----------------------------------------------------------------
+
+    /// U10-A1 [自动]: the mock user-info answer carries a nickname →
+    /// the landed account's default label **is** the nickname (not the
+    /// bare `"douyin"`).
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_resolved_nickname_becomes_the_landed_default_label() {
+        let (app, events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        let resolver = Arc::new(ScriptedResolver::new(Some("拾光昵称")));
+        land_login_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            resolver,
+            LoginDetection::LoggedIn(KeyCookies::from_pairs(mock_login::mock_cookie_pairs())),
+        )
+        .await;
+        // The login landed: one active row (the nickname is an
+        // enhancement on the landing, never a gate on it).
+        let rows = store.list().expect("list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, SessionStatus::Active);
+        // U10-A1 itself: the label is the nickname.
+        assert_eq!(rows[0].label, "拾光昵称");
+        // The landing event is unchanged by the label lane.
+        let emitted = events.lock().expect("event sink").clone();
+        assert_eq!(emitted.len(), 1);
+        assert_eq!(emitted[0].status, "active");
+    }
+
+    /// U10-A2 [自动], miss arm: the resolver answers nothing → the
+    /// label degrades to the platform default and the login **still
+    /// lands** (active) — the nickname never gates the landing.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn an_unresolved_nickname_degrades_the_label_and_still_lands() {
+        let (app, _events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        land_login_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::new(None)),
+            LoginDetection::LoggedIn(KeyCookies::from_pairs(mock_login::mock_cookie_pairs())),
+        )
+        .await;
+        let rows = store.list().expect("list");
+        assert_eq!(rows.len(), 1, "the login lands regardless of the nickname");
+        assert_eq!(rows[0].status, SessionStatus::Active);
+        assert_eq!(
+            rows[0].label, "douyin",
+            "the degrade target is the platform default"
+        );
+    }
+
+    /// U10-A2 [自动], timeout arm: the resolver stalls past its budget
+    /// → the label degrades and the login still lands. The stall here
+    /// is longer than the budget the test injects, so the landing's
+    /// own `tokio::time::timeout` wrap is what cuts it off (the
+    /// resolver itself would happily keep sleeping).
+    #[tokio::test]
+    async fn a_stalling_nickname_resolution_times_out_and_still_lands() {
+        // The production budget against a resolver that stalls 60s —
+        // the wrap must cut it at 10s, not wait the resolver out.
+        let resolver = ScriptedResolver::stalling(Duration::from_secs(60));
+        let started = Instant::now();
+        let label = default_label(&resolver, &mock_key_cookies(), NICKNAME_BUDGET).await;
+        let elapsed = started.elapsed();
+        assert_eq!(label, None, "the budget turns the stall into a miss");
+        assert!(
+            elapsed < Duration::from_secs(30),
+            "the wrap cut the stall at the budget, not at the resolver's delay ({elapsed:?})"
+        );
+        // And the landing over the same stall: still lands, default
+        // label.
+        let (app, _events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        land_login_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::stalling(Duration::from_secs(60))),
+            LoginDetection::LoggedIn(mock_key_cookies()),
+        )
+        .await;
+        let rows = store.list().expect("list");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, SessionStatus::Active);
+        assert_eq!(rows[0].label, "douyin");
+    }
+
+    /// U10-A3 [自动]: the recovery lane never consults the nickname
+    /// seam — a row the user labeled explicitly (any label, "工作号"
+    /// here) keeps it through a re-login landing.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_relogin_landing_keeps_the_rows_label_without_consulting_the_seam() {
+        let (app, _events) = listening_app();
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        // An expired row the user labeled explicitly.
+        let cookies = KeyCookies::from_pairs([
+            ("sessionid".to_owned(), "relogin-old".to_owned()),
+            ("ttwid".to_owned(), "relogin-old-ttwid".to_owned()),
+        ]);
+        let account_id =
+            complete_login(&store, &cipher, "douyin", "工作号", &cookies).expect("landing");
+        store
+            .set_status(
+                &account_id,
+                SessionStatus::Active,
+                SessionStatus::Expired,
+                None,
+            )
+            .expect("expire the row");
+
+        let resolver = ScriptedResolver::new(Some("不应出现的昵称"));
+        let consultations = Arc::new(AtomicUsize::new(0));
+        let counting = CountingResolver {
+            inner: resolver,
+            consultations: Arc::clone(&consultations),
+        };
+        land_relogin_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            Arc::new(counting),
+            account_id.clone(),
+            LoginDetection::LoggedIn(KeyCookies::from_pairs([
+                ("sessionid".to_owned(), "relogin-fresh".to_owned()),
+                ("ttwid".to_owned(), "relogin-fresh-ttwid".to_owned()),
+            ])),
+        )
+        .await;
+
+        // The row recovered with its own label intact.
+        let record = store.get(&account_id).expect("get").expect("row");
+        assert_eq!(record.status, SessionStatus::Active);
+        assert_eq!(
+            record.label, "工作号",
+            "the recovery never rewrites the label"
+        );
+        // And the seam was never consulted (the recovery arm skips
+        // the nickname read entirely, not "reads and discards").
+        assert_eq!(
+            consultations.load(Ordering::SeqCst),
+            0,
+            "the recovery lane must not even ask"
+        );
+    }
+
+    /// A counting wrapper the A3 test reads its consultation count
+    /// through — the seam the landing would call if the recovery arm
+    /// ever asked.
+    struct CountingResolver {
+        inner: ScriptedResolver,
+        consultations: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl NicknameResolver for CountingResolver {
+        async fn nickname(&self, cookies: &KeyCookies) -> Option<String> {
+            self.consultations.fetch_add(1, Ordering::SeqCst);
+            self.inner.nickname(cookies).await
+        }
+    }
+
+    /// The mock cookie helper the no-debug gate arms share (the tests
+    /// above the gate use `mock_login::mock_cookie_pairs` directly).
+    fn mock_key_cookies() -> KeyCookies {
+        KeyCookies::from_pairs(vec![
+            ("sessionid".to_owned(), "nick-session".to_owned()),
+            ("sessionid_ss".to_owned(), "nick-session-ss".to_owned()),
+            ("ttwid".to_owned(), "nick-ttwid".to_owned()),
+        ])
     }
 }
