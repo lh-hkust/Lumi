@@ -83,8 +83,41 @@ if command -v rustup >/dev/null 2>&1; then
   fi
 fi
 
+# --- toolchain completeness (host triple / dlltool / MSVC) -----------
+# rust-toolchain.toml pins the channel but cannot force a host triple.
+# If the default host is MinGW (gnu), cargo needs dlltool from MinGW
+# binutils; if it is MSVC, the VS Build Tools linker must be reachable.
+NEED_MSWITCH=false
+if command -v rustc >/dev/null 2>&1; then
+  HOST_TRIPLE="$(rustc -vV 2>/dev/null | sed -n 's/^host: //p' || true)"
+  if printf '%s' "$HOST_TRIPLE" | grep -qi "windows-gnu"; then
+    # MinGW host — requires dlltool from MinGW binutils
+    if ! command -v dlltool >/dev/null 2>&1; then
+      echo "    dlltool not found. Your Rust host is MinGW (gnu) which requires dlltool from MinGW binutils." >&2
+      echo "    Either: (1) Add MinGW bin/ to PATH, or" >&2
+      echo "            (2) Switch to MSVC: 'rustup default 1.87.0-x86_64-pc-windows-msvc'" >&2
+      NEED_MSWITCH=true
+    fi
+  elif printf '%s' "$HOST_TRIPLE" | grep -qi "windows-msvc"; then
+    # MSVC host — verify the MSVC linker or VS Build Tools are reachable
+    if ! command -v link.exe >/dev/null 2>&1 && ! command -v cl.exe >/dev/null 2>&1; then
+      VSWHERE=""
+      for p in \
+        "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" \
+        "/c/Program Files/Microsoft Visual Studio/Installer/vswhere.exe"; do
+        if [ -f "$p" ]; then VSWHERE="$p"; break; fi
+      done
+      if [ -z "$VSWHERE" ] || ! "$VSWHERE" -latest -property installationPath >/dev/null 2>&1; then
+        echo "    MSVC host detected but no Visual Studio Build Tools found." >&2
+        echo "    Install Visual Studio Build Tools (C++ workload) and retry." >&2
+        exit 1
+      fi
+    fi
+  fi
+fi
+
 # --- handle missing deps ----------------------------------------------
-if [ "$NEED_INSTALL" = true ] || [ "$NEED_TOOLCHAIN" = true ]; then
+if [ "$NEED_INSTALL" = true ] || [ "$NEED_TOOLCHAIN" = true ] || [ "$NEED_MSWITCH" = true ]; then
   if [ "$INSTALL" = true ]; then
     if [ "$NEED_INSTALL" = true ]; then
       echo "    --install: running pnpm install …"
@@ -99,6 +132,11 @@ if [ "$NEED_INSTALL" = true ] || [ "$NEED_TOOLCHAIN" = true ]; then
     if [ ! -x "${ROOT_DIR}/node_modules/.bin/tauri" ]; then
       echo "    tauri CLI still not found after pnpm install. Check @tauri-apps/cli in devDependencies." >&2
       exit 1
+    fi
+    if [ "$NEED_MSWITCH" = true ]; then
+      echo "    --install: switching to MSVC toolchain (x86_64-pc-windows-msvc) …"
+      rustup toolchain install 1.87.0-x86_64-pc-windows-msvc
+      rustup default 1.87.0-x86_64-pc-windows-msvc
     fi
   else
     echo "    Or run this script with --install to install dependencies automatically." >&2

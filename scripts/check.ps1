@@ -103,6 +103,41 @@ if (Get-Command rustup -ErrorAction SilentlyContinue) {
         exit 1
     }
 }
+# --- toolchain completeness (host triple / dlltool / MSVC) -----------
+# rust-toolchain.toml pins the channel but cannot force a host triple.
+# If the default host is MinGW (gnu), cargo needs dlltool from MinGW
+# binutils; if it is MSVC, the VS Build Tools linker must be reachable.
+if (Get-Command rustc -ErrorAction SilentlyContinue) {
+    $rustcVV = (rustc -vV 2>$null) -join "`n"
+    if ($rustcVV -match '(?m)^host:\s*(.+)$') {
+        $HostTriple = $Matches[1].Trim()
+    } else {
+        $HostTriple = ''
+    }
+    if ($HostTriple -match 'windows-gnu') {
+        # MinGW host — requires dlltool from MinGW binutils
+        if (-not (Get-Command dlltool -ErrorAction SilentlyContinue)) {
+            Write-Host "    dlltool not found. Your Rust host is MinGW (gnu) which requires dlltool from MinGW binutils."
+            Write-Host "    Either: (1) Add MinGW bin/ to PATH, or"
+            Write-Host "            (2) Switch to MSVC: 'rustup default 1.87.0-x86_64-pc-windows-msvc'"
+            exit 1
+        }
+    } elseif ($HostTriple -match 'windows-msvc') {
+        # MSVC host — verify the MSVC linker or VS Build Tools are reachable
+        if (-not (Get-Command link.exe -ErrorAction SilentlyContinue) -and
+            -not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            if (-not (Test-Path $vswhere)) {
+                $vswhere = "${env:ProgramFiles}\Microsoft Visual Studio\Installer\vswhere.exe"
+            }
+            if (-not (Test-Path $vswhere) -or -not (& $vswhere -latest -property installationPath 2>$null)) {
+                Write-Host "    MSVC host detected but no Visual Studio Build Tools found."
+                Write-Host "    Install Visual Studio Build Tools (C++ workload) and retry."
+                exit 1
+            }
+        }
+    }
+}
 Write-Host "    ok"
 
 $runFmt = {
