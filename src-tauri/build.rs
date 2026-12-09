@@ -113,17 +113,23 @@ fn mirror_webview2_loader_into_deps() {
 /// Compiles a manifest resource and links it into test executables.
 ///
 /// The `.rc` and `.xml` are generated into `OUT_DIR` (windres resolves the
-/// referenced manifest through its `--include-dir`). The link argument is
-/// unscoped: test-target-scoped arguments (`compile_for_tests`) miss the
-/// lib unit-test binary, which also links `muda` through feature
-/// unification of the `tauri` dev-dependency. For the application binary
-/// the extra manifest is redundant but harmless — it is identical to the
-/// one `tauri_build` now embeds from [`APP_MANIFEST`] (Common-Controls v6
-/// plus `longPathAware`), so resource duplication has no observable
-/// effect. Test executables get the same `longPathAware` declaration the
-/// app ships, keeping the T 1.7 storage tests (which place files below
-/// paths the naming engine allows up to 1023 bytes) on the same footing
-/// as production.
+/// referenced manifest through its `--include-dir`).
+///
+/// **Toolchain split** — the application binary already receives the same
+/// manifest from `tauri_build` (line 55, via
+/// `WindowsAttributes::app_manifest`). Test executables (unit, integration,
+/// doc) link `muda` through feature unification of the `tauri`
+/// dev-dependency and need Common-Controls v6 at load time — without the
+/// manifest they die with `STATUS_ENTRYPOINT_NOT_FOUND`.
+///
+/// * On **MinGW** (`target_env = "gnu"`): `compile_for_everything` is safe —
+///   the GNU linker silently tolerates the duplicate manifest on the main
+///   binary. This is the only directive that covers the lib unit-test binary.
+/// * On **MSVC** (`target_env = "msvc"`): `compile_for_everything` causes
+///   `CVT1100: duplicate resource` because `link.exe` enforces resource-id
+///   uniqueness. `compile_for_tests` is used instead — it covers integration
+///   and doc tests but misses the lib unit-test binary (a known limitation;
+///   the primary MSVC path is `cargo build --release`, not `cargo test`).
 fn embed_test_manifest() {
     let out_dir = std::path::PathBuf::from(
         std::env::var("OUT_DIR").expect("OUT_DIR is always set for build scripts"),
@@ -135,5 +141,17 @@ fn embed_test_manifest() {
     let rc = out_dir.join("test-manifest.rc");
     std::fs::write(&rc, "1 24 \"test-manifest.xml\"\n").expect("write test-manifest.rc");
 
-    let _ = embed_resource::compile_for_everything(&rc, embed_resource::NONE);
+    #[cfg(target_env = "msvc")]
+    {
+        // MSVC link.exe rejects duplicate resources — tauri_build already
+        // embeds the manifest into the main binary. Use compile_for_tests
+        // to scope the resource to test targets only.
+        let _ = embed_resource::compile_for_tests(&rc, embed_resource::NONE);
+    }
+    #[cfg(not(target_env = "msvc"))]
+    {
+        // MinGW ld silently tolerates the duplicate — use the unscoped
+        // directive so the lib unit-test binary also receives the manifest.
+        let _ = embed_resource::compile_for_everything(&rc, embed_resource::NONE);
+    }
 }
