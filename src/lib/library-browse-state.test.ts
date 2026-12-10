@@ -25,7 +25,7 @@ import {
 
 /** A fixture entry (distinct work ids so appends are checkable). */
 function entry(workId: string, overrides: Partial<LibraryEntryDto> = {}): LibraryEntryDto {
-  return {
+  const base: LibraryEntryDto = {
     platform: "douyin",
     work_id: workId,
     author_name: "Author",
@@ -37,8 +37,10 @@ function entry(workId: string, overrides: Partial<LibraryEntryDto> = {}): Librar
     mode: "post",
     recorded_at: "2026-12-02T10:00:00Z",
     files: [],
-    ...overrides,
+    tags: [],
+    groups: [],
   };
+  return { ...base, ...overrides };
 }
 
 /** A fixture query answer. */
@@ -67,6 +69,9 @@ describe("the first screen", () => {
       mode: null,
       media_type: null,
       search: null,
+      tags: [],
+      tag_match: "any",
+      group_id: null,
       offset: 0,
       limit: LIBRARY_PAGE_SIZE,
     });
@@ -90,13 +95,17 @@ describe("filters and search stack into one query", () => {
       { type: "filters-set", filters: { mode: "like", mediaType: "video" } },
       { type: "search-set", search: "travel" },
     ]);
-    // All four filters + the search AND-compose in one query.
+    // All four facets + the search AND-compose in one query; the two
+    // organize dimensions ride along at their clear defaults.
     expect(browseQuery(stacked)).toEqual({
       platform: "douyin",
       author_id: null,
       mode: "like",
       media_type: "video",
       search: "travel",
+      tags: [],
+      tag_match: "any",
+      group_id: null,
       offset: 0,
       limit: LIBRARY_PAGE_SIZE,
     });
@@ -280,3 +289,117 @@ describe("the timing constants", () => {
     expect(LIBRARY_PAGE_SIZE).toBeLessThanOrEqual(200);
   });
 });
+
+// ---------------------------------------------------------------------------
+// T U.17a — the organize dimensions stack onto the browse query
+// ---------------------------------------------------------------------------
+
+describe("the tag and group dimensions stack onto the browse (FR-LB-10/11)", () => {
+  it("a tag filter narrows the query, canonicalizes the tag order, and counts as narrowing", () => {
+    const state = drive([
+      { type: "filters-set", filters: { tags: [" trips ", "guides", "trips", ""] } },
+    ]);
+    // Trimmed, blanks dropped, sorted: an equal set is an equal filter.
+    expect(state.filters.tags).toEqual(["guides", "trips"]);
+    expect(state.requestSeq).toBe(1);
+    expect(browseQuery(state)).toMatchObject({
+      tags: ["guides", "trips"],
+      tag_match: "any",
+      group_id: null,
+    });
+    expect(activeFilterCount(state)).toBe(1);
+    // A tag browse with zero matches is the no-results state, not the
+    // first-run empty library.
+    expect(isNoResults({ ...state, status: "ready", total: 0 })).toBe(true);
+    expect(isEmptyLibrary({ ...state, status: "ready", total: 0 })).toBe(false);
+  });
+
+  it("the same tag set in another order is the same filter (no refetch)", () => {
+    const first = drive([{ type: "filters-set", filters: { tags: ["a", "b"] } }]);
+    // The no-op edit answers the SAME instance (the refetch guard).
+    expect(browseReducer(first, { type: "filters-set", filters: { tags: ["b", "a"] } })).toBe(
+      first,
+    );
+  });
+
+  it("the match mode changes the query without touching the tag set", () => {
+    const state = drive([
+      { type: "filters-set", filters: { tags: ["a", "b"] } },
+      { type: "filters-set", filters: { tagMatch: "all" } },
+    ]);
+    expect(state.filters.tags).toEqual(["a", "b"]);
+    expect(browseQuery(state).tag_match).toBe("all");
+    expect(state.requestSeq).toBe(2);
+  });
+
+  it("a renamed tag keeps the active filter on its new name (J8 step 5 keeps the context)", () => {
+    const state = drive([
+      { type: "filters-set", filters: { tags: ["old", "other"] } },
+      { type: "tag-renamed", from: "old", to: "new" },
+    ]);
+    expect(state.filters.tags).toEqual(["new", "other"]);
+    expect(state.status).toBe("loading");
+    // A rename of a tag that is not filtering changes nothing.
+    const untouched = drive([
+      { type: "filters-set", filters: { tags: ["other"] } },
+      { type: "tag-renamed", from: "old", to: "new" },
+    ]);
+    expect(untouched.filters.tags).toEqual(["other"]);
+    expect(untouched.requestSeq).toBe(1);
+  });
+
+  it("a deleted tag leaves the active filter", () => {
+    const state = drive([
+      { type: "filters-set", filters: { tags: ["gone", "kept"] } },
+      { type: "tag-forgotten", name: "gone" },
+    ]);
+    expect(state.filters.tags).toEqual(["kept"]);
+    expect(activeFilterCount(state)).toBe(1);
+    // Forgetting a tag that is not filtering is a no-op.
+    expect(
+      drive([
+        { type: "filters-set", filters: { tags: ["kept"] } },
+        { type: "tag-forgotten", name: "gone" },
+      ]).requestSeq,
+    ).toBe(1);
+  });
+
+  it("browsing a group is one more filter; a deleted group returns to every entry", () => {
+    const browsing = drive([{ type: "filters-set", filters: { groupId: 7 } }]);
+    expect(browseQuery(browsing).group_id).toBe(7);
+    expect(activeFilterCount(browsing)).toBe(1);
+
+    const gone = organize(browsing, { type: "group-forgotten", id: 7 });
+    expect(gone.filters.groupId).toBeNull();
+    expect(activeFilterCount(gone)).toBe(0);
+    expect(gone.status).toBe("loading");
+    // Another group's deletion does not disturb the browse.
+    expect(organize(browsing, { type: "group-forgotten", id: 8 })).toBe(browsing);
+  });
+
+  it("every dimension stacks: facets + tags + group + search in one query", () => {
+    const state = drive([
+      { type: "filters-set", filters: { platform: "douyin", mode: "post" } },
+      { type: "filters-set", filters: { tags: ["a", "b"], tagMatch: "all", groupId: 3 } },
+      { type: "search-set", search: "travel" },
+    ]);
+    expect(browseQuery(state)).toEqual({
+      platform: "douyin",
+      author_id: null,
+      mode: "post",
+      media_type: null,
+      search: "travel",
+      tags: ["a", "b"],
+      tag_match: "all",
+      group_id: 3,
+      offset: 0,
+      limit: LIBRARY_PAGE_SIZE,
+    });
+    expect(activeFilterCount(state)).toBe(5);
+  });
+});
+
+/** Applies one more event to a driven state. */
+function organize(state: LibraryBrowseState, event: LibraryBrowseEvent): LibraryBrowseState {
+  return browseReducer(state, event);
+}

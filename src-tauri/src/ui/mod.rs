@@ -28,12 +28,15 @@
 //! `verify_library` / `redownload_missing` / `register_orphan` —
 //! `recovery`); T U.8 adds the window-theme sync command
 //! (`sync_window_theme` — `window_theme`, the title-bar/content
-//! coordination seam).
+//! coordination seam); T U.17a adds the library organize surface
+//! (`list_library_tags` / `list_library_groups` / the tag and group
+//! mutations / `query_library_keys` — `organize`).
 
 pub mod account;
 pub mod acquisition;
 pub mod library;
 pub mod logging;
+pub mod organize;
 pub mod recovery;
 pub mod schedules;
 pub mod settings;

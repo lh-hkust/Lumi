@@ -23,12 +23,29 @@ export const SEARCH_DEBOUNCE_MS = 200;
  */
 export const ENTRY_REFRESH_DEBOUNCE_MS = 500;
 
-/** The four composable filters (FR-LB-04; all-null = the unfiltered all state). */
+/** How several selected tags combine (FR-LB-10: union / intersection). */
+export type TagMatch = "any" | "all";
+
+/**
+ * The composable filters (FR-LB-04's four facets + FR-LB-10/11's two
+ * organize dimensions, T U.17a; the all-clear state = the unfiltered
+ * listing). Every dimension is one more AND-composed clause of the same
+ * browse query, so any of them stacks with any other.
+ */
 export interface BrowseFilters {
   platform: string | null;
   authorId: string | null;
   mode: string | null;
   mediaType: string | null;
+  /** The tag names an entry must carry (FR-LB-10), sorted; empty = no
+   * tag filter. Names, not ids: the query addresses a tag by name, which
+   * is what makes a renamed tag's old name stop matching (FR-LB-10-A2). */
+  tags: string[];
+  /** How several `tags` combine. */
+  tagMatch: TagMatch;
+  /** The group whose members are being browsed (FR-LB-11); `null` =
+   * every entry regardless of group. */
+  groupId: number | null;
 }
 
 /** The dual view (FR-LB-04: the card grid + list dual view). */
@@ -85,12 +102,27 @@ export type LibraryBrowseEvent =
   | { type: "load-failed"; message: string }
   | { type: "load-more-failed"; message: string }
   | { type: "load-more-retry" }
-  | { type: "entry-created" };
+  | { type: "entry-created" }
+  /** A tag was renamed (T U.17a): an active tag filter follows the tag
+   * to its new name — the browse keeps its filter context (J8 step 5). */
+  | { type: "tag-renamed"; from: string; to: string }
+  /** A tag was deleted: it leaves the active tag filter. */
+  | { type: "tag-forgotten"; name: string }
+  /** A group was deleted: browsing it ends (back to every entry). */
+  | { type: "group-forgotten"; id: number };
 
 /** The initial state: first screen, grid view, no filters, loading. */
 export function initialBrowseState(): LibraryBrowseState {
   return {
-    filters: { platform: null, authorId: null, mode: null, mediaType: null },
+    filters: {
+      platform: null,
+      authorId: null,
+      mode: null,
+      mediaType: null,
+      tags: [],
+      tagMatch: "any",
+      groupId: null,
+    },
     search: "",
     view: "grid",
     status: "loading",
@@ -113,13 +145,44 @@ export function browseReducer(
 ): LibraryBrowseState {
   switch (event.type) {
     case "filters-set": {
-      const merged = { ...state.filters, ...event.filters };
+      const merged = {
+        ...state.filters,
+        ...event.filters,
+        tags: sortedTags(event.filters.tags ?? state.filters.tags),
+      };
       if (shallowEqualFilters(merged, state.filters)) return state;
       return resetResults({ ...state, filters: merged, requestSeq: state.requestSeq + 1 });
     }
     case "search-set": {
       if (event.search === state.search) return state;
       return resetResults({ ...state, search: event.search, requestSeq: state.requestSeq + 1 });
+    }
+    case "tag-renamed": {
+      if (!state.filters.tags.includes(event.from)) return state;
+      return resetResults({
+        ...state,
+        filters: {
+          ...state.filters,
+          tags: sortedTags(state.filters.tags.map((tag) => (tag === event.from ? event.to : tag))),
+        },
+        requestSeq: state.requestSeq + 1,
+      });
+    }
+    case "tag-forgotten": {
+      if (!state.filters.tags.includes(event.name)) return state;
+      return resetResults({
+        ...state,
+        filters: { ...state.filters, tags: state.filters.tags.filter((tag) => tag !== event.name) },
+        requestSeq: state.requestSeq + 1,
+      });
+    }
+    case "group-forgotten": {
+      if (state.filters.groupId !== event.id) return state;
+      return resetResults({
+        ...state,
+        filters: { ...state.filters, groupId: null },
+        requestSeq: state.requestSeq + 1,
+      });
     }
     case "view-set":
       return state.view === event.view ? state : { ...state, view: event.view };
@@ -190,6 +253,9 @@ export function browseQuery(state: LibraryBrowseState): LibraryQueryDto {
     mode: state.filters.mode,
     media_type: state.filters.mediaType,
     search: state.search === "" ? null : state.search,
+    tags: state.filters.tags,
+    tag_match: state.filters.tagMatch,
+    group_id: state.filters.groupId,
     offset: 0,
     limit: LIBRARY_PAGE_SIZE,
   };
@@ -224,6 +290,11 @@ export function activeFilterCount(state: LibraryBrowseState): number {
   if (state.filters.authorId !== null) count += 1;
   if (state.filters.mode !== null) count += 1;
   if (state.filters.mediaType !== null) count += 1;
+  // The two organize dimensions narrow exactly like the facets do (a
+  // tag or group browse with zero matches is the no-results state, not
+  // the first-run empty library).
+  if (state.filters.tags.length > 0) count += 1;
+  if (state.filters.groupId !== null) count += 1;
   if (state.search !== "") count += 1;
   return count;
 }
@@ -277,12 +348,23 @@ function resetResults(state: LibraryBrowseState): LibraryBrowseState {
   };
 }
 
+/** The tag filter's canonical order: trimmed, blanks dropped, sorted —
+ * an equal set is an equal filter, whichever order the chips were
+ * clicked in (the store deduplicates the same way). */
+export function sortedTags(tags: readonly string[]): string[] {
+  return [...new Set(tags.map((tag) => tag.trim()).filter((tag) => tag !== ""))].sort();
+}
+
 /** Field-by-field filter equality (the no-op change guard). */
 function shallowEqualFilters(a: BrowseFilters, b: BrowseFilters): boolean {
   return (
     a.platform === b.platform &&
     a.authorId === b.authorId &&
     a.mode === b.mode &&
-    a.mediaType === b.mediaType
+    a.mediaType === b.mediaType &&
+    a.tagMatch === b.tagMatch &&
+    a.groupId === b.groupId &&
+    a.tags.length === b.tags.length &&
+    a.tags.every((tag, index) => tag === b.tags[index])
   );
 }

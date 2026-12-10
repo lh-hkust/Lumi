@@ -31,6 +31,13 @@
 //! projection rebuilt into the index, INV-LIB-04 idempotent), and
 //! `verify` is the SQLite ↔ disk reconcile (missing / orphan / size
 //! classification with the disposal actions).
+//!
+//! T U.17a lands the library's organization index (FR-LB-10/11, domain
+//! model §1.5): `organize` is the tag / group write and listing surface
+//! over the migration 009 junctions. Organizing is a pure index
+//! operation (INV-LIB-06) decoupled from the directory layout
+//! (INV-LIB-07) — it never moves a file, appends no Manifest line, and
+//! deleting a group or a tag never touches an entry.
 
 pub mod database;
 pub mod download;
@@ -39,6 +46,7 @@ pub mod import;
 pub mod library;
 pub mod manifest;
 pub mod naming;
+pub mod organize;
 pub mod paste_history;
 pub mod settings;
 pub mod verify;

@@ -910,6 +910,18 @@ impl LibraryStore {
         self.db.with_conn(library_facets)
     }
 
+    /// Runs `f` with the store's shared connection (crate-internal). The
+    /// sibling storage module's organize surface (`storage::organize`,
+    /// T U.17a) composes on the same connection and the same mutex as the
+    /// register and browse paths — one connection, serialized access.
+    pub(crate) fn with_connection<T, E, F>(&self, f: F) -> Result<T, E>
+    where
+        E: From<DbError>,
+        F: FnOnce(&Connection) -> Result<T, E>,
+    {
+        self.db.with_conn(f)
+    }
+
     /// Admits one root-relative path for reading (T 2.8's thumbnail
     /// service): resolves it against the library root, canonicalizes
     /// both, and enforces INV-LIB-02's inside-the-root rule — the same
@@ -1021,6 +1033,24 @@ pub struct LibraryQuery {
     /// The keyword searched over title / author name / description;
     /// `None` (or blank after trim) = no search.
     pub search: Option<String>,
+    /// The tag filter (FR-LB-10): the names of the tags an entry must
+    /// carry — empty = no tag filter. Names, not ids, on purpose: a tag
+    /// the library cannot satisfy simply matches nothing, which is what
+    /// makes a renamed tag's old name stop matching (FR-LB-10-A2).
+    /// Several names combine per [`LibraryQuery::tag_match`].
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// How several [`LibraryQuery::tags`] combine: `any` (an entry
+    /// carrying at least one of them — the union) or `all` (carrying
+    /// every one — the intersection). `None` and any unknown value mean
+    /// `any`.
+    #[serde(default)]
+    pub tag_match: Option<String>,
+    /// The group filter (FR-LB-11): browse one group's members by the
+    /// group's row id; `None` = no group filter. An unknown id matches
+    /// nothing (a deleted group).
+    #[serde(default)]
+    pub group_id: Option<i64>,
     /// The page's zero-based row offset ( [`sanitize_query`] clamps it
     /// at 0).
     pub offset: i64,
@@ -1051,10 +1081,43 @@ impl LibraryQuery {
             mode: blank_to_none(&self.mode),
             media_type: blank_to_none(&self.media_type),
             search: blank_to_none(&self.search),
+            // Tag names: trimmed, blanks dropped, duplicates collapsed
+            // (first spelling kept) — the same name twice is one filter.
+            tags: {
+                let mut tags: Vec<String> = Vec::with_capacity(self.tags.len());
+                for tag in &self.tags {
+                    let tag = tag.trim();
+                    if !tag.is_empty() && !tags.iter().any(|kept| kept == tag) {
+                        tags.push(tag.to_owned());
+                    }
+                }
+                tags
+            },
+            tag_match: blank_to_none(&self.tag_match),
+            group_id: self.group_id,
             offset: self.offset.max(0),
             limit: self.limit.clamp(1, LIBRARY_QUERY_MAX_LIMIT),
         }
     }
+
+    /// How the tag names combine in a query — the sanitized reading of
+    /// [`LibraryQuery::tag_match`]: `all` is the intersection, anything
+    /// else the union.
+    fn tag_match(&self) -> TagMatch {
+        match self.tag_match.as_deref() {
+            Some("all") => TagMatch::All,
+            _ => TagMatch::Any,
+        }
+    }
+}
+
+/// How several tag names combine in a browse query.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TagMatch {
+    /// An entry carrying at least one of the names (the union).
+    Any,
+    /// An entry carrying every one of the names (the intersection).
+    All,
 }
 
 /// One library entry's browse projection — everything the cards and list
@@ -1086,10 +1149,20 @@ pub struct LibraryEntryDto {
     /// The work's files, root-relative — the source the card's thumbnail
     /// (a `_cover.jpg` / first image) resolves against the library root.
     pub files: Vec<StoredFile>,
+    /// The names of the tags the entry carries (FR-LB-10), ascending.
+    /// The organize dimension is index-only (INV-LIB-06): this is the
+    /// browse query's own column, never part of the entry row.
+    pub tags: Vec<String>,
+    /// The row ids of the groups the entry belongs to (FR-LB-11),
+    /// ascending.
+    pub groups: Vec<i64>,
 }
 
 impl From<&LibraryEntry> for LibraryEntryDto {
     fn from(entry: &LibraryEntry) -> Self {
+        // The organize columns are known only to the browse query's row
+        // (they live in the migration 009 junctions, not the entry); a
+        // projection built off a bare entry carries none of them.
         Self {
             platform: entry.platform.clone(),
             work_id: entry.work_id.clone(),
@@ -1102,6 +1175,8 @@ impl From<&LibraryEntry> for LibraryEntryDto {
             mode: entry.mode.map(|mode| mode.code().to_owned()),
             recorded_at: entry.recorded_at.clone(),
             files: entry.files.clone(),
+            tags: Vec::new(),
+            groups: Vec::new(),
         }
     }
 }
@@ -1142,9 +1217,11 @@ pub struct AuthorFacet {
 }
 
 /// One bound value of a composed browse query — the parameterized-SQL
-/// carrier (no user text ever reaches the SQL text itself).
+/// carrier (no user text ever reaches the SQL text itself). Crate-visible
+/// for the organize surface's key listing (`storage::organize`), which
+/// reuses the same WHERE plan.
 #[derive(Debug, Clone)]
-enum SqlValue {
+pub(crate) enum SqlValue {
     /// A text parameter.
     Text(String),
     /// An integer parameter.
@@ -1160,36 +1237,80 @@ impl rusqlite::ToSql for SqlValue {
     }
 }
 
+/// The correlated membership test of the tag filter (FR-LB-10): true for
+/// a `library_entry` row that carries a tag — the outer predicate names
+/// which. Keyed by the entry's INV-LIB-01 identity, never `rowid`.
+const TAG_MEMBERSHIP_SQL: &str = "SELECT 1 FROM tag_entry te JOIN tag t ON t.id = te.tag_id \
+     WHERE te.platform = library_entry.platform AND te.work_id = library_entry.work_id";
+
+/// The correlated membership test of the group filter (FR-LB-11).
+const GROUP_MEMBERSHIP_SQL: &str = "SELECT 1 FROM group_entry ge \
+     WHERE ge.platform = library_entry.platform AND ge.work_id = library_entry.work_id";
+
 /// Builds the WHERE clause of a browse query: the fixed filter fragments
 /// AND-composed, with every value pushed as a bound [`SqlValue`]. An
 /// empty plan yields an empty clause (the bare `rowid DESC` listing).
-fn build_where(query: &LibraryQuery) -> (String, Vec<SqlValue>) {
-    let mut clauses: Vec<&'static str> = Vec::new();
+/// The tag and group dimensions (T U.17a) compose on top of the four
+/// facet filters and the keyword search exactly like them — one more
+/// AND-composed clause over the same `library_entry` row, so every
+/// dimension stacks with every other.
+pub(crate) fn build_where(query: &LibraryQuery) -> (String, Vec<SqlValue>) {
+    let mut clauses: Vec<String> = Vec::new();
     let mut values: Vec<SqlValue> = Vec::new();
     if let Some(platform) = &query.platform {
-        clauses.push("platform = ?");
+        clauses.push("platform = ?".to_owned());
         values.push(SqlValue::Text(platform.clone()));
     }
     if let Some(author_id) = &query.author_id {
-        clauses.push("author_id = ?");
+        clauses.push("author_id = ?".to_owned());
         values.push(SqlValue::Text(author_id.clone()));
     }
     if let Some(mode) = &query.mode {
-        clauses.push("mode = ?");
+        clauses.push("mode = ?".to_owned());
         values.push(SqlValue::Text(mode.clone()));
     }
     if let Some(media_type) = &query.media_type {
-        clauses.push("media_type = ?");
+        clauses.push("media_type = ?".to_owned());
         values.push(SqlValue::Text(media_type.clone()));
     }
     if let Some(keyword) = &query.search {
         // FR-LB-05's field set: 标题/作者昵称/描述 (title / author_name /
         // description) — one keyword matched against all three.
-        clauses.push("(title LIKE ? ESCAPE '\\' OR author_name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')");
+        clauses.push(
+            "(title LIKE ? ESCAPE '\\' OR author_name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')"
+                .to_owned(),
+        );
         let pattern = SqlValue::Text(format!("%{}%", escape_like(keyword)));
         values.push(pattern.clone());
         values.push(pattern.clone());
         values.push(pattern);
+    }
+    if !query.tags.is_empty() {
+        match query.tag_match() {
+            // One membership clause per tag name, AND-composed: the
+            // entry must carry every one of them (交集).
+            TagMatch::All => {
+                for tag in &query.tags {
+                    clauses.push(format!("EXISTS ({TAG_MEMBERSHIP_SQL} AND t.name = ?)"));
+                    values.push(SqlValue::Text(tag.clone()));
+                }
+            }
+            // One membership clause over the whole name list: the entry
+            // carries at least one of them (并集).
+            TagMatch::Any => {
+                let placeholders = vec!["?"; query.tags.len()].join(", ");
+                clauses.push(format!(
+                    "EXISTS ({TAG_MEMBERSHIP_SQL} AND t.name IN ({placeholders}))"
+                ));
+                values.extend(query.tags.iter().map(|tag| SqlValue::Text(tag.clone())));
+            }
+        }
+    }
+    if let Some(group_id) = query.group_id {
+        clauses.push(format!(
+            "EXISTS ({GROUP_MEMBERSHIP_SQL} AND ge.group_id = ?)"
+        ));
+        values.push(SqlValue::Int(group_id));
     }
     let sql = if clauses.is_empty() {
         String::new()
@@ -1231,19 +1352,27 @@ fn query_library(conn: &Connection, query: &LibraryQuery) -> Result<LibraryPage,
     let mut page_values = values;
     page_values.push(SqlValue::Int(query.limit));
     page_values.push(SqlValue::Int(query.offset));
-    let listing = format!("{ENTRY_COLUMNS_SQL}{where_sql} ORDER BY rowid DESC LIMIT ? OFFSET ?");
+    // The browse select list is the entry columns plus the two organize
+    // columns (tag names / group ids) — correlated aggregations over the
+    // migration 009 junctions, evaluated only for the rows the page
+    // returns (INV-LIB-06: the dimensions are index-only, so they ride
+    // the query, never the entry row).
+    let listing = format!(
+        "SELECT {ENTRY_COLUMN_NAMES}, {ENTRY_TAG_NAMES_SQL}, {ENTRY_GROUP_IDS_SQL} \
+         FROM library_entry{where_sql} ORDER BY rowid DESC LIMIT ? OFFSET ?"
+    );
     let entries: Vec<LibraryEntryDto> = conn
         .prepare(&listing)
         .map_err(DbError::Query)?
         .query_map(
             rusqlite::params_from_iter(page_values.iter()),
-            EntryRow::from_row,
+            BrowseEntryRow::from_row,
         )
         .map_err(DbError::Query)?
-        .collect::<rusqlite::Result<Vec<EntryRow>>>()
+        .collect::<rusqlite::Result<Vec<BrowseEntryRow>>>()
         .map_err(DbError::Query)?
         .into_iter()
-        .map(|row| row.decode().map(|entry| LibraryEntryDto::from(&entry)))
+        .map(BrowseEntryRow::decode)
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(LibraryPage {
@@ -1292,11 +1421,110 @@ fn library_facets(conn: &Connection) -> Result<LibraryFacets, LibraryError> {
 /// The shared column list of `library_entry`: the one-row lookup, the
 /// ordered listing, and the T 2.8 browse query all compose on it (the
 /// lookup appends its `WHERE`, the listings their `ORDER BY` — see
-/// `list_entries` / `query_library`).
-const ENTRY_COLUMNS_SQL: &str =
-    "SELECT platform, work_id, author_name, author_id, title, description, published_at, \
-     media_type, raw_json, files, mode, account_id, run_id, external, recorded_at, \
-     actual_quality, watermarked FROM library_entry";
+/// `list_entries` / `query_library`). The browse query selects the bare
+/// list and appends its two organize columns ([`ENTRY_TAG_NAMES_SQL`],
+/// [`ENTRY_GROUP_IDS_SQL`]).
+macro_rules! entry_columns {
+    () => {
+        "platform, work_id, author_name, author_id, title, description, published_at, \
+         media_type, raw_json, files, mode, account_id, run_id, external, recorded_at, \
+         actual_quality, watermarked"
+    };
+}
+
+/// The column list itself (one source: the macro keeps the bare list and
+/// the framed `SELECT` below from drifting apart).
+const ENTRY_COLUMN_NAMES: &str = entry_columns!();
+
+/// `SELECT` the entry columns `FROM library_entry` — the entry-reading
+/// queries that carry no organize column.
+const ENTRY_COLUMNS_SQL: &str = concat!("SELECT ", entry_columns!(), " FROM library_entry");
+
+/// A browse row's tag names (FR-LB-10): the entry's tag names aggregated
+/// by a correlated subquery, joined with the unit separator (`char(31)`).
+/// Names refuse control characters (`storage::organize`), so the
+/// separator is unambiguous; the order is whatever the plan yields and
+/// the decode sorts it.
+const ENTRY_TAG_NAMES_SQL: &str = "(SELECT group_concat(t.name, char(31)) FROM tag_entry te \
+     JOIN tag t ON t.id = te.tag_id \
+     WHERE te.platform = library_entry.platform AND te.work_id = library_entry.work_id)";
+
+/// A browse row's group ids (FR-LB-11): the ids of the groups the entry
+/// belongs to, aggregated the same way.
+const ENTRY_GROUP_IDS_SQL: &str =
+    "(SELECT group_concat(ge.group_id, char(31)) FROM group_entry ge \
+     WHERE ge.platform = library_entry.platform AND ge.work_id = library_entry.work_id)";
+
+/// The unit separator the two organize columns join their values with.
+const ORGANIZE_LIST_SEPARATOR: char = '\u{1F}';
+
+/// One browse query row: the entry row plus the two organize columns the
+/// browse select list appends — the only query that carries them.
+struct BrowseEntryRow {
+    /// The entry columns.
+    entry: EntryRow,
+    /// The aggregated tag names (`None` = the entry carries no tag).
+    tag_names: Option<String>,
+    /// The aggregated group ids (`None` = the entry belongs to no group).
+    group_ids: Option<String>,
+}
+
+impl BrowseEntryRow {
+    /// Reads one row of the browse select list: the 17 entry columns,
+    /// then the two organize columns.
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            entry: EntryRow::from_row(row)?,
+            tag_names: row.get(17)?,
+            group_ids: row.get(18)?,
+        })
+    }
+
+    /// Decodes the row into the browse DTO with its organize dimensions.
+    fn decode(self) -> Result<LibraryEntryDto, LibraryError> {
+        let mut dto = LibraryEntryDto::from(&self.entry.decode()?);
+        dto.tags = split_organized(&self.tag_names);
+        let mut group_ids: Vec<i64> = Vec::new();
+        if let Some(text) = &self.group_ids {
+            for piece in text
+                .split(ORGANIZE_LIST_SEPARATOR)
+                .filter(|piece| !piece.is_empty())
+            {
+                // A non-numeric id cannot come from a written row — only
+                // from a tampered index; it fails the row readably.
+                let group_id = piece
+                    .parse::<i64>()
+                    .map_err(|_| LibraryError::CorruptEntry {
+                        reason: format!(
+                            "the group ids of {}/{} do not decode",
+                            dto.platform, dto.work_id
+                        ),
+                    })?;
+                group_ids.push(group_id);
+            }
+        }
+        group_ids.sort_unstable();
+        dto.groups = group_ids;
+        Ok(dto)
+    }
+}
+
+/// Splits one aggregated organize column on the unit separator and sorts
+/// the pieces (a stable order for the DTO, whatever the plan returned).
+fn split_organized(aggregated: &Option<String>) -> Vec<String> {
+    match aggregated {
+        None => Vec::new(),
+        Some(text) => {
+            let mut pieces: Vec<String> = text
+                .split(ORGANIZE_LIST_SEPARATOR)
+                .filter(|piece| !piece.is_empty())
+                .map(str::to_owned)
+                .collect();
+            pieces.sort();
+            pieces
+        }
+    }
+}
 
 /// One raw `library_entry` row — the decode input (decode failures are
 /// `LibraryError::CorruptEntry`, not rusqlite errors).

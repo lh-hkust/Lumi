@@ -195,6 +195,9 @@ fn all(limit: i64) -> LibraryQuery {
         mode: None,
         media_type: None,
         search: None,
+        tags: Vec::new(),
+        tag_match: None,
+        group_id: None,
         offset: 0,
         limit,
     }

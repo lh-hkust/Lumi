@@ -108,6 +108,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "task_account_binding",
         sql: include_str!("migrations/008_task_account_binding.sql"),
     },
+    Migration {
+        version: 9,
+        name: "library_organize",
+        sql: include_str!("migrations/009_library_organize.sql"),
+    },
 ];
 
 /// Errors surfaced by the SQLite storage layer.

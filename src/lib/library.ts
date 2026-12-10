@@ -53,6 +53,10 @@ export function normalizeEntry(entry: unknown): LibraryEntryDto {
     mode: e.mode ?? null,
     recorded_at: typeof e.recorded_at === "string" ? e.recorded_at : "",
     files: Array.isArray(e.files) ? e.files.map(normalizeFile) : [],
+    tags: Array.isArray(e.tags) ? e.tags.filter((tag) => typeof tag === "string") : [],
+    groups: Array.isArray(e.groups)
+      ? e.groups.filter((group) => typeof group === "number" && Number.isInteger(group))
+      : [],
   };
 }
 
@@ -101,6 +105,10 @@ export interface LibraryEntryDto {
   /** Registration time (RFC3339 UTC). */
   recorded_at: string;
   files: StoredFile[];
+  /** The names of the tags the entry carries (FR-LB-10), ascending. */
+  tags: string[];
+  /** The row ids of the groups the entry belongs to (FR-LB-11), ascending. */
+  groups: number[];
 }
 
 /** One browse/query request — every field composable (filters AND search). */
@@ -110,6 +118,12 @@ export interface LibraryQueryDto {
   mode: string | null;
   media_type: string | null;
   search: string | null;
+  /** The tag names an entry must carry (FR-LB-10); empty = no tag filter. */
+  tags: string[];
+  /** How several `tags` combine: `any` (the union) or `all` (the intersection). */
+  tag_match: "any" | "all";
+  /** Browse one group's members by the group id (FR-LB-11); `null` = all. */
+  group_id: number | null;
   offset: number;
   limit: number;
 }

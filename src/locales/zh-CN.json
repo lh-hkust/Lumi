@@ -343,6 +343,85 @@
         "failed": "对账未完成，请重试。",
         "orphan_failed": "登记未完成：该目录不是可登记的作品目录，或登记失败。"
       }
+    },
+    "organize": {
+      "mode": "整理",
+      "mode_exit": "完成整理",
+      "groups_toggle": "分组侧栏",
+      "select_all": "全选（{{count}}）",
+      "clear_selection": "清除",
+      "selected": "已选 {{count}} 个作品",
+      "bar_tag": "打标签",
+      "bar_group": "加入分组",
+      "bar_hint": "点击卡片选择作品",
+      "groups_title": "分组",
+      "groups_create": "新建分组",
+      "groups_empty": "还没有分组",
+      "group_all": "全部作品",
+      "group_count": "{{count}} 个作品",
+      "group_rename": "重命名分组「{{name}}」",
+      "group_delete": "删除分组「{{name}}」",
+      "tags_title": "标签",
+      "tags_empty": "还没有标签。点击「整理」选择作品，即可打标签。",
+      "tags_manage": "管理标签",
+      "tags_match_label": "匹配",
+      "tags_match_any": "任一",
+      "tags_match_all": "全部",
+      "tag_rename": "重命名标签「{{name}}」",
+      "tag_delete": "删除标签「{{name}}」",
+      "card_tag": "为这个作品打标签",
+      "card_group": "把这个作品加入分组",
+      "card_tags_label": "标签",
+      "card_toggle": "选择这个作品",
+      "tag_noun": "标签",
+      "group_noun": "分组",
+      "membership_mixed": "部分",
+      "tag_dialog": {
+        "title": "打标签",
+        "description": "为 {{count}} 个作品添加或移除标签。",
+        "empty": "还没有标签——在下方输入名称新建一个。",
+        "new_placeholder": "新标签名称",
+        "new_submit": "新建并添加"
+      },
+      "group_dialog": {
+        "title": "加入分组",
+        "description": "选择这 {{count}} 个作品要加入的分组；再次点击即可移出。",
+        "empty": "还没有分组——在下方输入名称新建一个。",
+        "new_placeholder": "新分组名称",
+        "new_submit": "新建并加入"
+      },
+      "manage_tags": {
+        "title": "管理标签",
+        "empty": "还没有标签。"
+      },
+      "name_dialog": {
+        "tag_title": "重命名标签",
+        "group_title": "重命名分组",
+        "create_group_title": "新建分组",
+        "label": "名称",
+        "placeholder": "输入名称",
+        "submit": "保存"
+      },
+      "delete_dialog": {
+        "tag_title": "删除标签",
+        "tag_description": "将删除标签「{{name}}」，并把它从 {{count}} 个作品上移除。作品与文件都会保留。",
+        "tag_description_zero": "将删除标签「{{name}}」。它目前没有关联任何作品。",
+        "group_title": "删除分组",
+        "group_description": "将删除分组「{{name}}」。其中的 {{count}} 个作品及其文件都会保留，只是不再属于这个分组。",
+        "group_description_zero": "将删除分组「{{name}}」。它目前没有收录任何作品。",
+        "confirm": "删除"
+      },
+      "errors": {
+        "entry_not_found": "有作品已不在收藏库中，这次操作没有执行。请刷新列表后重新选择。",
+        "tag_not_found": "这个标签已不存在，请刷新后重试。",
+        "group_not_found": "这个分组已不存在，请刷新后重试。",
+        "empty_selection": "请先选择作品。",
+        "name_empty": "名称不能为空。",
+        "name_taken": "已有同名的{{kind}}，请换一个名称。",
+        "name_too_long": "名称最多 {{max}} 个字符。",
+        "name_invalid": "名称不能包含控制字符。",
+        "failed": "操作没有完成，请重试。"
+      }
     }
   },
   "accounts": {

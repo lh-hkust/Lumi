@@ -9,13 +9,33 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { LayoutGridIcon, ListIcon, LoaderCircleIcon, ShieldCheckIcon } from "lucide-react";
+import {
+  CheckIcon,
+  FolderPlusIcon,
+  LayoutGridIcon,
+  ListChecksIcon,
+  ListIcon,
+  LoaderCircleIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
+  ShieldCheckIcon,
+  TagsIcon,
+} from "lucide-react";
 
 import { AppBadge } from "@/components/app/app-badge";
 import { AppButton } from "@/components/app/app-button";
 import { AppCombobox } from "@/components/app/app-combobox";
 import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
+import { LibraryGroupSidebar } from "@/components/library-group-sidebar";
+import { LibraryOrganizeBar } from "@/components/library-organize-bar";
+import {
+  OrganizeGroupDialog,
+  OrganizeManageTagsDialog,
+  OrganizeTagDialog,
+} from "@/components/library-organize-dialogs";
+import { OrganizeDeleteDialog, OrganizeNameDialog } from "@/components/library-organize-prompts";
+import { LibraryTagFilter } from "@/components/library-tag-filter";
 import { RestoreDialog } from "@/components/restore-dialog";
 import { VerifyDialog } from "@/components/verify-dialog";
 import { VirtualScroller } from "@/components/virtual-scroller";
@@ -63,6 +83,35 @@ import {
   ENTRY_REFRESH_DEBOUNCE_MS,
   SEARCH_DEBOUNCE_MS,
 } from "@/lib/library-browse-state";
+import {
+  addLibraryEntriesToGroup,
+  createLibraryGroup,
+  deleteLibraryGroup,
+  deleteLibraryTag,
+  describeLibraryEntries,
+  listLibraryGroups,
+  listLibraryTags,
+  organizeErrorCode,
+  queryLibraryKeys,
+  removeLibraryEntriesFromGroup,
+  renameLibraryGroup,
+  renameLibraryTag,
+  tagLibraryEntries,
+  untagLibraryEntries,
+  type LibraryEntryKey,
+  type LibraryGroupDto,
+  type LibraryTagDto,
+} from "@/lib/library-organize";
+import {
+  initialOrganizeState,
+  keyId,
+  keyOf,
+  organizeReducer,
+  selectionMembership,
+  type MembershipState,
+  type SelectionMembership,
+} from "@/lib/library-organize-state";
+import { cn } from "@/lib/utils";
 
 // The library browse section (T 2.8 / FR-LB-04 + 05): the toolbar
 // (search + the four filters + the dual view), the windowed-rendered
@@ -81,6 +130,12 @@ import {
 /** The grid card's minimum width (the auto-fill grid's 11rem). */
 const CARD_MIN_WIDTH_PX = 176;
 
+/** The same floor while the groups sidebar is open: the result column is
+ * the sidebar's width narrower, and the cards give up that difference
+ * rather than the grid dropping a column (the L4 walk showed a
+ * two-column grid at the default window otherwise). */
+const CARD_MIN_WIDTH_WITH_SIDEBAR_PX = 150;
+
 /** The grid's gutter (gap-3). */
 const GRID_GAP_PX = 12;
 
@@ -94,6 +149,13 @@ const LIST_OVERSCAN = 8;
 
 /** The skeleton's card count (one viewport of a 960×640 window). */
 const SKELETON_CARDS = 12;
+
+/** One organize mutation: the IPC call(s) `runOrganize` awaits. */
+type OrganizeJob = () => Promise<unknown>; // i18n-check-disable-line
+
+/** The height the scroller's spacer reserves under the floating organize
+ * bar while the multi-select mode is on. */
+const ORGANIZE_BAR_SPACE_PX = 56;
 
 /** What the empty state's paste button asks of the page that owns the
  * smart bar (T U.6 / UX-R1-13, feedback §3 — the empty state's button
@@ -125,6 +187,71 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
   // the IPC wiring and the browse-refresh side effects.
   const [restore, dispatchRestore] = useReducer(restoreReducer, undefined, initialRestoreState);
   const [verify, dispatchVerify] = useReducer(verifyReducer, undefined, initialVerifyState);
+
+  // — the organize pane (T U.17a / FR-LB-10 + FR-LB-11): the tag and
+  // group listings, the group sidebar's visibility, the organize state
+  // machine (the multi-select, the dialogs, the mutation faces), and the
+  // membership description a membership dialog shows. The behavior lives
+  // in the pure reducer (`src/lib/library-organize-state.ts`); this
+  // component is the wiring: IPC in, events out.
+  const [tags, setTags] = useState<LibraryTagDto[]>([]);
+  const [groups, setGroups] = useState<LibraryGroupDto[]>([]);
+  // "auto": the sidebar shows once the library has entries (organizing an
+  // empty library has nothing to act on); a user toggle is explicit.
+  const [groupsPane, setGroupsPane] = useState<"auto" | "open" | "closed">("auto");
+  const [organize, dispatchOrganize] = useReducer(organizeReducer, undefined, initialOrganizeState);
+  const [membership, setMembership] = useState<SelectionMembership | null>(null);
+  const sidebarVisible = groupsPane === "open" || (groupsPane === "auto" && !isEmptyLibrary(state));
+  const selectedIds = useMemo(() => new Set(organize.selected.map(keyId)), [organize.selected]);
+
+  const loadOrganizeLists = useCallback(async () => {
+    const [nextTags, nextGroups] = await Promise.all([listLibraryTags(), listLibraryGroups()]);
+    setTags(nextTags);
+    setGroups(nextGroups);
+  }, []);
+
+  // The listings load once and again after every entry refresh or
+  // organize mutation, so the chips' and rows' counts stay honest.
+  useEffect(() => {
+    void loadOrganizeLists();
+  }, [loadOrganizeLists]);
+
+  // A changed query clears the selection: entries filtered out of the
+  // grid must not stay in a selection the user can no longer see.
+  const selectionSeq = useRef(state.requestSeq);
+  useEffect(() => {
+    if (selectionSeq.current === state.requestSeq) return;
+    selectionSeq.current = state.requestSeq;
+    dispatchOrganize({ type: "selection-cleared" });
+  }, [state.requestSeq]);
+
+  // A membership dialog's description: the selection's tags and groups
+  // straight from the engine (entries the grid never loaded included).
+  const shownDialog = organize.dialog;
+  const dialogKey =
+    shownDialog === null
+      ? null
+      : [shownDialog.type, "id" in shownDialog ? shownDialog.id : ""].join(":");
+  useEffect(() => {
+    if (shownDialog?.type !== "tag" && shownDialog?.type !== "group") {
+      setMembership(null);
+      return;
+    }
+    let disposed = false;
+    describeLibraryEntries(organize.selected)
+      .then((described) => {
+        if (!disposed) setMembership(selectionMembership(described));
+      })
+      .catch(() => {
+        /* the chips stay unpressed; the engine still refuses a stale apply */
+      });
+    return () => {
+      disposed = true;
+    };
+    // The dialog identity and the selection are the inputs; both change
+    // identity exactly when they change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dialogKey, organize.selected, organize.revision]);
 
   // — the dev fixture lane's sample link (T U.6 / UX-R1-13): resolved
   // once, lazily, exactly when the first-run empty state first shows
@@ -274,13 +401,14 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
           .catch(() => {
             /* the dropdowns keep their current options */
           });
+        void loadOrganizeLists();
       }, ENTRY_REFRESH_DEBOUNCE_MS);
     });
     return () => {
       if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
       void promise.then((unlisten) => unlisten());
     };
-  }, []);
+  }, [loadOrganizeLists]);
 
   // — the retry of a failed first page —
   const retry = useCallback(() => {
@@ -369,7 +497,8 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
       .catch(() => {
         /* the dropdowns keep their current options */
       });
-  }, []);
+    void loadOrganizeLists();
+  }, [loadOrganizeLists]);
 
   const closeRestore = useCallback(() => {
     const wasReport = restoreRef.current.phase === "report";
@@ -476,12 +605,145 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
   const clearNarrowing = useCallback(() => {
     dispatch({
       type: "filters-set",
-      filters: { platform: null, authorId: null, mode: null, mediaType: null },
+      filters: {
+        platform: null,
+        authorId: null,
+        mode: null,
+        mediaType: null,
+        tags: [],
+        groupId: null,
+      },
     });
     setSearchInput("");
   }, []);
 
-  // — the windowed rows (grid rows of N cards, or list rows) —
+  // A tag chip toggles its tag into (or out of) the tag filter.
+  const toggleTagFilter = useCallback((name: string) => {
+    const current = stateRef.current.filters.tags;
+    dispatch({
+      type: "filters-set",
+      filters: {
+        tags: current.includes(name) ? current.filter((tag) => tag !== name) : [...current, name],
+      },
+    });
+  }, []);
+
+  // — the organize actions (J8 steps 3–5). Every mutation runs through
+  // `runOrganize`: busy on, the engine's verdict off (a refusal keeps the
+  // dialog open with its copy; a success closes it), then a refresh of
+  // the loaded rows and the two listings — the new tags / memberships
+  // appear on the cards and in the counts without a manual reload.
+  const refreshAfterOrganize = useCallback(async () => {
+    const latest = stateRef.current;
+    const seq = latest.requestSeq;
+    try {
+      const page = await queryLibrary(refreshQuery(latest));
+      dispatch({ type: "results-loaded", page, seq });
+    } catch {
+      /* silent: the next entry event or filter change refreshes */
+    }
+    await loadOrganizeLists();
+  }, [loadOrganizeLists]);
+
+  const runOrganize = useCallback(
+    async (job: OrganizeJob) => {
+      dispatchOrganize({ type: "mutation-started" });
+      try {
+        await job();
+        dispatchOrganize({ type: "mutation-succeeded" });
+        await refreshAfterOrganize();
+      } catch (error) {
+        dispatchOrganize({ type: "mutation-failed", code: organizeErrorCode(error) });
+      }
+    },
+    [refreshAfterOrganize],
+  );
+
+  const closeOrganizeDialog = useCallback(() => dispatchOrganize({ type: "dialog-closed" }), []);
+
+  // The stable per-card callbacks (the cards are memoized rows).
+  const toggleEntry = useCallback(
+    (key: LibraryEntryKey) => dispatchOrganize({ type: "entry-toggled", key }),
+    [],
+  );
+  const tagOne = useCallback(
+    (key: LibraryEntryKey) =>
+      dispatchOrganize({ type: "dialog-opened", dialog: { type: "tag" }, keys: [key] }),
+    [],
+  );
+  const groupOne = useCallback(
+    (key: LibraryEntryKey) =>
+      dispatchOrganize({ type: "dialog-opened", dialog: { type: "group" }, keys: [key] }),
+    [],
+  );
+
+  // "Select every match": the keys of the grid's own query, loaded
+  // pages or not (FR-LB-11's batch-by-tag / batch-by-author route —
+  // narrow with the filters, then select all).
+  const selectAllMatches = useCallback(async () => {
+    try {
+      const keys = await queryLibraryKeys(browseQuery(stateRef.current));
+      dispatchOrganize({ type: "selection-replaced", keys });
+    } catch {
+      /* the selection stays as it is */
+    }
+  }, []);
+
+  // The dialog actions. They read the current organize state directly —
+  // they go to dialogs and the bar, never to memoized rows.
+  const toggleTag = (tag: LibraryTagDto) =>
+    runOrganize(() =>
+      membership?.tags.get(tag.name) === "all"
+        ? untagLibraryEntries(tag.id, organize.selected)
+        : tagLibraryEntries(tag.name, organize.selected),
+    );
+  const submitNewTag = () =>
+    runOrganize(() => tagLibraryEntries(organize.newDraft, organize.selected));
+  const toggleGroup = (group: LibraryGroupDto) =>
+    runOrganize(() =>
+      membership?.groups.get(group.id) === "all"
+        ? removeLibraryEntriesFromGroup(group.id, organize.selected)
+        : addLibraryEntriesToGroup(group.id, organize.selected),
+    );
+  const submitNewGroup = () =>
+    runOrganize(async () => {
+      const created = await createLibraryGroup(organize.newDraft);
+      await addLibraryEntriesToGroup(created.id, organize.selected);
+    });
+  const submitName = () =>
+    runOrganize(async () => {
+      const dialog = organize.dialog;
+      if (dialog?.type === "rename") {
+        if (dialog.kind === "tag") {
+          // The active tag filter follows the tag to its new name (J8
+          // step 5: the browse keeps its filter context).
+          const renamed = await renameLibraryTag(dialog.id, organize.draft);
+          dispatch({ type: "tag-renamed", from: dialog.name, to: renamed.name });
+        } else {
+          await renameLibraryGroup(dialog.id, organize.draft);
+        }
+      } else if (dialog?.type === "create-group") {
+        await createLibraryGroup(organize.draft);
+      }
+    });
+  const confirmDelete = () =>
+    runOrganize(async () => {
+      const dialog = organize.dialog;
+      if (dialog?.type !== "delete") return;
+      if (dialog.kind === "tag") {
+        await deleteLibraryTag(dialog.id);
+        dispatch({ type: "tag-forgotten", name: dialog.name });
+      } else {
+        await deleteLibraryGroup(dialog.id);
+        dispatch({ type: "group-forgotten", id: dialog.id });
+      }
+    });
+  const tagMembershipOf = (name: string): MembershipState => membership?.tags.get(name) ?? "none";
+  const groupMembershipOf = (id: number): MembershipState => membership?.groups.get(id) ?? "none";
+
+  // — the windowed rows (grid rows of N cards, or list rows). The cards
+  // are memoized, so they re-render only when one of their own props
+  // changes: the mode, their selection state, or (never) a callback. —
   const rowCount =
     state.view === "grid" ? Math.ceil(state.entries.length / columns) : state.entries.length;
   const renderRow = useCallback(
@@ -494,25 +756,56 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
             style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
           >
             {slice.map((entry) => (
-              <LibraryCard key={`${entry.platform}/${entry.work_id}`} entry={entry} />
+              <LibraryCard
+                key={`${entry.platform}/${entry.work_id}`}
+                entry={entry}
+                selecting={organize.selecting}
+                selected={selectedIds.has(keyId(keyOf(entry)))}
+                onToggle={toggleEntry}
+                onTag={tagOne}
+                onGroup={groupOne}
+              />
             ))}
           </div>
         );
       }
       const entry = state.entries[index];
       if (!entry) return null;
-      return <LibraryRow key={`${entry.platform}/${entry.work_id}`} entry={entry} />;
+      return (
+        <LibraryRow
+          key={`${entry.platform}/${entry.work_id}`}
+          entry={entry}
+          selecting={organize.selecting}
+          selected={selectedIds.has(keyId(keyOf(entry)))}
+          onToggle={toggleEntry}
+          onTag={tagOne}
+          onGroup={groupOne}
+        />
+      );
     },
-    [state.view, state.entries, columns],
+    [
+      state.view,
+      state.entries,
+      columns,
+      organize.selecting,
+      selectedIds,
+      toggleEntry,
+      tagOne,
+      groupOne,
+    ],
   );
 
-  const handleViewportWidth = useCallback((width: number) => {
-    const next = Math.max(
-      1,
-      Math.min(8, Math.floor((width + GRID_GAP_PX) / (CARD_MIN_WIDTH_PX + GRID_GAP_PX))),
-    );
-    setColumns((previous) => (previous === next ? previous : next));
-  }, []);
+  const handleViewportWidth = useCallback(
+    (width: number) => {
+      const minWidth = sidebarVisible ? CARD_MIN_WIDTH_WITH_SIDEBAR_PX : CARD_MIN_WIDTH_PX;
+      const next = Math.max(
+        1,
+        Math.min(8, Math.floor((width + GRID_GAP_PX) / (minWidth + GRID_GAP_PX))),
+      );
+      setColumns((previous) => (previous === next ? previous : next));
+    },
+    [sidebarVisible],
+  );
 
   const retryLoadMore = useCallback(() => {
     dispatch({ type: "load-more-retry" });
@@ -604,73 +897,244 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
         >
           <ListIcon className="size-4" aria-hidden="true" />
         </AppButton>
+        {/* — T U.17a: the multi-select organize mode (J8 step 3) and the
+            groups sidebar's visibility. Both are toggles: the pressed
+            state names the current mode, the label the action. — */}
+        <AppButton
+          data-organize-mode="true"
+          variant={organize.selecting ? "secondary" : "ghost"}
+          size="sm"
+          aria-pressed={organize.selecting}
+          aria-label={
+            organize.selecting ? t("library.organize.mode_exit") : t("library.organize.mode")
+          }
+          onClick={() => dispatchOrganize({ type: "mode-toggled" })}
+        >
+          <ListChecksIcon className="size-4" aria-hidden="true" />
+          <span className="hidden sm:inline">
+            {organize.selecting ? t("library.organize.mode_exit") : t("library.organize.mode")}
+          </span>
+        </AppButton>
+        <AppButton
+          data-groups-toggle="true"
+          variant={sidebarVisible ? "secondary" : "ghost"}
+          size="sm"
+          aria-pressed={sidebarVisible}
+          aria-label={t("library.organize.groups_toggle")}
+          title={t("library.organize.groups_toggle")}
+          onClick={() => setGroupsPane(sidebarVisible ? "closed" : "open")}
+        >
+          {sidebarVisible ? (
+            <PanelLeftCloseIcon className="size-4" aria-hidden="true" />
+          ) : (
+            <PanelLeftOpenIcon className="size-4" aria-hidden="true" />
+          )}
+        </AppButton>
         <span className="text-muted-foreground text-xs whitespace-nowrap" data-browse-count>
           {t("library.browse.count", { total: state.total })}
         </span>
       </div>
 
-      {/* — the states: skeleton / error / empty library / no results — */}
-      {showSkeleton ? <BrowseSkeleton /> : null}
-      {showError ? (
-        <div className="text-destructive flex items-center gap-3 text-sm" role="alert">
-          <span>{t("library.browse.load_failed")}</span>
-          <AppButton variant="outline" size="sm" onClick={retry}>
-            {t("library.browse.retry")}
-          </AppButton>
+      {/* — the tag filter row (FR-LB-10, the J8 tag view): every tag as a
+          toggle chip; absent on the first-run empty library — */}
+      {isEmptyLibrary(state) ? null : (
+        <LibraryTagFilter
+          tags={tags}
+          selected={state.filters.tags}
+          tagMatch={state.filters.tagMatch}
+          onToggleTag={toggleTagFilter}
+          onTagMatch={(match) => dispatch({ type: "filters-set", filters: { tagMatch: match } })}
+          onManage={() =>
+            dispatchOrganize({ type: "dialog-opened", dialog: { type: "manage-tags" } })
+          }
+        />
+      )}
+
+      {/* — the body: the groups sidebar (FR-LB-11, the J8 groups view) beside
+          the result column; browsing a group is one more filter of the
+          same query, so the search and the facets keep stacking on it — */}
+      <div className="flex min-h-0 flex-1 gap-3">
+        {sidebarVisible ? (
+          <LibraryGroupSidebar
+            groups={groups}
+            activeGroupId={state.filters.groupId}
+            onSelect={(groupId) => dispatch({ type: "filters-set", filters: { groupId } })}
+            onCreate={() =>
+              dispatchOrganize({ type: "dialog-opened", dialog: { type: "create-group" } })
+            }
+            onRename={(group) =>
+              dispatchOrganize({
+                type: "dialog-opened",
+                dialog: { type: "rename", kind: "group", id: group.id, name: group.name },
+              })
+            }
+            onDelete={(group) =>
+              dispatchOrganize({
+                type: "dialog-opened",
+                dialog: {
+                  type: "delete",
+                  kind: "group",
+                  id: group.id,
+                  name: group.name,
+                  count: group.entry_count,
+                },
+              })
+            }
+          />
+        ) : null}
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+          {/* — the states: skeleton / error / empty library / no results — */}
+          {showSkeleton ? <BrowseSkeleton /> : null}
+          {showError ? (
+            <div className="text-destructive flex items-center gap-3 text-sm" role="alert">
+              <span>{t("library.browse.load_failed")}</span>
+              <AppButton variant="outline" size="sm" onClick={retry}>
+                {t("library.browse.retry")}
+              </AppButton>
+            </div>
+          ) : null}
+          {isEmptyLibrary(state) ? (
+            <EmptyLibraryGuidance
+              onRestore={startRestore}
+              onSmartBarFocus={onSmartBarFocus}
+              onSmartBarFill={onSmartBarFill}
+              sampleUrl={sampleUrl}
+            />
+          ) : null}
+          {isNoResults(state) ? (
+            <div className="bg-secondary/40 flex flex-col items-start gap-1.5 rounded-lg border border-dashed p-6">
+              <p className="text-sm font-medium">{t("library.browse.no_results.title")}</p>
+              <AppButton variant="outline" size="sm" onClick={clearNarrowing}>
+                {t("library.browse.no_results.clear")}
+              </AppButton>
+            </div>
+          ) : null}
+
+          {/* — the windowed result area — */}
+          {state.entries.length > 0 ? (
+            <VirtualScroller
+              resetKey={state.view}
+              rowCount={rowCount}
+              estimatedRowHeight={
+                state.view === "grid" ? GRID_ROW_ESTIMATE_PX : LIST_ROW_ESTIMATE_PX
+              }
+              overscan={state.view === "grid" ? GRID_OVERSCAN : LIST_OVERSCAN}
+              renderRow={renderRow}
+              onViewportWidth={handleViewportWidth}
+              scrollAttribute="data-browse-scroll"
+              footer={
+                <>
+                  {loadingMore ? (
+                    <p
+                      className="text-muted-foreground flex items-center gap-1.5 py-2 text-sm"
+                      role="status"
+                    >
+                      <LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
+                      {t("library.browse.loading_more")}
+                    </p>
+                  ) : state.loadMoreError ? (
+                    <div
+                      className="text-destructive flex items-center gap-2 py-2 text-sm"
+                      role="alert"
+                      data-browse-load-more-error={state.loadMoreError}
+                    >
+                      <span>{t("library.browse.load_failed")}</span>
+                      <AppButton variant="outline" size="sm" onClick={retryLoadMore}>
+                        {t("library.browse.retry")}
+                      </AppButton>
+                    </div>
+                  ) : null}
+                  <div ref={sentinelRef} style={{ height: 1 }} aria-hidden="true" />
+                  {/* The floating bar covers the grid's bottom edge while the
+                  organize mode is on; a matching spacer keeps the last
+                  row reachable beneath it. */}
+                  {organize.selecting ? (
+                    <div style={{ height: ORGANIZE_BAR_SPACE_PX }} aria-hidden="true" />
+                  ) : null}
+                </>
+              }
+            />
+          ) : null}
+          {organize.selecting ? (
+            <LibraryOrganizeBar
+              selectedCount={organize.selected.length}
+              matchCount={state.total}
+              busy={organize.busy}
+              onSelectAll={() => void selectAllMatches()}
+              onClear={() => dispatchOrganize({ type: "selection-cleared" })}
+              onTag={() => dispatchOrganize({ type: "dialog-opened", dialog: { type: "tag" } })}
+              onGroup={() => dispatchOrganize({ type: "dialog-opened", dialog: { type: "group" } })}
+            />
+          ) : null}
         </div>
-      ) : null}
-      {isEmptyLibrary(state) ? (
-        <EmptyLibraryGuidance
-          onRestore={startRestore}
-          onSmartBarFocus={onSmartBarFocus}
-          onSmartBarFill={onSmartBarFill}
-          sampleUrl={sampleUrl}
+      </div>
+
+      {/* — the organize dialogs (T U.17a / FR-LB-10 + FR-LB-11): the tag
+       * and group editors for the selection, the tag manager, the name
+       * prompt, and the IA-05 delete confirmation. One at a time (the
+       * reducer holds a single dialog); each is pure presentation over
+       * the organize state. — */}
+      {shownDialog?.type === "tag" ? (
+        <OrganizeTagDialog
+          state={organize}
+          tags={tags}
+          membershipOf={tagMembershipOf}
+          onToggle={toggleTag}
+          onNewDraft={(value) => dispatchOrganize({ type: "new-draft-changed", value })}
+          onSubmitNew={submitNewTag}
+          onClose={closeOrganizeDialog}
         />
       ) : null}
-      {isNoResults(state) ? (
-        <div className="bg-secondary/40 flex flex-col items-start gap-1.5 rounded-lg border border-dashed p-6">
-          <p className="text-sm font-medium">{t("library.browse.no_results.title")}</p>
-          <AppButton variant="outline" size="sm" onClick={clearNarrowing}>
-            {t("library.browse.no_results.clear")}
-          </AppButton>
-        </div>
+      {shownDialog?.type === "group" ? (
+        <OrganizeGroupDialog
+          state={organize}
+          groups={groups}
+          membershipOf={groupMembershipOf}
+          onToggle={toggleGroup}
+          onNewDraft={(value) => dispatchOrganize({ type: "new-draft-changed", value })}
+          onSubmitNew={submitNewGroup}
+          onClose={closeOrganizeDialog}
+        />
       ) : null}
-
-      {/* — the windowed result area — */}
-      {state.entries.length > 0 ? (
-        <VirtualScroller
-          resetKey={state.view}
-          rowCount={rowCount}
-          estimatedRowHeight={state.view === "grid" ? GRID_ROW_ESTIMATE_PX : LIST_ROW_ESTIMATE_PX}
-          overscan={state.view === "grid" ? GRID_OVERSCAN : LIST_OVERSCAN}
-          renderRow={renderRow}
-          onViewportWidth={handleViewportWidth}
-          scrollAttribute="data-browse-scroll"
-          footer={
-            <>
-              {loadingMore ? (
-                <p
-                  className="text-muted-foreground flex items-center gap-1.5 py-2 text-sm"
-                  role="status"
-                >
-                  <LoaderCircleIcon className="size-4 animate-spin" aria-hidden="true" />
-                  {t("library.browse.loading_more")}
-                </p>
-              ) : state.loadMoreError ? (
-                <div
-                  className="text-destructive flex items-center gap-2 py-2 text-sm"
-                  role="alert"
-                  data-browse-load-more-error={state.loadMoreError}
-                >
-                  <span>{t("library.browse.load_failed")}</span>
-                  <AppButton variant="outline" size="sm" onClick={retryLoadMore}>
-                    {t("library.browse.retry")}
-                  </AppButton>
-                </div>
-              ) : null}
-              <div ref={sentinelRef} style={{ height: 1 }} aria-hidden="true" />
-            </>
+      {shownDialog?.type === "manage-tags" ? (
+        <OrganizeManageTagsDialog
+          tags={tags}
+          onRename={(tag) =>
+            dispatchOrganize({
+              type: "dialog-opened",
+              dialog: { type: "rename", kind: "tag", id: tag.id, name: tag.name },
+            })
           }
+          onDelete={(tag) =>
+            dispatchOrganize({
+              type: "dialog-opened",
+              dialog: {
+                type: "delete",
+                kind: "tag",
+                id: tag.id,
+                name: tag.name,
+                count: tag.entry_count,
+              },
+            })
+          }
+          onClose={closeOrganizeDialog}
+        />
+      ) : null}
+      {shownDialog?.type === "rename" || shownDialog?.type === "create-group" ? (
+        <OrganizeNameDialog
+          dialog={shownDialog}
+          state={organize}
+          onDraft={(value) => dispatchOrganize({ type: "draft-changed", value })}
+          onSubmit={submitName}
+          onClose={closeOrganizeDialog}
+        />
+      ) : null}
+      {shownDialog?.type === "delete" ? (
+        <OrganizeDeleteDialog
+          dialog={shownDialog}
+          state={organize}
+          onConfirm={confirmDelete}
+          onClose={closeOrganizeDialog}
         />
       ) : null}
       {/* — the J6 recovery surfaces (T 3.9): the restore dialog (welcome
@@ -698,14 +1162,112 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
 // The cards and rows (memoized — scroll updates positions, not contents)
 // ---------------------------------------------------------------------------
 
-/** One grid card: the thumbnail, the title, the author, the badges. */
-const LibraryCard = memo(function LibraryCard({ entry }: { entry: LibraryEntryDto }) {
+/** What a card / row needs from the browse to take part in organizing
+ * (T U.17a). The callbacks are stable and take the entry key, so a
+ * memoized card re-renders only when its own selection state moves. */
+export interface OrganizableProps {
+  /** The multi-select mode is on: the card is its own selection toggle. */
+  selecting: boolean;
+  /** The entry is in the selection. */
+  selected: boolean;
+  /** The card toggled in the organize mode. */
+  onToggle: (key: LibraryEntryKey) => void;
+  /** The card's direct tag action (outside the organize mode). */
+  onTag: (key: LibraryEntryKey) => void;
+  /** The card's direct group action (outside the organize mode). */
+  onGroup: (key: LibraryEntryKey) => void;
+}
+
+/** The entry's tag badges (FR-LB-10): every tag it carries — the badge
+ * the J8 step 4a card shows the moment a tag lands. */
+function EntryTagBadges({ tags }: { tags: readonly string[] }) {
+  const { t } = useTranslation();
+  if (tags.length === 0) return null;
+  return (
+    <div
+      className="flex flex-wrap gap-1"
+      role="list"
+      aria-label={t("library.organize.card_tags_label")}
+      data-entry-tags={tags.join(",")}
+    >
+      {tags.map((tag) => (
+        <AppBadge key={tag} tone="muted" role="listitem">
+          {tag}
+        </AppBadge>
+      ))}
+    </div>
+  );
+}
+
+/** A card's two direct organize entries (J8 step 4 from a single card):
+ * tag it / add it to a group. Quiet icons — the entries stay secondary
+ * to browsing the grid. */
+function CardOrganizeActions({
+  entry,
+  onTag,
+  onGroup,
+}: {
+  entry: LibraryEntryDto;
+  onTag: (key: LibraryEntryKey) => void;
+  onGroup: (key: LibraryEntryKey) => void;
+}) {
+  const { t } = useTranslation();
+  const key = keyOf(entry);
+  return (
+    <div className="flex items-center justify-end gap-0.5">
+      <AppButton
+        variant="ghost"
+        size="icon"
+        className="text-muted-foreground size-7"
+        aria-label={t("library.organize.card_tag")}
+        title={t("library.organize.card_tag")}
+        onClick={() => onTag(key)}
+        data-card-tag={entry.work_id}
+      >
+        <TagsIcon className="size-3.5" aria-hidden="true" />
+      </AppButton>
+      <AppButton
+        variant="ghost"
+        size="icon"
+        className="text-muted-foreground size-7"
+        aria-label={t("library.organize.card_group")}
+        title={t("library.organize.card_group")}
+        onClick={() => onGroup(key)}
+        data-card-group={entry.work_id}
+      >
+        <FolderPlusIcon className="size-3.5" aria-hidden="true" />
+      </AppButton>
+    </div>
+  );
+}
+
+/** One grid card: the thumbnail, the title, the tags, the author, the
+ * badges — and, in the organize mode, the whole card as its selection
+ * toggle (an overlay button: the content underneath stays as it is). */
+export const LibraryCard = memo(function LibraryCard({
+  entry,
+  selecting,
+  selected,
+  onToggle,
+  onTag,
+  onGroup,
+}: { entry: LibraryEntryDto } & OrganizableProps) {
   const { t } = useTranslation();
   const mode = modeKey(entry.mode);
+  const key = keyOf(entry);
   return (
-    <div className="bg-card text-card-foreground shadow-elevation-1 flex flex-col gap-2 rounded-lg border p-2">
+    <div
+      className={cn(
+        "bg-card text-card-foreground shadow-elevation-1 relative flex flex-col gap-2 rounded-lg border p-2",
+        selected && "border-primary ring-primary/40 ring-2",
+      )}
+      data-entry-platform={entry.platform}
+      data-entry-work-id={entry.work_id}
+      data-entry-selected={selected ? "true" : "false"}
+    >
       <LibraryCover entry={entry} aspect="square" />
       <p className="line-clamp-2 text-sm leading-snug font-medium">{entryTitle(entry)}</p>
+      <EntryTagBadges tags={entry.tags} />
       <div className="flex items-center justify-between gap-1">
         <span className="text-muted-foreground truncate text-xs">{entry.author_name}</span>
         <AppBadge>{t(typeKey(entry.media_type))}</AppBadge>
@@ -714,17 +1276,75 @@ const LibraryCard = memo(function LibraryCard({ entry }: { entry: LibraryEntryDt
         <span className="text-muted-foreground text-xs">{entryDate(entry)}</span>
         {mode ? <AppBadge tone="muted">{t(mode)}</AppBadge> : null}
       </div>
+      {selecting ? null : <CardOrganizeActions entry={entry} onTag={onTag} onGroup={onGroup} />}
+      {selecting ? (
+        <>
+          <AppButton
+            variant="ghost"
+            className="absolute inset-0 z-10 h-auto w-auto rounded-lg p-0 hover:bg-accent/10"
+            aria-pressed={selected}
+            aria-label={`${t("library.organize.card_toggle")}: ${entryTitle(entry)}`}
+            onClick={() => onToggle(key)}
+            data-organize-toggle={entry.work_id}
+          />
+          <span
+            className={cn(
+              "absolute top-3 left-3 z-20 flex size-5 items-center justify-center rounded-full border",
+              // Unselected reads as an outlined ring on either theme — a
+              // clear interior over the cover, no fill (the L4 walk showed
+              // a dark dot with the card's own background).
+              selected
+                ? "border-primary bg-primary text-primary-foreground"
+                : "border-2 border-background",
+            )}
+            aria-hidden="true"
+            data-entry-check={selected ? "true" : "false"}
+          >
+            {selected ? <CheckIcon className="size-3" /> : null}
+          </span>
+        </>
+      ) : null}
     </div>
   );
 });
 
-/** One list row: the thumbnail, the title, the author, the badges, the date. */
-const LibraryRow = memo(function LibraryRow({ entry }: { entry: LibraryEntryDto }) {
+/** One list row: the thumbnail, the title, the author, the tags, the
+ * badges, the date — and the organize mode's leading selection toggle. */
+export const LibraryRow = memo(function LibraryRow({
+  entry,
+  selecting,
+  selected,
+  onToggle,
+  onTag,
+  onGroup,
+}: { entry: LibraryEntryDto } & OrganizableProps) {
   const { t } = useTranslation();
   const mode = modeKey(entry.mode);
   const platform = platformKey(entry.platform);
+  const key = keyOf(entry);
   return (
-    <div className="bg-card text-card-foreground flex items-center gap-3 rounded-lg border p-2">
+    <div
+      className={cn(
+        "bg-card text-card-foreground flex items-center gap-3 rounded-lg border p-2",
+        selected && "border-primary ring-primary/40 ring-2",
+      )}
+      data-entry-platform={entry.platform}
+      data-entry-work-id={entry.work_id}
+      data-entry-selected={selected ? "true" : "false"}
+    >
+      {selecting ? (
+        <AppButton
+          variant="ghost"
+          size="icon"
+          className={cn("size-7 shrink-0", selected && "text-primary")}
+          aria-pressed={selected}
+          aria-label={`${t("library.organize.card_toggle")}: ${entryTitle(entry)}`}
+          onClick={() => onToggle(key)}
+          data-organize-toggle={entry.work_id}
+        >
+          {selected ? <CheckIcon className="size-4" aria-hidden="true" /> : null}
+        </AppButton>
+      ) : null}
       <LibraryCover entry={entry} aspect="thumb" />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <p className="truncate text-sm font-medium">{entryTitle(entry)}</p>
@@ -732,11 +1352,13 @@ const LibraryRow = memo(function LibraryRow({ entry }: { entry: LibraryEntryDto 
           <span className="truncate">{entry.author_name}</span>
           <span className="truncate">{platform ? t(platform) : entry.platform}</span>
         </div>
+        <EntryTagBadges tags={entry.tags} />
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <AppBadge>{t(typeKey(entry.media_type))}</AppBadge>
         {mode ? <AppBadge tone="muted">{t(mode)}</AppBadge> : null}
         <span className="text-muted-foreground text-xs">{entryDate(entry)}</span>
+        {selecting ? null : <CardOrganizeActions entry={entry} onTag={onTag} onGroup={onGroup} />}
       </div>
     </div>
   );

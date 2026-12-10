@@ -711,6 +711,9 @@ pub fn seed_library(library: &crate::storage::library::LibraryStore, count: usiz
         mode: None,
         media_type: None,
         search: None,
+        tags: Vec::new(),
+        tag_match: None,
+        group_id: None,
         offset: 0,
         limit: 1,
     };

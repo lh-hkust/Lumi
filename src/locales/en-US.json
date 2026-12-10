@@ -343,6 +343,85 @@
         "failed": "The verify did not complete. Please retry.",
         "orphan_failed": "Registration did not complete: the directory is not a registrable work directory, or the registration failed."
       }
+    },
+    "organize": {
+      "mode": "Organize",
+      "mode_exit": "Done organizing",
+      "groups_toggle": "Groups sidebar",
+      "select_all": "Select all ({{count}})",
+      "clear_selection": "Clear",
+      "selected": "{{count}} selected",
+      "bar_tag": "Add tags",
+      "bar_group": "Add to group",
+      "bar_hint": "Click cards to select works",
+      "groups_title": "Groups",
+      "groups_create": "New group",
+      "groups_empty": "No groups yet",
+      "group_all": "All works",
+      "group_count": "{{count}} works",
+      "group_rename": "Rename group \"{{name}}\"",
+      "group_delete": "Delete group \"{{name}}\"",
+      "tags_title": "Tags",
+      "tags_empty": "No tags yet. Click Organize, select works, and tag them.",
+      "tags_manage": "Manage tags",
+      "tags_match_label": "Match",
+      "tags_match_any": "Any",
+      "tags_match_all": "All",
+      "tag_rename": "Rename tag \"{{name}}\"",
+      "tag_delete": "Delete tag \"{{name}}\"",
+      "card_tag": "Tag this work",
+      "card_group": "Add this work to a group",
+      "card_tags_label": "Tags",
+      "card_toggle": "Select this work",
+      "tag_noun": "tag",
+      "group_noun": "group",
+      "membership_mixed": "Some",
+      "tag_dialog": {
+        "title": "Add tags",
+        "description": "Add or remove tags for {{count}} works.",
+        "empty": "No tags yet. Enter a name below to create one.",
+        "new_placeholder": "New tag name",
+        "new_submit": "Create and add"
+      },
+      "group_dialog": {
+        "title": "Add to group",
+        "description": "Choose the groups these {{count}} works belong to. Click again to remove.",
+        "empty": "No groups yet. Enter a name below to create one.",
+        "new_placeholder": "New group name",
+        "new_submit": "Create and add"
+      },
+      "manage_tags": {
+        "title": "Manage tags",
+        "empty": "No tags yet."
+      },
+      "name_dialog": {
+        "tag_title": "Rename tag",
+        "group_title": "Rename group",
+        "create_group_title": "New group",
+        "label": "Name",
+        "placeholder": "Enter a name",
+        "submit": "Save"
+      },
+      "delete_dialog": {
+        "tag_title": "Delete tag",
+        "tag_description": "The tag \"{{name}}\" will be removed from {{count}} works. The works and their files are kept.",
+        "tag_description_zero": "The tag \"{{name}}\" will be deleted. It is not on any work right now.",
+        "group_title": "Delete group",
+        "group_description": "The group \"{{name}}\" will be deleted. Its {{count}} works and their files are kept. They will no longer belong to this group.",
+        "group_description_zero": "The group \"{{name}}\" will be deleted. It holds no works right now.",
+        "confirm": "Delete"
+      },
+      "errors": {
+        "entry_not_found": "A selected work is no longer in the library, so nothing was changed. Refresh the list and select again.",
+        "tag_not_found": "This tag no longer exists. Refresh and try again.",
+        "group_not_found": "This group no longer exists. Refresh and try again.",
+        "empty_selection": "Select at least one work first.",
+        "name_empty": "The name cannot be empty.",
+        "name_taken": "A {{kind}} with this name already exists. Choose another name.",
+        "name_too_long": "The name is limited to {{max}} characters.",
+        "name_invalid": "The name cannot contain control characters.",
+        "failed": "The change did not complete. Please try again."
+      }
     }
   },
   "accounts": {

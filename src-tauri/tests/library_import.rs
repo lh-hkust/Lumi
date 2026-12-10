@@ -105,6 +105,9 @@ fn total(store: &LibraryStore) -> i64 {
             mode: None,
             media_type: None,
             search: None,
+            tags: Vec::new(),
+            tag_match: None,
+            group_id: None,
             offset: 0,
             limit: 1,
         })
