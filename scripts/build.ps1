@@ -114,9 +114,11 @@ if (Get-Command rustc -ErrorAction SilentlyContinue) {
     if ($HostTriple -match 'windows-gnu') {
         # MinGW host — requires dlltool from MinGW binutils
         if (-not (Get-Command dlltool -ErrorAction SilentlyContinue)) {
-            Write-Host "    dlltool not found. Your Rust host is MinGW (gnu) which requires dlltool from MinGW binutils."
-            Write-Host "    Either: (1) Add MinGW bin/ to PATH, or"
-            Write-Host "            (2) Switch to MSVC: 'rustup default 1.87.0-x86_64-pc-windows-msvc'"
+            Write-Host "    WARNING: dlltool not found on PATH. MinGW (gnu) builds need it."
+            Write-Host "    If the build fails with 'dlltool not found', either:"
+            Write-Host "      (1) Add MinGW bin/ to PATH"
+            Write-Host "      (2) Switch to MSVC: 'rustup default 1.87.0-x86_64-pc-windows-msvc'"
+            Write-Host "    Or run this script with -Install to auto-switch to MSVC."
             $NeedMSwitch = $true
         }
     } elseif ($HostTriple -match 'windows-msvc') {
@@ -128,9 +130,9 @@ if (Get-Command rustc -ErrorAction SilentlyContinue) {
                 $vswhere = "${env:ProgramFiles}\Microsoft Visual Studio\Installer\vswhere.exe"
             }
             if (-not (Test-Path $vswhere) -or -not (& $vswhere -latest -property installationPath 2>$null)) {
-                Write-Host "    MSVC host detected but no Visual Studio Build Tools found."
-                Write-Host "    Install Visual Studio Build Tools (C++ workload) and retry."
-                exit 1
+                Write-Host "    WARNING: MSVC host detected but Visual Studio Build Tools not found on PATH."
+                Write-Host "    If the build fails, install VS Build Tools (C++ workload) or run"
+                Write-Host "    'vcvarsall.bat x64' to set up the MSVC environment."
             }
         }
     }
@@ -160,8 +162,13 @@ if ($NeedInstall -or $NeedToolchain -or $NeedMSwitch) {
             rustup default 1.87.0-x86_64-pc-windows-msvc
         }
     } else {
-        Write-Host "    Or run this script with -Install to install dependencies automatically."
-        exit 1
+        # $NeedInstall / $NeedToolchain are hard requirements — exit.
+        # $NeedMSwitch (toolchain completeness) is advisory (warn-only);
+        # let cargo surface a precise error if the tool is truly missing.
+        if ($NeedInstall -or $NeedToolchain) {
+            Write-Host "    Or run this script with -Install to install dependencies automatically."
+            exit 1
+        }
     }
 }
 

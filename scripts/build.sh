@@ -101,9 +101,11 @@ if command -v rustc >/dev/null 2>&1; then
   if printf '%s' "$HOST_TRIPLE" | grep -qi "windows-gnu"; then
     # MinGW host — requires dlltool from MinGW binutils
     if ! command -v dlltool >/dev/null 2>&1; then
-      echo "    dlltool not found. Your Rust host is MinGW (gnu) which requires dlltool from MinGW binutils." >&2
-      echo "    Either: (1) Add MinGW bin/ to PATH, or" >&2
-      echo "            (2) Switch to MSVC: 'rustup default 1.87.0-x86_64-pc-windows-msvc'" >&2
+      echo "    WARNING: dlltool not found on PATH. MinGW (gnu) builds need it." >&2
+      echo "    If the build fails with 'dlltool not found', either:" >&2
+      echo "      (1) Add MinGW bin/ to PATH" >&2
+      echo "      (2) Switch to MSVC: 'rustup default 1.87.0-x86_64-pc-windows-msvc'" >&2
+      echo "    Or run this script with --install to auto-switch to MSVC." >&2
       NEED_MSWITCH=true
     fi
   elif printf '%s' "$HOST_TRIPLE" | grep -qi "windows-msvc"; then
@@ -116,9 +118,9 @@ if command -v rustc >/dev/null 2>&1; then
         if [ -f "$p" ]; then VSWHERE="$p"; break; fi
       done
       if [ -z "$VSWHERE" ] || ! "$VSWHERE" -latest -property installationPath >/dev/null 2>&1; then
-        echo "    MSVC host detected but no Visual Studio Build Tools found." >&2
-        echo "    Install Visual Studio Build Tools (C++ workload) and retry." >&2
-        exit 1
+        echo "    WARNING: MSVC host detected but Visual Studio Build Tools not found on PATH." >&2
+        echo "    If the build fails, install VS Build Tools (C++ workload) or run" >&2
+        echo "    'vcvarsall.bat x64' to set up the MSVC environment." >&2
       fi
     fi
   fi
@@ -147,8 +149,13 @@ if [ "$NEED_INSTALL" = true ] || [ "$NEED_TOOLCHAIN" = true ] || [ "$NEED_MSWITC
       rustup default 1.87.0-x86_64-pc-windows-msvc
     fi
   else
-    echo "    Or run this script with --install to install dependencies automatically." >&2
-    exit 1
+    # NEED_INSTALL / NEED_TOOLCHAIN are hard requirements — exit.
+    # NEED_MSWITCH (toolchain completeness) is advisory (warn-only);
+    # let cargo surface a precise error if the tool is truly missing.
+    if [ "$NEED_INSTALL" = true ] || [ "$NEED_TOOLCHAIN" = true ]; then
+      echo "    Or run this script with --install to install dependencies automatically." >&2
+      exit 1
+    fi
   fi
 fi
 
