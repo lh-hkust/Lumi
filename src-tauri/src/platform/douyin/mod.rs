@@ -28,7 +28,19 @@
 //! expansion's `author_posts` tasks store. The same ASSUMPTION rule —
 //! the endpoint facts the reference does not pin are flagged in the
 //! [`following`] module doc, acceptance is mock-driven, L5 verifies.
+//!
+//! T U.18a lands the page-bridge protocol skeleton ([`bridge`] module,
+//! FR-DL-05/06/07 gate chain): the Douzy page-bridge protocol's data
+//! half — the 14-path whitelist, the request/response faces with
+//! SDK-param stripping, the int64-preserving body parse, the
+//! Argus-vs-transient retry ladder, the seven-state error machine, and
+//! the degrade-switch data plane. All offline, zero WebView, zero
+//! callers — pure data and pure functions; the hidden window (T U.19)
+//! and the endpoint routing (T U.18b/T U.20) wire onto it, and the
+//! design (`phases/page-bridge-design.md` §4.5) drops the loopback
+//! server and token the single-process red line forbids.
 
+pub mod bridge;
 pub mod following;
 pub mod list;
 pub mod meta;

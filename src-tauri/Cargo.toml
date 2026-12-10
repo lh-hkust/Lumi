@@ -176,7 +176,16 @@ url = "~2.5"
 # consumes (src/locales/*.json, embedded at compile time via include_str!).
 # Only `serde_json::Value` navigation is used — no derive needed. Already
 # in the dependency tree through tauri, so this adds no new crates.
-serde_json = "~1"
+# T U.18a page-bridge (FR-DL-05/06/07 gate chain): `arbitrary_precision`
+# keeps every parsed numeric literal's exact text — the 19-digit
+# collects_id/aweme_id literals above 2^53 read exactly through `as_i64`,
+# serialize back digit-identical, and literals beyond u64 never degrade
+# to f64 (platform/douyin/bridge/numbers.rs holds the analysis). U-B4
+# note: the feature is Cargo-unified across the whole tree (crate-global
+# number behavior), so its acceptance evidence is the full check chain
+# re-run green; the backup plan (a pre-parse quoting scan, the
+# reference's own trick) stayed unused.
+serde_json = { version = "~1", features = ["arbitrary_precision"] }
 
 # T 1.7 storage: typed (de)serialization of the Manifest JSONL lines
 # (FR-LB-03) and the library_entry `files` column. `serde` and
