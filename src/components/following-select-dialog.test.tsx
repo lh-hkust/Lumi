@@ -44,11 +44,23 @@ vi.mock("@/components/ui/dialog", () => {
     DialogClose: passthrough("close"),
     DialogPortal: passthrough("portal"),
     DialogOverlay: passthrough("overlay"),
-    DialogContent: ({ children, closeLabel, ...rest }: {
+    // `closeLabel` is destructured only to keep it OUT of `...rest` (the real
+    // DialogContent spends it on the close button's label; forwarded, it would
+    // land on the wrapper div as an unknown DOM attribute). The `void` read
+    // marks the discard as intentional for no-unused-vars — this repo's config
+    // leaves `ignoreRestSiblings` off — without touching the rendered output.
+    DialogContent: ({
+      children,
+      closeLabel,
+      ...rest
+    }: {
       children?: ReactNode;
       closeLabel?: string;
       [key: string]: unknown;
-    }) => createElement("div", { "data-mock-slot": "content", ...rest }, children),
+    }) => {
+      void closeLabel;
+      return createElement("div", { "data-mock-slot": "content", ...rest }, children);
+    },
     DialogHeader: passthrough("header"),
     DialogFooter: passthrough("footer"),
     DialogTitle: passthrough("title"),
