@@ -39,6 +39,19 @@
 //! and the endpoint routing (T U.18b/T U.20) wire onto it, and the
 //! design (`phases/page-bridge-design.md` §4.5) drops the loopback
 //! server and token the single-process red line forbids.
+//!
+//! T U.18b lands the routing seam (design §4.3): the
+//! [`bridge::PageBridge`] port + the [`bridge::NoBridge`] default (the
+//! `with_bridge` injection point) and the shared unsigned-request seam
+//! inside [`meta::web_send_soft_refresh`] — every GATED or PLAIN web
+//! request routes through the degrade matrix first
+//! ([`meta::WebRoute`]); only a `Bridge` verdict (whitelisted path,
+//! owner session, live window) leaves the current chain, and the
+//! default NoBridge port answers every fact "no bridge", so production
+//! behavior stays byte-identical until T U.19/T U.20 inject the
+//! hidden-window client. The mock-driven route matrix suite
+//! (`tests/douyin_bridge_route.rs`, design §5.2) pins every verdict row
+//! offline.
 
 pub mod bridge;
 pub mod following;
@@ -48,6 +61,8 @@ pub mod sign;
 pub mod url;
 
 pub use url::{recognize, RecognizedLink, UrlParser};
+
+use std::sync::Arc;
 
 use crate::platform::contract::{
     AdapterError, AdapterSession, CapabilityFlags, FollowingBatch, ListRequest, PageBatch,
@@ -60,11 +75,11 @@ use async_trait::async_trait;
 pub const PLATFORM: PlatformId = PlatformId::new("douyin");
 
 /// The douyin adapter (T 1.3 — URL parsing; T 1.4 — work metadata; T 2.2
-/// — paged listings; T 3.5 — the following listing). Parsing is
-/// stateless and IO-free except short-link expansion; metadata
-/// collection and listings ride the same injected client, and signing
-/// parameters belong to the sign engine's `sign_config.toml`, never
-/// here.
+/// — paged listings; T 3.5 — the following listing; T U.18b — the
+/// page-bridge routing seam). Parsing is stateless and IO-free except
+/// short-link expansion; metadata collection and listings ride the same
+/// injected client, and signing parameters belong to the sign engine's
+/// `sign_config.toml`, never here.
 pub struct DouyinAdapter {
     capabilities: CapabilityFlags,
     parser: UrlParser,
@@ -72,6 +87,13 @@ pub struct DouyinAdapter {
     /// chains ride the same one (redirects stay off; the App chain relies
     /// on that for its no-redirect rule, the parser for its hop budget).
     client: reqwest::Client,
+    /// T U.18b (design §4.3): the page-bridge port. The default
+    /// [`bridge::NoBridge`] answers every routing fact "no bridge", so
+    /// every unsigned request walks the current signed chain,
+    /// byte-identical — the degrade is the structural default, and the
+    /// app-side registration keeps passing it until T U.19/T U.20 inject
+    /// the hidden-window client.
+    bridge: Arc<dyn bridge::PageBridge>,
 }
 
 impl DouyinAdapter {
@@ -88,7 +110,19 @@ impl DouyinAdapter {
             capabilities: listing_capabilities(),
             parser: UrlParser::with_client(client.clone()),
             client,
+            bridge: Arc::new(bridge::NoBridge),
         }
+    }
+
+    /// T U.18b (design §4.3): the optional page-bridge port — the
+    /// `RunSessionSource` context-map pattern (the port is defined by the
+    /// platform layer, implemented app-side; the adapter only carries
+    /// it). `None` (and the default) keeps [`bridge::NoBridge`]: every
+    /// routing fact answers false, every request stays on the direct
+    /// chain.
+    pub fn with_bridge(mut self, bridge: Option<Arc<dyn bridge::PageBridge>>) -> Self {
+        self.bridge = bridge.unwrap_or_else(|| Arc::new(bridge::NoBridge));
+        self
     }
 }
 
@@ -152,8 +186,11 @@ impl PlatformAdapter for DouyinAdapter {
     ) -> Result<WorkMeta, AdapterError> {
         // T 1.4 (FR-DL-01 采集 + FR-DL-10/11): the web-first dual chain,
         // paid/DRM refusal, watermark-first candidates, audit retention —
-        // the [`meta`] module doc holds the full decision table.
-        meta::fetch_work_meta(&self.client, work_id, session).await
+        // the [`meta`] module doc holds the full decision table. T U.18b:
+        // the call's routing context (the degrade switch gathered once,
+        // where the session is in hand).
+        let route = meta::WebRoute::for_call(&self.bridge, session);
+        meta::fetch_work_meta(&self.client, &route, work_id, session).await
     }
 
     async fn list_page(
@@ -164,8 +201,10 @@ impl PlatformAdapter for DouyinAdapter {
     ) -> Result<PageBatch, AdapterError> {
         // T 2.2 (FR-DL-02/03/04): the three calibers + the variants over
         // the signed web chain — the [`list`] module doc holds the
-        // endpoint table and the ASSUMPTION ledger.
-        list::list_page(&self.client, target, cursor, session).await
+        // endpoint table and the ASSUMPTION ledger. T U.18b: the call's
+        // routing context.
+        let route = meta::WebRoute::for_call(&self.bridge, session);
+        list::list_page(&self.client, &route, target, cursor, session).await
     }
 
     async fn list_following(
@@ -175,8 +214,10 @@ impl PlatformAdapter for DouyinAdapter {
     ) -> Result<FollowingBatch, AdapterError> {
         // T 3.5 (FR-DL-07 / J7 step 1): the logged-in account's followed
         // authors over the same signed web chain — the [`following`]
-        // module doc holds the endpoint ASSUMPTION ledger.
-        following::list_following(&self.client, cursor, session).await
+        // module doc holds the endpoint ASSUMPTION ledger. T U.18b: the
+        // call's routing context.
+        let route = meta::WebRoute::for_call(&self.bridge, session);
+        following::list_following(&self.client, &route, cursor, session).await
     }
 
     // probe_visibility: the trait's default (first page) is this

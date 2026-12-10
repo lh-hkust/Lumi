@@ -71,8 +71,8 @@
 use serde_json::Value;
 
 use super::meta::{
-    encode_query, is_login_required, network_error, normalize_detail, sign_failure_str,
-    sign_web_query, web_send_soft_refresh, with_audit, WebSendAnswer, WebSession,
+    is_login_required, network_error, normalize_detail, sign_failure_str, web_send_soft_refresh,
+    with_audit, WebRoute, WebSendAnswer, WebSendError, WebSendSpec, WebSession,
 };
 use super::sign::config::SignConfig;
 use super::PLATFORM;
@@ -141,9 +141,13 @@ enum ListingRoute {
 }
 
 /// Collects one page of a douyin listing (module doc: endpoints,
-/// translation, ordering). `cursor` is `None` for the first page.
+/// translation, ordering). `cursor` is `None` for the first page;
+/// `web_route` is the call's routing context (T U.18b's degrade switch —
+/// named apart from the local [`ListingRoute`], the caliber this page
+/// walks).
 pub(crate) async fn list_page(
     client: &reqwest::Client,
+    web_route: &WebRoute,
     target: &ListRequest,
     cursor: Option<PageCursor>,
     session: Option<&AdapterSession>,
@@ -239,19 +243,31 @@ pub(crate) async fn list_page(
     let answer = web_send_soft_refresh(
         client,
         &mut web,
-        |web| {
-            let pairs: Vec<(&str, &str)> = params
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str()))
-                .collect();
-            let query = encode_query(&pairs);
-            let unsigned = format!("{endpoint}?{query}");
-            sign_web_query(unsigned, &query, &config, web)
+        web_route,
+        // The listing face: the shared web param table plus this
+        // caliber's key params — session-free, so the builder ignores
+        // the session (the soft refresh re-signs the same pairs).
+        |_web| {
+            WebSendSpec::get(
+                endpoint,
+                params
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            )
         },
+        &config,
         LIST_BODY_CAP,
     )
     .await
-    .map_err(|error| sign_failure_str(&format!("the listing sign failed: {error}")))?;
+    .map_err(|error| match error {
+        // The direct chain's own sign failure (the unchanged pre-seam
+        // message).
+        WebSendError::Sign(error) => sign_failure_str(&format!("the listing sign failed: {error}")),
+        // The bridge lane's terminal answer — already classified
+        // (P10/P11/P12); it surfaces as-is.
+        WebSendError::Bridge(error) => error,
+    })?;
     let data: Value = match answer {
         WebSendAnswer::Status {
             status: 429,

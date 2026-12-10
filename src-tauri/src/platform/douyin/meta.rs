@@ -13,6 +13,22 @@
 //! Web/App dual-link design (docs/explanation/sign-engine-design.md
 //! 风险应对策略): one dead link must not break collection.
 //!
+//! # The routing seam (T U.18b, design §4.3)
+//!
+//! Every unsigned web request — detail and listing alike — is **routed
+//! before it is signed** (the shared `web_send_soft_refresh` seam): the
+//! caller builds the unsigned face exactly as before, the degrade switch
+//! ([`WebRoute`] over the `bridge` module's matrix) decides, and only a
+//! `Bridge` verdict (a whitelisted GATED path ridden by the profile-owner
+//! session with a live bridge window) leaves the current chain — through
+//! the `PageBridge` port, with the SDK-managed params stripped (P6), the
+//! response walked down the P11 retry ladder and the P7/P10/P12 gates.
+//! Every other verdict — and every degrading bridge outcome — walks the
+//! current signed direct chain below, byte-identical; with the default
+//! `NoBridge` port every verdict is direct, so production behavior is the
+//! pre-seam behavior until a bridge is injected (`DouyinAdapter::
+//! with_bridge`, the T U.19/T U.20 wave).
+//!
 //! Fallback is **deliberate and named** — these web outcomes hand over to
 //! the App chain (the task ruling: SignFailure triggers fallback by design):
 //!
@@ -97,11 +113,16 @@
 //! always cookieless (reference: a separate cookie-free session so web
 //! login cookies never reach the app domain).
 
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rand::Rng;
 use serde_json::Value;
 
+use super::bridge::{
+    self, bridge_route, BridgeMethod, BridgeRequest, BridgeRoute, BridgeRouteFacts,
+    BridgeRouteInput, BridgedSend, PageBridge,
+};
 use super::sign::abogus::{self, ABogusRequest};
 use super::sign::config::SignConfig;
 use super::sign::ms_token;
@@ -258,9 +279,12 @@ impl WebSession {
 
 /// Collects one douyin work's metadata: the web chain first, the App chain
 /// as the named fallback (module doc). `session` supplies cookies per call;
-/// `None` is the anonymous shape (module doc 会话).
+/// `None` is the anonymous shape (module doc 会话). `route` is the call's
+/// routing context (T U.18b's degrade switch — [`WebRoute`], built by the
+/// adapter's entry point).
 pub(crate) async fn fetch_work_meta(
     client: &reqwest::Client,
+    route: &WebRoute,
     work_id: &WorkId,
     session: Option<&AdapterSession>,
 ) -> Result<WorkMeta, AdapterError> {
@@ -270,7 +294,7 @@ pub(crate) async fn fetch_work_meta(
     let config = SignConfig::load_default().map_err(sign_failure)?;
     let mut web = WebSession::from_session(session);
 
-    match web_detail(client, work_id, &config, &mut web).await {
+    match web_detail(client, route, work_id, &config, &mut web).await {
         WebOutcome::Detail(detail, body) | WebOutcome::AppDetail(detail, body) => {
             normalize_detail(&detail, work_id).map(|meta| with_audit(meta, &body))
         }
@@ -312,12 +336,13 @@ enum WebAttempt {
 /// trigger, the App chain.
 async fn web_detail(
     client: &reqwest::Client,
+    route: &WebRoute,
     work_id: &WorkId,
     config: &SignConfig,
     web: &mut WebSession,
 ) -> WebOutcome {
     for aid in WEB_AID_CANDIDATES {
-        match web_attempt(client, work_id, config, web, aid).await {
+        match web_attempt(client, route, work_id, config, web, aid).await {
             WebAttempt::Detail(detail, body) => return WebOutcome::Detail(detail, body),
             WebAttempt::Terminal(error) => return WebOutcome::Error(error),
             WebAttempt::AppFallback => {
@@ -347,6 +372,7 @@ async fn web_detail(
 /// One web detail request and its classification.
 async fn web_attempt(
     client: &reqwest::Client,
+    route: &WebRoute,
     work_id: &WorkId,
     config: &SignConfig,
     web: &mut WebSession,
@@ -355,18 +381,32 @@ async fn web_attempt(
     let answer = match web_send_soft_refresh(
         client,
         web,
-        |web| sign_web_detail_url(work_id, config, web, aid),
+        route,
+        |web| detail_send_spec(work_id, web, aid),
+        config,
         DETAIL_BODY_CAP,
     )
     .await
     {
         Ok(answer) => answer,
-        // a_bogus AND X-Bogus both failed: SignFailure triggers the App
-        // fallback by design (the task ruling) — X-Gorgon signs differently
-        // and may still work.
-        Err(error) => {
+        // a_bogus AND X-Bogus both failed (the direct chain's own failure,
+        // unchanged): SignFailure triggers the App fallback by design (the
+        // task ruling) — X-Gorgon signs differently and may still work.
+        Err(WebSendError::Sign(error)) => {
             tracing::warn!(work_id = %work_id, error = %error, "douyin web sign failed");
             return WebAttempt::AppFallback;
+        }
+        // The bridge lane's terminal answer (T U.18b, §3's D1): a login
+        // loss, the strongest signature rejected (Argus), or an unusable
+        // body — another chain cannot improve the answer, so the terminal
+        // surfaces (no App fallback, no silent retry).
+        Err(WebSendError::Bridge(error)) => {
+            tracing::debug!(
+                work_id = %work_id,
+                error = %error,
+                "the douyin page-bridge lane answered a terminal error"
+            );
+            return WebAttempt::Terminal(error);
         }
     };
     match answer {
@@ -464,34 +504,201 @@ pub(super) enum WebSendAnswer {
     Unreadable,
 }
 
-/// Sends one signed web request (the shared web-header block, the
-/// session's Cookie header, the uifid header) and reads its capped
-/// body, with **ACC-03's soft refresh** (T 3.3) in the middle: a 200
-/// whose body is empty — the reference's anti-bot marker, the typical
-/// answer for an expired short-lived token — silently composes a fresh
-/// msToken and retries the same request exactly once (re-signed: the
-/// token rides the query). A second empty answer degrades to the
-/// caller's original semantics ([`WebSendAnswer::EmptyBody`] — 失败
-/// 降级); non-200 statuses and body-read failures never trigger the
-/// refresh (they are not token-expiry markers).
+/// One `web_send` failure (T U.18b): the sign engine's own failure (the
+/// direct chain's, unchanged), or the bridge lane's already-classified
+/// terminal answer (P10/P11/P12 — surfaced as-is, never degraded).
+#[derive(Debug, thiserror::Error)]
+pub(super) enum WebSendError {
+    /// The signing tail failed — the direct chain's own error (both
+    /// signers failed, or the sign config): the caller's existing
+    /// fallback semantics apply, unchanged.
+    #[error("{0}")]
+    Sign(#[from] super::sign::SignError),
+    /// The bridge lane's terminal answer, already classified through
+    /// the shared translation (P10's LoginExpired, P11's Argus
+    /// SignFailure, P12's BadResponse SignFailure).
+    #[error("{0}")]
+    Bridge(AdapterError),
+}
+
+/// One unsigned web request's face (T U.18b's routing seam): exactly
+/// what the pre-seam sign closures built before the signing tail — the
+/// endpoint, the method, and the raw parameter pairs — now visible to
+/// the router. The builder closure (`web_send_soft_refresh`'s `build`)
+/// constructs it **as before**, reading the session per attempt so
+/// ACC-03's soft refresh re-signs with the fresh msToken; the direct
+/// lane rebuilds the identical signed URL from it ([`sign_web_spec`] =
+/// the callers' own tail), and the bridge lane strips the SDK-managed
+/// names out of it ([`BridgeRequest::new`], P6).
+#[derive(Debug, Clone)]
+pub(super) struct WebSendSpec {
+    /// The full endpoint URL (the module constants' form, e.g.
+    /// `https://www.douyin.com/aweme/v1/web/aweme/detail/`).
+    pub endpoint: &'static str,
+    /// GET or POST (the bridge protocol's two methods; the direct family
+    /// is GET today — the POST form endpoint `aweme/listcollection` has
+    /// no caller yet).
+    pub method: BridgeMethod,
+    /// The query pairs, in order (the raw pairs — deduplication is the
+    /// bridge wire's own semantics, never the direct chain's).
+    pub query: Vec<(String, String)>,
+    /// The form pairs (POST bodies; empty for the GET family).
+    pub form: Vec<(String, String)>,
+}
+
+impl WebSendSpec {
+    /// One GET face (the only shape today's callers build).
+    pub(super) fn get(endpoint: &'static str, query: Vec<(String, String)>) -> Self {
+        Self {
+            endpoint,
+            method: BridgeMethod::Get,
+            query,
+            form: Vec::new(),
+        }
+    }
+}
+
+/// One call's routing context (T U.18b, design §4.3): the bridge port
+/// plus the route facts the port answered for this call's session —
+/// gathered once per entry (where the `AdapterSession` is in hand, by
+/// the adapter's entry point), read by every `web_send` the call makes.
+/// With the default [`NoBridge`] port every fact is false and every
+/// verdict is a direct verdict — the structural degrade.
+pub(crate) struct WebRoute {
+    bridge: Arc<dyn PageBridge>,
+    has_session: bool,
+    facts: BridgeRouteFacts,
+}
+
+impl WebRoute {
+    /// Gathers the port's routing facts for one call's session (§4.3's
+    /// ownership note: the port holds the profile accounting and the
+    /// run's account context — the platform layer consumes verdicts,
+    /// never the account concept).
+    pub(crate) fn for_call(bridge: &Arc<dyn PageBridge>, session: Option<&AdapterSession>) -> Self {
+        Self {
+            bridge: Arc::clone(bridge),
+            has_session: session.is_some(),
+            facts: bridge.route_facts(session),
+        }
+    }
+
+    /// The pure routing verdict for one unsigned request: §4.3's data
+    /// half ([`bridge_route`] over the merged skeleton's matrix), the
+    /// path read off the endpoint.
+    fn verdict(&self, spec: &WebSendSpec) -> BridgeRoute {
+        bridge_route(&BridgeRouteInput {
+            path: web_path_of(spec.endpoint),
+            has_session: self.has_session,
+            account_is_profile_owner: self.facts.account_is_profile_owner,
+            profile_logged_in: self.facts.profile_logged_in,
+            bridge_available: self.facts.bridge_available,
+        })
+    }
+}
+
+/// The relative `/aweme/v1/web/*` path of an endpoint constant — the
+/// form the bridge whitelist matches (P4). An endpoint on any other
+/// host stays whole and therefore never matches: the whitelist is the
+/// router's hard boundary for the non-web domains too.
+fn web_path_of(endpoint: &str) -> &str {
+    endpoint
+        .strip_prefix("https://www.douyin.com")
+        .unwrap_or(endpoint)
+}
+
+/// The bridge lane's request construction (§4.3): the unsigned face —
+/// built as today — becomes the bridge request (P6's strip at
+/// [`BridgeRequest::new`], then P4/P8's [`BridgeRequest::validate`]),
+/// and the port carries it ([`bridge::send_bridged`]). Both protocol
+/// refusals mean "do not bridge": the whole request walks the direct
+/// chain.
+async fn send_via_bridge(route: &WebRoute, spec: &WebSendSpec) -> BridgedSend {
+    let query: Vec<(&str, &str)> = spec
+        .query
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let form: Vec<(&str, &str)> = spec
+        .form
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let request = BridgeRequest::new(web_path_of(spec.endpoint), spec.method, &query, &form);
+    if let Err(refusal) = request.validate() {
+        tracing::debug!(
+            refusal = %refusal,
+            "the page-bridge refused the request; the direct chain answers"
+        );
+        return BridgedSend::Degrade;
+    }
+    bridge::send_bridged(route.bridge.as_ref(), &request).await
+}
+
+/// Sends one unsigned web request — **routed first** (T U.18b, design
+/// §4.3): the `build` closure constructs the unsigned face exactly as
+/// the pre-seam sign closures did; the degrade switch ([`bridge_route`])
+/// decides before the signing tail, and only a `Bridge` verdict leaves
+/// the current chain — the port's page-signed fetch
+/// ([`send_via_bridge`]: P6's strip, P4/P8's validation, P11's ladder,
+/// the P10/P12 gates). Every other verdict — and every degrading bridge
+/// outcome (D5/D6/D7) — walks the current signed direct chain,
+/// **byte-identical** to the pre-seam behavior.
+///
+/// The direct lane keeps **ACC-03's soft refresh** (T 3.3) in the
+/// middle: a 200 whose body is empty — the reference's anti-bot marker,
+/// the typical answer for an expired short-lived token — silently
+/// composes a fresh msToken and retries the same request exactly once
+/// (re-signed: the builder re-reads the session, so the fresh token
+/// rides the query). A second empty answer degrades to the caller's
+/// original semantics ([`WebSendAnswer::EmptyBody`] — 失败降级);
+/// non-200 statuses and body-read failures never trigger the refresh
+/// (they are not token-expiry markers). The bridge lane never
+/// soft-refreshes: the page's own SDK manages its tokens (P6), and its
+/// retries are the ladder's own tiers (P11).
 ///
 /// The whole lane is silent by contract: no user surface, no state
 /// change, no log line carrying the token (the debug log names the
-/// refresh event only). The signing is the caller's closure so the
+/// refresh event only). The face is the caller's builder closure so the
 /// detail and listing chains share this seam without sharing their
-/// parameter tables.
-pub(super) async fn web_send_soft_refresh<S>(
+/// parameter tables, exactly as before.
+pub(super) async fn web_send_soft_refresh<B>(
     client: &reqwest::Client,
     web: &mut WebSession,
-    sign: S,
+    route: &WebRoute,
+    build: B,
+    config: &SignConfig,
     cap: usize,
-) -> Result<WebSendAnswer, super::sign::SignError>
+) -> Result<WebSendAnswer, WebSendError>
 where
-    S: Fn(&WebSession) -> Result<String, super::sign::SignError>,
+    B: Fn(&WebSession) -> WebSendSpec,
 {
+    // — T U.18b (design §4.3): the routing seam. The unsigned face is
+    //   built exactly as today's sign closures built it; the degrade
+    //   switch decides here, before any signing —
+    let mut spec = build(web);
+    if route.verdict(&spec) == BridgeRoute::Bridge {
+        match send_via_bridge(route, &spec).await {
+            // P17: the body is the answer — the caller's existing
+            // classification runs on it, unchanged.
+            BridgedSend::Delivered(body) => return Ok(WebSendAnswer::Body(body)),
+            // The bridge's terminal answers are the request's answers —
+            // surfaced through the shared classification, never retried
+            // on another chain here (P10/P11/P12).
+            BridgedSend::Terminal(error) => return Err(WebSendError::Bridge(error)),
+            // D5/D6/D7: the structural fallback — the whole request
+            // walks the direct chain below, byte-identical.
+            BridgedSend::Degrade => {
+                tracing::debug!(
+                    "the page-bridge lane degraded; the request walks the direct chain"
+                );
+            }
+        }
+    }
+    // — the current signed direct chain, byte-identical —
     let mut refresh_budget: u8 = 1;
     loop {
-        let signed = sign(web)?;
+        let signed = sign_web_spec(&spec, config, web)?;
         let mut request = client.get(&signed);
         for (name, value) in WEB_HEADERS {
             request = request.header(name, value);
@@ -541,6 +748,9 @@ where
                     tracing::debug!(
                         "the web answer was an empty 200 (the anti-bot marker); the msToken was soft-refreshed, retrying once (ACC-03)"
                     );
+                    // The rebuilt face carries the fresh token (the
+                    // builder reads the session per attempt).
+                    spec = build(web);
                     continue;
                 }
                 return Ok(WebSendAnswer::EmptyBody);
@@ -550,16 +760,33 @@ where
     }
 }
 
-/// Builds the signed web detail URL: the reference's query parameter table,
-/// a_bogus (X-Bogus fallback), then the Argus gate signature last when a
-/// uifid cookie exists.
-fn sign_web_detail_url(
-    work_id: &WorkId,
+/// The signing tail the pre-seam callers' own closures ran (T U.18b's
+/// seam absorbs it, byte-identically): the same `encode_query`, the
+/// same `{endpoint}?{query}` format, the same [`sign_web_query`] call —
+/// the detail and listing chains share it without sharing their
+/// parameter tables, exactly as before.
+fn sign_web_spec(
+    spec: &WebSendSpec,
     config: &SignConfig,
     web: &WebSession,
-    aid: &str,
 ) -> Result<String, super::sign::SignError> {
-    let params: Vec<(&str, &str)> = vec![
+    let pairs: Vec<(&str, &str)> = spec
+        .query
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    let query = encode_query(&pairs);
+    let unsigned = format!("{}?{}", spec.endpoint, query);
+    sign_web_query(unsigned, &query, config, web)
+}
+
+/// The detail chain's unsigned face (the routing seam's builder): the
+/// reference's query parameter table, exactly as the pre-seam sign
+/// closure built it — the msToken and uifid read **per build**, so
+/// ACC-03's soft refresh re-signs with the fresh token. The signing
+/// tail itself is the seam's own now ([`sign_web_spec`]).
+fn detail_send_spec(work_id: &WorkId, web: &WebSession, aid: &str) -> WebSendSpec {
+    let query: Vec<(String, String)> = [
         ("device_platform", "webapp"),
         ("aid", aid),
         ("channel", "channel_pc_web"),
@@ -591,10 +818,11 @@ fn sign_web_detail_url(
         ("uifid", web.uifid.as_str()),
         ("msToken", web.ms_token.as_str()),
         ("aweme_id", work_id.as_str()),
-    ];
-    let query = encode_query(&params);
-    let unsigned = format!("{WEB_DETAIL_ENDPOINT}?{query}");
-    sign_web_query(unsigned, &query, config, web)
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+    .collect();
+    WebSendSpec::get(WEB_DETAIL_ENDPOINT, query)
 }
 
 /// The web signing tail shared by the detail and listing chains (T 2.2
@@ -1559,6 +1787,7 @@ fn sign_failure(error: super::sign::SignError) -> AdapterError {
 mod tests {
     use std::borrow::Cow;
 
+    use super::bridge::NoBridge;
     use super::*;
 
     /// A 164-char token of one letter — the reference's valid fallback
@@ -1627,6 +1856,152 @@ mod tests {
         // Last pair wins (dict semantics, like the websign lookup).
         let dup = parse_cookie_header("k=first; k=second");
         assert_eq!(cookie_value(&dup, "k"), Some("second"));
+    }
+
+    /// U18B-A3: `web_path_of` reads the whitelist's URL form — the web
+    /// host's relative path — and any other host's endpoint stays whole,
+    /// which the whitelist then never matches (P4: the non-web domains
+    /// are outside the router's boundary by construction).
+    #[test]
+    fn web_path_reads_the_whitelist_form() {
+        assert_eq!(
+            web_path_of(WEB_DETAIL_ENDPOINT),
+            "/aweme/v1/web/aweme/detail/"
+        );
+        assert!(bridge::is_whitelisted(web_path_of(WEB_DETAIL_ENDPOINT)));
+        for endpoint in [APP_REGISTER_ENDPOINT, APP_DETAIL_ENDPOINT] {
+            assert_eq!(
+                web_path_of(endpoint),
+                endpoint,
+                "the non-web form stays whole"
+            );
+            assert!(!bridge::is_whitelisted(web_path_of(endpoint)));
+        }
+    }
+
+    /// U18B-A3: the NoBridge default routes every request direct — every
+    /// gathered fact false (the structural degrade), whatever the
+    /// endpoint family.
+    #[test]
+    fn no_bridge_routes_every_request_direct() {
+        let no_bridge: Arc<dyn PageBridge> = Arc::new(NoBridge);
+        let session = AdapterSession::new("msToken=short; sessionid=a; ttwid=t".to_owned());
+        let route = WebRoute::for_call(&no_bridge, Some(&session));
+
+        // A whitelisted GATED face: the earliest failing clause after the
+        // whitelist and the session is the ownership arm — direct.
+        let whitelisted = detail_send_spec(
+            &WorkId::new("7350549646003625473"),
+            &WebSession::from_session(Some(&session)),
+            "6383",
+        );
+        assert_eq!(route.verdict(&whitelisted), BridgeRoute::OwnerMismatch);
+        assert!(route.verdict(&whitelisted).is_direct());
+
+        // A PLAIN family face (§4.1's table): the whitelist arm — direct.
+        let plain = WebSendSpec::get(
+            "https://www.douyin.com/aweme/v1/web/user/following/list/",
+            Vec::new(),
+        );
+        assert_eq!(route.verdict(&plain), BridgeRoute::NotWhitelisted);
+
+        // The anonymous shape: the session arm — direct.
+        let anonymous = WebRoute::for_call(&no_bridge, None);
+        assert_eq!(anonymous.verdict(&whitelisted), BridgeRoute::Anonymous);
+    }
+
+    /// U18B-A2: the gathered verdicts mirror the degrade matrix — each
+    /// port fact flipped alone names its own row (the skeleton's matrix,
+    /// read through the seam's gathering), and the all-true row is the
+    /// only `Bridge` verdict.
+    #[test]
+    fn route_verdicts_mirror_the_degrade_matrix() {
+        let session = AdapterSession::new("msToken=short; sessionid=a; ttwid=t".to_owned());
+        let whitelisted = detail_send_spec(
+            &WorkId::new("7350549646003625473"),
+            &WebSession::from_session(Some(&session)),
+            "6383",
+        );
+
+        let all_true = BridgeRouteFacts {
+            account_is_profile_owner: true,
+            profile_logged_in: true,
+            bridge_available: true,
+        };
+        let route = |facts: BridgeRouteFacts| WebRoute {
+            bridge: Arc::new(NoBridge),
+            has_session: true,
+            facts,
+        };
+
+        assert_eq!(route(all_true).verdict(&whitelisted), BridgeRoute::Bridge);
+        let matrix: &[(BridgeRouteFacts, BridgeRoute)] = &[
+            (
+                BridgeRouteFacts {
+                    account_is_profile_owner: false,
+                    ..all_true
+                },
+                BridgeRoute::OwnerMismatch,
+            ),
+            (
+                BridgeRouteFacts {
+                    profile_logged_in: false,
+                    ..all_true
+                },
+                BridgeRoute::ProfileLoggedOut,
+            ),
+            (
+                BridgeRouteFacts {
+                    bridge_available: false,
+                    ..all_true
+                },
+                BridgeRoute::BridgeUnavailable,
+            ),
+        ];
+        for (facts, expected) in matrix {
+            let verdict = route(*facts).verdict(&whitelisted);
+            assert_eq!(&verdict, expected);
+            assert!(verdict.is_direct());
+        }
+    }
+
+    /// U18B-A2: the detail face carries exactly the pre-seam table —
+    /// the fixed web table plus the session-derived `uifid`/`msToken`
+    /// and the `aweme_id`, in the pre-seam order (the SDK-managed names
+    /// ride the **unsigned** face; the strip is the bridge wire's own,
+    /// at `BridgeRequest::new`).
+    #[test]
+    fn detail_send_spec_carries_the_pre_seam_table() {
+        let session = AdapterSession::new(format!(
+            "msToken={}; UIFID_TEMP=u1; sessionid=a; ttwid=t",
+            stale_token_164()
+        ));
+        let spec = detail_send_spec(
+            &WorkId::new("7350549646003625473"),
+            &WebSession::from_session(Some(&session)),
+            "6383",
+        );
+        assert_eq!(spec.endpoint, WEB_DETAIL_ENDPOINT);
+        assert_eq!(spec.method, BridgeMethod::Get);
+        assert!(spec.form.is_empty());
+        let pairs = &spec.query;
+        assert_eq!(
+            pairs.first().map(|(k, _)| k.as_str()),
+            Some("device_platform")
+        );
+        assert_eq!(pairs.last().map(|(k, _)| k.as_str()), Some("aweme_id"));
+        let value_of = |key: &str| {
+            pairs
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.as_str())
+        };
+        assert_eq!(value_of("aid"), Some("6383"));
+        assert_eq!(value_of("aweme_id"), Some("7350549646003625473"));
+        // The session-derived names ride the unsigned face verbatim —
+        // the strip happens only on the bridge wire (P6).
+        assert_eq!(value_of("uifid"), Some("u1"));
+        assert_eq!(value_of("msToken"), Some(stale_token_164().as_str()));
     }
 
     #[test]

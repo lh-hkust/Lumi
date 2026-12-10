@@ -1,7 +1,7 @@
-//! Douyin page-bridge protocol skeleton (T U.18a; design
-//! `phases/page-bridge-design.md` §4.2) — the **data half** of the Douzy
-//! page-bridge protocol, all offline: pure data structures and pure
-//! functions, table-driven tests, zero WebView.
+//! Douyin page-bridge protocol (T U.18a + T U.18b; design
+//! `phases/page-bridge-design.md` §4.2) — the Douzy page-bridge
+//! protocol, all offline: pure data structures and pure functions, the
+//! in-process async port, table-driven tests, zero WebView.
 //!
 //! What this module is:
 //!
@@ -11,6 +11,7 @@
 //! | [`error`] | [`BridgeError`] — the seven-state machine (P9) and the `AdapterError` mapping (P10/P12) |
 //! | [`numbers`] | int64-preserving body normalization (P7, `arbitrary_precision`) + P12's object gate |
 //! | [`retry`] | the shared-tier retry ladder (P11: Argus terminal vs 5xx/empty-200 at 1/2/5s) |
+//! | [`port`] | the [`PageBridge`] port + the [`NoBridge`] default + [`send_bridged`], the client-side lane (T U.18b) |
 //! | this file | the 14-path [`WHITELIST`] (P4), the response face [`BridgeAnswer`] (P9), and the degrade switch's data plane (§4.3) |
 //!
 //! What this module deliberately is **not** (the red lines):
@@ -20,26 +21,37 @@
 //!   in-process async port; there is nothing to authenticate. The serde
 //!   shapes stay verbatim so a transport variant (`bridge/transport.rs`
 //!   slot) can revive them without protocol rework.
-//! - **No tauri/wry types, no windows, no ports, no tasks, no clocks**:
-//!   every item is data or a pure function. The hidden window, the fetch
-//!   hook, and the eval round-trip are T U.19's; the router seam is T
-//!   U.18b's; the endpoint adoption is T U.20's.
-//! - **Zero runtime behavior change**: nothing in the crate calls into
-//!   this module yet — the skeleton lands inert by construction.
+//! - **No tauri/wry types, no windows, no eval**: every routing fact
+//!   arrives as data ([`port::BridgeRouteFacts`] — the port answers the
+//!   ownership, login-marker, and liveness arms app-side); the hidden
+//!   window, the fetch hook, and the eval round-trip are T U.19's,
+//!   implementing the port; the endpoint adoption (routing the §4.1
+//!   table's five bridge-first endpoints in production) is T U.20's.
+//! - **Zero runtime behavior change without an injected bridge**: the
+//!   default [`NoBridge`] port answers every fact false, so every
+//!   routing verdict is a direct verdict — the current signed chain
+//!   answers, byte-identical.
 //!
-//! Wiring points for the later waves (the T U.18b/T U.19/T U.20 seams):
+//! Wiring state (the waves against this module):
 //!
-//! - **T U.18b** — the `PageBridge` port trait + `NoBridge` default + the
-//!   router seam at `meta`'s `web_send`: construct unsigned URLs as
-//!   today, then [`is_whitelisted`] → [`bridge_route`] → (on `Bridge`)
-//!   [`BridgeRequest::new`] + [`validate`] + the port's `fetch`; on every
-//!   other verdict, the current signed chain, byte-identical.
+//! - **T U.18a** (landed) — the protocol skeleton, the data half: every
+//!   file above except [`port`].
+//! - **T U.18b** (landed) — the [`port::PageBridge`] port trait + the
+//!   [`port::NoBridge`] default + the router seam at `meta`'s
+//!   `web_send_soft_refresh`: the unsigned face is built as today, then
+//!   [`is_whitelisted`] → [`bridge_route`] → (on `Bridge`)
+//!   [`BridgeRequest::new`] + [`BridgeRequest::validate`] + the port's
+//!   `fetch`; on every other verdict, the current signed chain,
+//!   byte-identical. Driven offline by scripted-answer mock bridges
+//!   (design §5.2); production keeps [`port::NoBridge`] until T U.19/T
+//!   U.20 inject the hidden-window client.
 //! - **T U.19** — the hidden bridge window + the §4.4 hook (eval dispatch,
 //!   `takeDone` polling, 64 KiB guard, 120s idle close): implements the
 //!   port by feeding [`BridgeAnswer`]s into [`retry::RetryLadder`], then
 //!   [`numbers::normalize_body`] and the shared `meta::is_login_required`
 //!   classifier (P10's single source) for the [`BridgeError::NotLoggedIn`]
-//!   state.
+//!   state — the client-side lane ([`port::send_bridged`]) is the role it
+//!   inherits.
 //! - **T U.20** — the §4.1 alignment table's five bridge-first endpoints
 //!   (detail / post / favorite / mix-aweme / music-aweme; `aweme/collect/`
 //!   stays direct, D4).
@@ -51,10 +63,12 @@
 
 pub mod error;
 pub mod numbers;
+pub mod port;
 pub mod request;
 pub mod retry;
 
 pub use error::BridgeError;
+pub use port::{send_bridged, BridgeRouteFacts, BridgedSend, NoBridge, PageBridge};
 pub use request::{
     strip_sdk_params, BridgeMethod, BridgeRequest, FlatParams, REQUEST_BODY_CAP, SDK_MANAGED_PARAMS,
 };
@@ -140,7 +154,9 @@ impl BridgeAnswer {
 // ---------------------------------------------------------------------------
 
 /// The inputs the T U.18b router gathers before one GATED request (§4.3's
-/// seam at `meta`'s `web_send` — before the unsigned URL is built).
+/// seam at `meta`'s `web_send_soft_refresh`: the path read off the
+/// unsigned face the builder just built, the session from the run, the
+/// rest from the port's facts).
 /// Everything here is **data**: the router reads it (ownership from the
 /// profile accounting, liveness from the bridge window, the session from
 /// the run), this module decides on it. Nothing here opens a window or

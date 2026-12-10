@@ -53,8 +53,8 @@
 use serde_json::Value;
 
 use super::meta::{
-    encode_query, is_login_required, network_error, sign_failure_str, sign_web_query,
-    web_send_soft_refresh, WebSendAnswer, WebSession,
+    is_login_required, network_error, sign_failure_str, web_send_soft_refresh, WebRoute,
+    WebSendAnswer, WebSendError, WebSendSpec, WebSession,
 };
 use super::sign::config::SignConfig;
 use super::PLATFORM;
@@ -79,9 +79,11 @@ const FOLLOWING_BODY_CAP: usize = 4 * 1024 * 1024;
 
 /// Collects one page of the logged-in account's following listing
 /// (module doc: endpoint, translation, cursor). `cursor` is `None` for
-/// the first page.
+/// the first page; `route` is the call's routing context (T U.18b's
+/// degrade switch).
 pub(crate) async fn list_following(
     client: &reqwest::Client,
+    route: &WebRoute,
     cursor: Option<PageCursor>,
     session: Option<&AdapterSession>,
 ) -> Result<FollowingBatch, AdapterError> {
@@ -126,19 +128,33 @@ pub(crate) async fn list_following(
     let answer = web_send_soft_refresh(
         client,
         &mut web,
-        |web| {
-            let pairs: Vec<(&str, &str)> = params
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_str()))
-                .collect();
-            let query = encode_query(&pairs);
-            let unsigned = format!("{FOLLOWING_ENDPOINT}?{query}");
-            sign_web_query(unsigned, &query, &config, web)
+        route,
+        // The following face: the shared web param table plus this
+        // walk's key params — session-free, so the builder ignores the
+        // session (the soft refresh re-signs the same pairs).
+        |_web| {
+            WebSendSpec::get(
+                FOLLOWING_ENDPOINT,
+                params
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            )
         },
+        &config,
         FOLLOWING_BODY_CAP,
     )
     .await
-    .map_err(|error| sign_failure_str(&format!("the following sign failed: {error}")))?;
+    .map_err(|error| match error {
+        // The direct chain's own sign failure (the unchanged pre-seam
+        // message).
+        WebSendError::Sign(error) => {
+            sign_failure_str(&format!("the following sign failed: {error}"))
+        }
+        // The bridge lane's terminal answer — already classified
+        // (P10/P11/P12); it surfaces as-is.
+        WebSendError::Bridge(error) => error,
+    })?;
     let data: Value = match answer {
         WebSendAnswer::Status {
             status: 429,
