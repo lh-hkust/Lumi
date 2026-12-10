@@ -23,6 +23,12 @@
 //!   login's one-shot user-info read that names the default label;
 //! * [`mock_login`] — the loopback mock login page the automated
 //!   scenarios drive;
+//! * [`bridge_window`] — the hidden bridge window (T U.19): the §4.4
+//!   fetch hook constant, the profile-owner accounting, the eval
+//!   dispatch/collect lane, and the [`PageBridge`](crate::platform::
+//!   douyin::bridge::PageBridge) port implementation;
+//! * [`mock_bridge`] — the loopback mock bridge page the dev lane and
+//!   the record/replay suites drive (T U.19, debug builds only);
 //! * [`maintenance`] — the T 3.3 lane: the session inspection primitive
 //!   (ACC-01's two detection moments), the `session_expired` domain
 //!   event channel, and the daily inspection loop.
@@ -36,11 +42,14 @@
 //! under its own per-record key; the accounts page lists, renames,
 //! and deletes them through the [`manage`] use cases.
 
+pub mod bridge_window;
 pub mod cookies;
 pub mod crypto;
 pub mod login;
 pub mod maintenance;
 pub mod manage;
+#[cfg(debug_assertions)]
+pub mod mock_bridge;
 #[cfg(debug_assertions)]
 pub mod mock_login;
 pub mod paste;
@@ -55,6 +64,7 @@ use std::sync::Arc;
 
 use crate::account::cookies::KeyCookies;
 
+pub use bridge_window::{BridgeProfileBook, BridgeWatch, BridgeWindowClient, BRIDGE_WINDOW_LABEL};
 pub use crypto::{
     AccountCipher, CryptoError, KeyProvider, KeyringKeyProvider, MasterKeyError, SealedCookies,
     StaticKeyProvider,

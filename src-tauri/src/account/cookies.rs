@@ -175,6 +175,18 @@ impl KeyCookies {
             .any(|(name, value)| LOGIN_COOKIE_KEYS.contains(&name.as_str()) && !value.is_empty())
     }
 
+    /// The value of one retained cookie by name (the stored set's own
+    /// lookup; absent names answer `None` — an empty value was never
+    /// retained). The bridge profile accounting (T U.19) reads the
+    /// `sessionid` marker through it; the value never leaves the process
+    /// through any log or render (the red line).
+    pub fn value(&self, name: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .find(|(kept, _)| kept == name)
+            .map(|(_, value)| value.as_str())
+    }
+
     /// The retained cookie names — the only fact about the set that is
     /// safe to log or report (`doctor`/`login`-style key-presence
     /// reporting, mirroring the reference's whitelist rationale).

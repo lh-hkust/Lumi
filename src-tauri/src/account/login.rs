@@ -1071,6 +1071,11 @@ async fn land_outcome<R: Runtime>(
                 Landing::NewRow => None,
                 Landing::Recover(account_id) => Some(account_id.clone()),
             };
+            // T U.19 (方案一 §3): the profile-owner marker — extracted
+            // here, before the landing task moves the cookie set, so the
+            // bookkeeping below records the landed session's own
+            // identifying value (the run's session carries the same one).
+            let landed_marker = crate::account::bridge_window::landed_login_marker(&cookies);
             let joined = tauri::async_runtime::spawn_blocking(move || match landing {
                 Landing::NewRow => complete_login(&store, &cipher, "douyin", &label, &cookies)
                     .map(|id| (id, "douyin".to_owned()))
@@ -1088,6 +1093,25 @@ async fn land_outcome<R: Runtime>(
             };
             match landed {
                 Ok((account_id, platform)) => {
+                    // T U.19 (方案一 §3): the bridge profile bookkeeping's
+                    // **single record point** — the hidden bridge window
+                    // serves this landed account (the last landed WebView
+                    // login owns the shared profile, P16; both the new-row
+                    // and the recovery lanes flow through this branch). The
+                    // paste login never passes through `land_outcome` (its
+                    // landing is `complete_login` direct), so its landings
+                    // never touch the profile and the ownership stays.
+                    if platform == "douyin" {
+                        if let Some(book) =
+                            app.try_state::<Arc<crate::account::bridge_window::BridgeProfileBook>>()
+                        {
+                            book.record_landed_login(&account_id, landed_marker.as_deref());
+                            tracing::debug!(
+                                account = %account_id,
+                                "the bridge profile owner recorded (the hidden window serves this account's GATED requests)"
+                            );
+                        }
+                    }
                     // Key names of the sealed set were already logged
                     // by the landing use cases; the event carries ids
                     // only.
@@ -1981,6 +2005,70 @@ mod tests {
         // A landing needs no grain (P3-5: the active arm carries
         // outcome=None — the page shows the landed card, no notice).
         assert_eq!(emitted[0].outcome, None);
+    }
+
+    // -----------------------------------------------------------------
+    // T U.19 (方案一 §3): the bridge profile bookkeeping's wiring
+    // -----------------------------------------------------------------
+
+    /// The landed session's header (the shape the run's session carries —
+    /// the same marker the landing recorded).
+    fn landed_session_header() -> crate::platform::contract::AdapterSession {
+        crate::platform::contract::AdapterSession::new(
+            KeyCookies::from_pairs([("sessionid".to_owned(), "marker-landed".to_owned())])
+                .to_cookie_header(),
+        )
+    }
+
+    /// T U.19/U19-A1: a landed login records the bridge profile owner —
+    /// the hidden window's book now owns the landed account (the owner's
+    /// own session answers the D1 arms), through `land_outcome`'s single
+    /// record point.
+    #[tokio::test]
+    async fn a_landed_login_records_the_bridge_profile_owner() {
+        let (app, _events) = listening_app();
+        let book = Arc::new(crate::account::bridge_window::BridgeProfileBook::default());
+        app.manage(Arc::clone(&book));
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        let cookies =
+            KeyCookies::from_pairs([("sessionid".to_owned(), "marker-landed".to_owned())]);
+        land_login_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::new(None)),
+            LoginDetection::LoggedIn(cookies),
+        )
+        .await;
+        let session = landed_session_header();
+        let (owner, logged_in) = book.session_facts(Some(&session));
+        assert!(owner, "the landed account's session owns the profile (D1)");
+        assert!(logged_in, "the landed login marks the profile logged in");
+    }
+
+    /// T U.19/U19-A1: a timed-out login leaves the book untouched (no
+    /// owner, the profile stays logged out) — the record point is the
+    /// landed arm alone.
+    #[tokio::test]
+    async fn a_timed_out_login_leaves_the_bridge_book_untouched() {
+        let (app, _events) = listening_app();
+        let book = Arc::new(crate::account::bridge_window::BridgeProfileBook::default());
+        app.manage(Arc::clone(&book));
+        let store = Arc::new(AccountStore::open_in_memory().expect("store"));
+        let cipher = Arc::new(AccountCipher::new(&StaticKeyProvider::zero()).expect("cipher"));
+        land_login_outcome(
+            app.handle().clone(),
+            Arc::clone(&store),
+            Arc::clone(&cipher),
+            Arc::new(ScriptedResolver::new(None)),
+            LoginDetection::Timeout,
+        )
+        .await;
+        let session = landed_session_header();
+        let (owner, logged_in) = book.session_facts(Some(&session));
+        assert!(!owner, "no login landed, so nobody owns the profile");
+        assert!(!logged_in, "the profile stays logged out");
     }
 
     /// The timed-out outcome (超时 → aborted): the window is closed

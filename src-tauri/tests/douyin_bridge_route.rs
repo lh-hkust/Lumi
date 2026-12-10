@@ -35,9 +35,15 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
+use lumicatch_lib::account::bridge_window::{
+    BridgeJob, BridgePageHost, BridgeProfileBook, BridgeWindowClient, FetchBudgets, SettledJob,
+    TakeDoneReport,
+};
 use lumicatch_lib::platform::douyin::bridge::{
     BridgeAnswer, BridgeError, BridgeRequest, BridgeRouteFacts, NoBridge, PageBridge,
 };
@@ -862,4 +868,290 @@ async fn a_login_required_bridge_body_surfaces_login_expired() {
         "the login answer changes no channel"
     );
     assert_eq!(bridge.fetched().len(), 1, "no retry past a login answer");
+}
+
+// ---------------------------------------------------------------------------
+// U19-A4: the mock-lane client — the real port implementation over a
+// scripted window host
+// ---------------------------------------------------------------------------
+
+/// One scripted collect step for the window host.
+type HostStep = Result<TakeDoneReport, BridgeError>;
+
+/// The scripted window host (U19-A3's trait-ized window handle): the real
+/// `BridgeWindowClient` lane minus the WebView — `ensure_ready` scripts
+/// open outcomes, the collect poll answers the script (the last step
+/// repeats; an empty script refuses like a gone window), and every host
+/// call is recorded. The real hidden window's own eval surface is the
+/// dev run's walk (U19-H1); everything above the host is the code under
+/// test here.
+struct ScriptedHost {
+    ready: Mutex<Result<(), BridgeError>>,
+    steps: Mutex<Vec<HostStep>>,
+    ensured: AtomicUsize,
+    dispatched: Mutex<Vec<BridgeJob>>,
+}
+
+impl ScriptedHost {
+    fn ready() -> Self {
+        Self {
+            ready: Mutex::new(Ok(())),
+            steps: Mutex::new(Vec::new()),
+            ensured: AtomicUsize::new(0),
+            dispatched: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn failing(error: BridgeError) -> Self {
+        Self {
+            ready: Mutex::new(Err(error)),
+            ..Self::ready()
+        }
+    }
+
+    fn scripted(steps: Vec<HostStep>) -> Self {
+        Self {
+            steps: Mutex::new(steps),
+            ..Self::ready()
+        }
+    }
+
+    fn ensured(&self) -> usize {
+        self.ensured.load(Ordering::SeqCst)
+    }
+
+    fn dispatched(&self) -> Vec<BridgeJob> {
+        self.dispatched.lock().expect("dispatch log").clone()
+    }
+}
+
+#[async_trait]
+impl BridgePageHost for ScriptedHost {
+    async fn ensure_ready(&self) -> Result<(), BridgeError> {
+        self.ensured.fetch_add(1, Ordering::SeqCst);
+        *self.ready.lock().expect("ready script")
+    }
+
+    async fn dispatch(&self, job: &BridgeJob) -> Result<(), BridgeError> {
+        self.dispatched
+            .lock()
+            .expect("dispatch log")
+            .push(job.clone());
+        Ok(())
+    }
+
+    async fn collect(&self) -> Result<TakeDoneReport, BridgeError> {
+        let mut steps = self.steps.lock().expect("collect script");
+        match steps.len() {
+            0 => Err(BridgeError::RendererGone),
+            1 => steps[0].clone(),
+            _ => steps.remove(0),
+        }
+    }
+}
+
+/// One settled-entry report step.
+fn settled_report(id: u64, status: u16, body: &'static str) -> HostStep {
+    Ok(TakeDoneReport {
+        done: vec![SettledJob {
+            id,
+            state: "done".to_owned(),
+            status: Some(status),
+            body: Some(body.to_owned()),
+            error: None,
+        }],
+        running: 0,
+    })
+}
+
+/// The book whose owner is the session every routing test rides
+/// (`sessionid=a` — `logged_in_session`'s own marker): the landed login
+/// recorded the owner, exactly the way login.rs's single record point
+/// does.
+fn owner_book() -> Arc<BridgeProfileBook> {
+    let book = Arc::new(BridgeProfileBook::default());
+    book.record_landed_login("acc-owner", Some("a"));
+    book
+}
+
+/// The real client over a scripted host (the mock-lane handle): the same
+/// `BridgeWindowClient` the mock lane injects, with shrunk budgets.
+fn mock_lane_client(host: Arc<ScriptedHost>, book: Arc<BridgeProfileBook>) -> Arc<dyn PageBridge> {
+    let host: Arc<dyn BridgePageHost> = host;
+    // Shrunk poll cadence, but a real-clock-safe fetch budget (this suite
+    // runs unpaused; a 5ms total budget is a scheduling hiccup away from a
+    // spurious Timeout-degrade).
+    Arc::new(
+        BridgeWindowClient::new(host, book).with_budgets(FetchBudgets {
+            poll: Duration::from_millis(1),
+            fetch: Duration::from_secs(5),
+        }),
+    )
+}
+
+/// U19-A4 (D1 through the real client): a whitelisted GATED detail request
+/// whose session belongs to the profile owner routes through the **real**
+/// client lane — the facts derived from the book (not scripted), the
+/// protocol validations, the lazy open, the dispatched §4.4 job (the
+/// douyin-origin URL, the SDK-managed params stripped), the settled
+/// answer delivered and normalized by the existing chain — and the
+/// direct chain is never touched. The double-state half: the same request
+/// over the default adapter answers the **same** body through the direct
+/// chain, and the two collected works compare equal (P17).
+#[tokio::test]
+async fn a_d1_request_routes_through_the_mock_lane_client() {
+    let server = MockServer::start(web_serves_clean_detail());
+    let session = logged_in_session();
+    let host = Arc::new(ScriptedHost::scripted(vec![
+        Ok(TakeDoneReport {
+            done: vec![],
+            running: 1,
+        }),
+        settled_report(0, 200, DETAIL_VIDEO_CLEAN),
+    ]));
+    let bridge = mock_lane_client(Arc::clone(&host), owner_book());
+
+    let bridged = fetch_with_bridge(
+        mock_client(server.addr),
+        Some(bridge),
+        "7350000000000000001",
+        Some(&session),
+    )
+    .await
+    .expect("the mock-lane client collects");
+    assert!(
+        server.requests_for(WEB_DETAIL_HOST).is_empty(),
+        "a D1 request never touches the direct chain"
+    );
+
+    // The dispatched §4.4 job: the douyin-origin forwarded URL with the
+    // SDK-managed names stripped, the client's id sequence, GET.
+    let dispatched = host.dispatched();
+    assert_eq!(dispatched.len(), 1, "exactly one dispatch");
+    let job = &dispatched[0];
+    assert_eq!(job.id, 0);
+    assert_eq!(
+        job.method,
+        lumicatch_lib::platform::douyin::bridge::BridgeMethod::Get
+    );
+    assert_eq!(job.form, None);
+    let (origin_and_path, query) = job
+        .url
+        .split_once('?')
+        .expect("the forwarded URL carries the query");
+    assert_eq!(
+        origin_and_path, "https://www.douyin.com/aweme/v1/web/aweme/detail/",
+        "§4.4's forwarding rule"
+    );
+    let pairs: HashMap<String, String> = form_urlencoded::parse(query.as_bytes())
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    assert_eq!(
+        pairs.get("aweme_id").map(String::as_str),
+        Some("7350000000000000001")
+    );
+    assert_eq!(pairs.get("aid").map(String::as_str), Some("6383"));
+    assert_eq!(
+        pairs.get("device_platform").map(String::as_str),
+        Some("webapp")
+    );
+    assert!(!pairs.contains_key("msToken"), "msToken must be stripped");
+    assert!(!pairs.contains_key("uifid"), "uifid must be stripped");
+    assert!(
+        !pairs.contains_key("a_bogus"),
+        "a_bogus must never ride the bridge job"
+    );
+    assert_eq!(host.ensured(), 1, "the lazy open ran once");
+
+    // The double-state half: the same body over the direct chain.
+    let direct = fetch_with_bridge(
+        mock_client(server.addr),
+        None,
+        "7350000000000000001",
+        Some(&session),
+    )
+    .await
+    .expect("the direct lane collects");
+    assert_eq!(server.requests_for(WEB_DETAIL_HOST).len(), 1);
+    assert_eq!(
+        bridged, direct,
+        "the two lanes answer the same body — the routing only swaps the transport"
+    );
+}
+
+/// U19-A4 (D2 through the real client): another account's session (the
+/// book's owner is `sessionid=a`; this session carries `sessionid=b`)
+/// never owns the profile — the request walks the current signed direct
+/// chain, the window host never even opens.
+#[tokio::test]
+async fn a_non_owner_session_degrades_to_the_direct_chain_through_the_real_client() {
+    let server = MockServer::start(web_serves_clean_detail());
+    let other_account = AdapterSession::new(format!(
+        "msToken={STALE_MS_TOKEN}; sessionid=b; ttwid=t; UIFID_TEMP=u1"
+    ));
+    let host = Arc::new(ScriptedHost::ready());
+    let bridge = mock_lane_client(Arc::clone(&host), owner_book());
+
+    let meta = fetch_with_bridge(
+        mock_client(server.addr),
+        Some(bridge),
+        "7350000000000000001",
+        Some(&other_account),
+    )
+    .await
+    .expect("the degraded request collects over the direct chain");
+
+    assert_eq!(meta.work_id.as_str(), "7350000000000000001");
+    assert_eq!(server.requests_for(WEB_DETAIL_HOST).len(), 1);
+    assert_eq!(host.ensured(), 0, "the window never opens for a non-owner");
+    assert!(host.dispatched().is_empty());
+}
+
+/// U19-A4 (D5 through the real client): an unusable window (the open
+/// fails) degrades the request to the direct chain and cools the bridge
+/// down for the rest of the run — the facts answer unavailable and the
+/// second request walks the direct chain without touching the host
+/// again.
+#[tokio::test]
+async fn an_unusable_window_cools_the_mock_lane_client_down() {
+    let server = MockServer::start(web_serves_clean_detail());
+    let session = logged_in_session();
+    let host = Arc::new(ScriptedHost::failing(BridgeError::PageLoadFailed));
+    let book = owner_book();
+    let bridge = mock_lane_client(Arc::clone(&host), Arc::clone(&book));
+
+    let first = fetch_with_bridge(
+        mock_client(server.addr),
+        Some(bridge.clone()),
+        "7350000000000000001",
+        Some(&session),
+    )
+    .await
+    .expect("the degraded request collects over the direct chain");
+    assert_eq!(server.requests_for(WEB_DETAIL_HOST).len(), 1);
+    assert_eq!(host.ensured(), 1, "the open was attempted once");
+
+    // D5's cooldown surfaces through the facts and refuses without a
+    // second open attempt.
+    let facts = bridge.route_facts(Some(&session));
+    assert!(
+        facts.account_is_profile_owner,
+        "the owner arm is the book's"
+    );
+    assert!(!facts.bridge_available, "the cooldown answers unavailable");
+
+    let second = fetch_with_bridge(
+        mock_client(server.addr),
+        Some(bridge),
+        "7350000000000000001",
+        Some(&session),
+    )
+    .await
+    .expect("the cooled run collects over the direct chain");
+    assert_eq!(
+        first, second,
+        "the degraded and the cooled requests answer the same direct body"
+    );
+    assert_eq!(server.requests_for(WEB_DETAIL_HOST).len(), 2);
+    assert_eq!(host.ensured(), 1, "the cooled run never retries the open");
 }

@@ -145,6 +145,8 @@ pub fn run() {
             crate::ui::acquisition::reveal_path,
             #[cfg(debug_assertions)]
             crate::ui::acquisition::dev_inject_smart_bar_url,
+            #[cfg(debug_assertions)]
+            crate::ui::acquisition::dev_bridge_canary,
             crate::ui::tasks::list_task_runs,
             crate::ui::tasks::get_task_run,
             crate::ui::tasks::task_run_items,
@@ -334,7 +336,57 @@ fn init_engine_state(
     ));
 
     let mut registry = crate::platform::AdapterRegistry::new();
-    registry.register(Box::new(crate::platform::douyin::DouyinAdapter::new()));
+    // T U.19 (方案一 §3): the bridge profile book — the hidden window's
+    // owner accounting. The login landing records into it (login.rs's
+    // `land_outcome` LoggedIn arm — the single point, covering the
+    // new-row and the recovery lanes); the bridge client reads it.
+    // Managed unconditionally: the book is cheap state, and the login
+    // landing records even when no bridge client exists (the default
+    // lane — the book is the future T U.20 injection's data, already
+    // truthful).
+    let bridge_book = Arc::new(crate::account::bridge_window::BridgeProfileBook::default());
+    app.manage(Arc::clone(&bridge_book));
+    // T U.19: the hidden bridge window's lifetime signal (the LoginWatch
+    // pattern — the window-event router marks it closed).
+    app.manage(crate::account::bridge_window::BridgeWatch::default());
+    // T U.19's mock bridge lane (`LUMICATCH_MOCK_BRIDGE=1`, debug builds
+    // only — the mock_login.rs lane pattern): the **real** hidden-window
+    // client pointed at the mock bridge page served on loopback (the
+    // record/replay mock page), so the dev run walks the real WebView +
+    // the real initialization script + the real eval round-trip with zero
+    // platform traffic (design §5.3). The default lane keeps the NoBridge
+    // port: every routing fact answers false, every request stays on the
+    // direct chain — byte-identical behavior (the structural degrade).
+    // The production injection (the real douyin hidden window) is T
+    // U.20's, behind the real-platform PoC (§7's gate).
+    #[cfg(debug_assertions)]
+    let douyin_adapter = if std::env::var("LUMICATCH_MOCK_BRIDGE").ok().as_deref() == Some("1") {
+        let url =
+            tauri::async_runtime::block_on(crate::account::mock_bridge::start_mock_bridge_page())
+                .expect("the mock bridge page serves (LUMICATCH_MOCK_BRIDGE=1)");
+        std::env::set_var("LUMICATCH_BRIDGE_URL", url.as_str());
+        tracing::info!(%url, "mock bridge page served (LUMICATCH_MOCK_BRIDGE=1)");
+        let client: Arc<dyn crate::platform::douyin::bridge::PageBridge> =
+            crate::account::bridge_window::BridgeWindowClient::for_app(
+                handle.clone(),
+                Arc::clone(&bridge_book),
+            );
+        // T U.19's H1 canary lane: the injected client is kept for the
+        // debug-only `dev_bridge_canary` command (the mock lane's
+        // end-to-end walk — the lazy open, the eval round-trip, the mock
+        // page's record/replay — without any app flow whose prerequisites
+        // would leave the mock lane; see the command's docs).
+        app.manage(crate::ui::acquisition::DevBridgeCanary {
+            bridge: Some(Arc::clone(&client)),
+        });
+        crate::platform::douyin::DouyinAdapter::new().with_bridge(Some(client))
+    } else {
+        app.manage(crate::ui::acquisition::DevBridgeCanary { bridge: None });
+        crate::platform::douyin::DouyinAdapter::new()
+    };
+    #[cfg(not(debug_assertions))]
+    let douyin_adapter = crate::platform::douyin::DouyinAdapter::new();
+    registry.register(Box::new(douyin_adapter));
     // T 1.9's dev fixture lane (LUMICATCH_DEV_FIXTURES=1, debug builds
     // only): a second platform adapter plus a loopback media server
     // driving the real preview/download chains for the L4 screenshots —
@@ -795,6 +847,23 @@ const ENGINE_DB_FILE_NAME: &str = "lumicatch.db";
 /// * Every other window (and every other event) keeps Tauri's default
 ///   behavior.
 fn route_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::WindowEvent) {
+    // T U.19: the hidden bridge window's lifetime signal (the LoginWatch
+    // pattern): CloseRequested and Destroyed both mark the watch closed so
+    // the host's liveness read flips without any event-loop round-trip
+    // (the wry#583 discipline). The window is hidden — the close is
+    // always programmatic (the idle closer) or app teardown.
+    if window.label() == crate::account::bridge_window::BRIDGE_WINDOW_LABEL {
+        if matches!(
+            event,
+            tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+        ) {
+            window
+                .app_handle()
+                .state::<crate::account::bridge_window::BridgeWatch>()
+                .mark_closed();
+        }
+        return;
+    }
     if window.label() == crate::account::LOGIN_WINDOW_LABEL {
         match event {
             // Mark the watch closed the instant the close is requested
