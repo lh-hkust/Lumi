@@ -112,11 +112,63 @@
       "logs": "日志",
       "about": "关于"
     },
-    "placeholder_note": "该分区的设置项将在后续版本提供。",
     "general": {
       "description": "语言与外观偏好，修改即时生效并持久化。",
       "language_hint": "切换后界面与托盘菜单同步更新。",
-      "theme_hint": "“跟随系统”随操作系统外观自动切换。"
+      "theme_hint": "“跟随系统”随操作系统外观自动切换。",
+      "close_behavior": "关闭窗口时",
+      "close_behavior_hint": "选择关闭主窗口后的行为：最小化到托盘并在后台继续任务，或直接退出应用。",
+      "close_behavior_options": {
+        "hide": "最小化到托盘，后台继续",
+        "exit": "退出应用"
+      }
+    },
+    "common": {
+      "save_failed": "设置未能保存，已恢复为之前的值。"
+    },
+    "download": {
+      "description": "下载的执行方式与收藏库位置。",
+      "concurrency": "同时下载任务数",
+      "concurrency_hint": "同时执行的任务数量，1–8 之间，默认 3。调整立即生效，进行中的任务不会中断。",
+      "concurrency_default": "{{limit}}（默认）",
+      "redownload_missing": "补下缺失文件",
+      "redownload_missing_hint": "收藏记录已存在但本地文件缺失的作品，会在后续任务执行到它时重新下载。默认关闭。",
+      "library_directory": "收藏库位置",
+      "library_directory_hint": "只读展示，由应用自动解析；自定义目录将在后续版本提供。",
+      "library_directory_unavailable": "收藏库位置暂不可用。"
+    },
+    "content": {
+      "description": "新任务默认下载的内容与保存方式。创建任务时仍可在「选项」中按任务调整；已创建的任务不受影响。",
+      "switches_label": "下载内容",
+      "switches_hint": "至少保留一项内容。",
+      "quality": "默认画质",
+      "quality_hint": "默认取最高可用画质；指定画质不可用时自动改用次高可用画质。",
+      "template": "默认命名模板",
+      "template_hint": "新作品的目录与文件名规则，须包含 {id}。",
+      "template_required": "命名模板不能为空。",
+      "save": "保存",
+      "saved": "已保存"
+    },
+    "account": {
+      "description": "账号的登录、标签编辑与删除在「账号」页管理。",
+      "open": "前往账号页"
+    },
+    "schedules": {
+      "description": "定时任务的创建、启停与运行历史在「计划」页管理。",
+      "open": "前往计划页"
+    },
+    "notifications": {
+      "description": "通知功能提供后，可在此设置任务完成提醒与登录失效提醒。"
+    },
+    "about": {
+      "description": "桌面端社交平台作品收藏器——粘贴链接，跨平台采集并归档到本地收藏库。",
+      "version": "版本",
+      "build": "构建",
+      "build_channel": {
+        "dev": "开发版",
+        "release": "正式版"
+      },
+      "version_unknown": "未知"
     },
     "logs": {
       "description": "日志保留与位置。",

@@ -110,7 +110,9 @@ pub const MAX_CONCURRENCY: u32 = 8;
 
 /// The settings key the gate's limit persists under (TSK-05: 设置页可调,
 /// stored through the same key-value `settings` table the other knobs
-/// use; the settings-page UI itself is a later task's surface).
+/// use; the settings page's download section edits it through the
+/// dedicated `set_concurrency_limit` / `get_concurrency_limit` commands
+/// since T U.15).
 pub const CONCURRENCY_SETTING_KEY: &str = "download.concurrency";
 
 /// The value is not a legal gate limit (TSK-05's 1–8 range).

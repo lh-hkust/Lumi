@@ -1,8 +1,18 @@
+import { readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+
+// The about section's version (T U.15): `package.json`'s `version`,
+// inlined at build time — the release process keeps it in step with
+// `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`. Read as plain
+// JSON so the config stays a plain Node module.
+const packageJson = JSON.parse(
+  readFileSync(new URL("./package.json", import.meta.url), "utf8"),
+) as { version?: unknown };
+const appVersion = typeof packageJson.version === "string" ? packageJson.version : "";
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -25,6 +35,10 @@ export default defineConfig({
     },
   },
   envPrefix: ["VITE_", "TAURI_ENV_"],
+  define: {
+    // Consumed by src/app-info.ts (the about section); typed in src/vite-env.d.ts.
+    __APP_VERSION__: JSON.stringify(appVersion),
+  },
   build: {
     target: process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari13",
     // Vite 8 ships oxc instead of esbuild; esbuild would be an extra dep.

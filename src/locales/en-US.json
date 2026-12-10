@@ -112,11 +112,63 @@
       "logs": "Logs",
       "about": "About"
     },
-    "placeholder_note": "Settings for this section arrive in a later version.",
     "general": {
       "description": "Language and appearance preferences — changes apply immediately and persist.",
       "language_hint": "The interface and the tray menu follow the switch together.",
-      "theme_hint": "\"System\" follows the operating system appearance."
+      "theme_hint": "\"System\" follows the operating system appearance.",
+      "close_behavior": "When the window closes",
+      "close_behavior_hint": "Choose what closing the main window does: keep the app in the tray with tasks running in the background, or quit the app.",
+      "close_behavior_options": {
+        "hide": "Minimize to tray and keep running",
+        "exit": "Quit the app"
+      }
+    },
+    "common": {
+      "save_failed": "The setting could not be saved; the previous value was restored."
+    },
+    "download": {
+      "description": "How downloads run, and where the library is stored.",
+      "concurrency": "Concurrent tasks",
+      "concurrency_hint": "How many tasks run at the same time — 1 to 8, 3 by default. Changes apply immediately; tasks already running are never interrupted.",
+      "concurrency_default": "{{limit}} (default)",
+      "redownload_missing": "Re-download missing files",
+      "redownload_missing_hint": "A work whose record exists but whose file is missing is downloaded again the next time a task covers it. Off by default.",
+      "library_directory": "Library location",
+      "library_directory_hint": "Read-only, resolved by the app; customizing arrives in a later version.",
+      "library_directory_unavailable": "The library location is unavailable."
+    },
+    "content": {
+      "description": "What new tasks download and how it is saved, by default. You can still adjust these per task under “Options” when the task is created; tasks already created are not affected.",
+      "switches_label": "Content to download",
+      "switches_hint": "Keep at least one item on.",
+      "quality": "Default quality",
+      "quality_hint": "The highest available quality by default; a named quality that is unavailable falls back to the next highest available.",
+      "template": "Default naming template",
+      "template_hint": "The folder and file-name rule for new works; it must contain {id}.",
+      "template_required": "The naming template cannot be empty.",
+      "save": "Save",
+      "saved": "Saved"
+    },
+    "account": {
+      "description": "Signing in to accounts, editing their labels, and deleting them happens on the Accounts page.",
+      "open": "Open Accounts"
+    },
+    "schedules": {
+      "description": "Scheduled tasks — creating them, enabling or pausing them, and their run history — live on the Schedules page.",
+      "open": "Open Schedules"
+    },
+    "notifications": {
+      "description": "Once notifications are available, task-completed and sign-in-expired alerts can be set here."
+    },
+    "about": {
+      "description": "A desktop collector for social platform works — paste a link and the work is captured and archived to your local library.",
+      "version": "Version",
+      "build": "Build",
+      "build_channel": {
+        "dev": "Development",
+        "release": "Release"
+      },
+      "version_unknown": "Unknown"
     },
     "logs": {
       "description": "Log retention and location.",

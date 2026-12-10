@@ -94,3 +94,140 @@ export async function getLogDirectory(): Promise<string | null> {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// The run-concurrency gate (T U.15, TSK-05)
+// ---------------------------------------------------------------------------
+
+/**
+ * Settings-table key the gate's limit persists under (the Rust
+ * `throttle::CONCURRENCY_SETTING_KEY`; the dedicated commands below
+ * address it, the key is exported for tests and diagnostics).
+ */
+export const CONCURRENCY_SETTING_KEY = "download.concurrency";
+
+/** The gate's default (TSK-05: a semaphore of 3). */
+export const DEFAULT_CONCURRENCY = 3;
+
+/** Inclusive bounds of the gate (TSK-05: 1 through 8) — the engine's own range. */
+export const CONCURRENCY_MIN = 1;
+export const CONCURRENCY_MAX = 8;
+
+/** The legal limits, ascending — the select's options. */
+export const CONCURRENCY_OPTIONS: readonly number[] = Array.from(
+  { length: CONCURRENCY_MAX - CONCURRENCY_MIN + 1 },
+  (_, index) => CONCURRENCY_MIN + index,
+);
+
+/** True when the value is a legal gate limit. */
+export function isValidConcurrency(value: number): boolean {
+  return Number.isInteger(value) && value >= CONCURRENCY_MIN && value <= CONCURRENCY_MAX;
+}
+
+/**
+ * Reads the limit the engine is running with right now (the persisted
+ * value, applied at startup and kept in step by every change). Falls back
+ * to {@link DEFAULT_CONCURRENCY} without the bridge or when the answer is
+ * unusable — the engine itself never runs an out-of-range limit.
+ */
+export async function getConcurrencyLimit(): Promise<number> {
+  if (!hasTauriBridge()) return DEFAULT_CONCURRENCY;
+  try {
+    const limit = await invoke<number | null>("get_concurrency_limit");
+    return typeof limit === "number" && isValidConcurrency(limit) ? limit : DEFAULT_CONCURRENCY;
+  } catch (error) {
+    console.warn("settings: could not read the concurrency limit, keeping the default", error);
+    return DEFAULT_CONCURRENCY;
+  }
+}
+
+/**
+ * Moves the run-concurrency limit: persists it, then resizes the engine's
+ * live gate (in-flight runs are never interrupted).
+ *
+ * Rejects with the command's readable error when the engine refuses the
+ * value or the write does not land — the download section reverts the
+ * select and reports the failure, instead of showing a limit that is not
+ * in effect.
+ */
+export async function setConcurrencyLimit(value: number): Promise<void> {
+  await invoke("set_concurrency_limit", { value });
+}
+
+// ---------------------------------------------------------------------------
+// The window-close behavior (T U.15, FR-SH-02)
+// ---------------------------------------------------------------------------
+
+/**
+ * Settings-table key holding the close behavior — read by the shell at
+ * every window close (`app::tray`), so a plain write takes effect without
+ * a restart.
+ */
+export const CLOSE_BEHAVIOR_KEY = "shell.close_behavior";
+
+/** What closing the main window does: hide it to the tray, or exit. */
+export type CloseBehavior = "hide" | "exit";
+
+/** The recognized values (the shell's own spelling). */
+export const CLOSE_BEHAVIOR_VALUES = ["hide", "exit"] as const;
+
+/** The documented default: closing hides to the tray (FR-SH-02). */
+export const DEFAULT_CLOSE_BEHAVIOR: CloseBehavior = "hide";
+
+export function isCloseBehavior(value: unknown): value is CloseBehavior {
+  return typeof value === "string" && (CLOSE_BEHAVIOR_VALUES as readonly string[]).includes(value);
+}
+
+/**
+ * Mirrors the shell's close-time parse: an unset value — or any spelling
+ * the shell does not recognize — means the default. The select therefore
+ * shows what a window close would actually do, never a stale label.
+ */
+export function effectiveCloseBehavior(stored: string | null | undefined): CloseBehavior {
+  return isCloseBehavior(stored) ? stored : DEFAULT_CLOSE_BEHAVIOR;
+}
+
+/**
+ * Reads the persisted close behavior as the value in effect. Never
+ * rejects: without the bridge or on an unreadable row the answer is the
+ * default, which is also what the shell falls back to.
+ */
+export async function getCloseBehavior(): Promise<CloseBehavior> {
+  if (!hasTauriBridge()) return DEFAULT_CLOSE_BEHAVIOR;
+  try {
+    return effectiveCloseBehavior(
+      await invoke<string | null>("get_setting", { key: CLOSE_BEHAVIOR_KEY }),
+    );
+  } catch (error) {
+    console.warn("settings: could not read the close behavior, keeping the default", error);
+    return DEFAULT_CLOSE_BEHAVIOR;
+  }
+}
+
+/**
+ * Persists the close behavior. Rejects when the write does not land —
+ * the general section reverts the select and reports the failure.
+ */
+export async function setCloseBehavior(value: CloseBehavior): Promise<void> {
+  await invoke("set_setting", { key: CLOSE_BEHAVIOR_KEY, value });
+}
+
+// ---------------------------------------------------------------------------
+// The library location (T U.15, read-only)
+// ---------------------------------------------------------------------------
+
+/**
+ * The library root as display text, or `null` when it cannot be resolved
+ * (browser preview, or the engine state being unavailable — which the
+ * command itself reports). Read-only display: relocating the library
+ * takes a migration and is not offered.
+ */
+export async function getLibraryDirectory(): Promise<string | null> {
+  if (!hasTauriBridge()) return null;
+  try {
+    return await invoke<string | null>("get_library_directory");
+  } catch (error) {
+    console.warn("settings: could not read the library directory", error);
+    return null;
+  }
+}

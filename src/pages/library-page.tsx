@@ -31,6 +31,7 @@ import { BatchCreateCard } from "@/components/batch-create-card";
 import { LibraryBrowser } from "@/components/library-browser";
 import { SmartBarHistory } from "@/components/smart-bar-history";
 import { typeKey } from "@/lib/library";
+import { loadDownloadDefaults, QUALITY_VALUES } from "@/lib/download-defaults";
 import { errorKey, SWITCH_ROWS } from "@/lib/journey-copy";
 import {
   enterAction,
@@ -87,9 +88,6 @@ import { createScheduledTask } from "@/lib/schedules";
 // state transitions live in the pure reducer
 // (`src/lib/journey-state.ts`); the browse's in its own
 // (`src/lib/library-browse-state.ts`) — this page composes the two.
-
-/** The quality select's fixed choices (the engine accepts any label). */
-const QUALITY_VALUES = ["highest", "1080p", "720p", "540p"] as const;
 
 /** The naming preview's debounce (a local pure computation, still IPC). */
 const NAMING_PREVIEW_DEBOUNCE_MS = 250;
@@ -165,6 +163,31 @@ export function LibraryPage() {
       .catch((error: { code?: string }) => {
         if (!disposed) {
           console.warn("[library-page] the paste history could not be read", error);
+        }
+      });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  // The persisted download defaults seed the session options (T U.15,
+  // A1): the J1/J2/J5 flows freeze `state.options` into every task, so
+  // the session starts from what the settings page saved instead of the
+  // compiled-in fresh-install snapshot. The reducer applies the seed only
+  // while the session is untouched (`defaults-loaded` / `optionsTouched`)
+  // — a drawer edit made before this answer lands is the user's own
+  // choice and stays. Best-effort: without the bridge, or on an
+  // unreadable row, the answer keeps the fresh-install defaults (the
+  // loader's own tolerance), and the journey is never blocked.
+  useEffect(() => {
+    let disposed = false;
+    loadDownloadDefaults()
+      .then((options) => {
+        if (!disposed) dispatch({ type: "defaults-loaded", options });
+      })
+      .catch((error: unknown) => {
+        if (!disposed) {
+          console.warn("[library-page] the download defaults could not be read", error);
         }
       });
     return () => {

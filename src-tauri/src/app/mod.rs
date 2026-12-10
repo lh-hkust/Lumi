@@ -129,6 +129,7 @@ pub fn run() {
             crate::ui::settings::record_paste_history,
             crate::ui::settings::set_concurrency_limit,
             crate::ui::settings::get_concurrency_limit,
+            crate::ui::settings::get_library_directory,
             crate::ui::window_theme::sync_window_theme,
             crate::ui::logging::get_log_directory,
             crate::ui::tray::refresh_tray_menu,

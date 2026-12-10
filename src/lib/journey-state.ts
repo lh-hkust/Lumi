@@ -36,6 +36,14 @@
  * leave). The
  * J1 kinds and events are untouched — the two forms never read each
  * other's state.
+ *
+ * T U.15 (A1) seeds the session options from the persisted global
+ * download defaults: the J1/J2/J5 flows freeze `state.options` into every
+ * task they create, so the page reads the `download.*` rows on mount and
+ * dispatches `defaults-loaded`. The seed lands only while the session is
+ * untouched (`optionsTouched`) — a drawer edit is the user's own choice
+ * and is never overwritten by a late answer. The flows that pass `null`
+ * (J3/J7) sample the same rows engine-side and are not part of this state.
  */
 
 import type {
@@ -168,6 +176,13 @@ export interface JourneyState {
   bar: SmartBarState;
   /** The session options the drawer edits (J1 step 2b). */
   options: DownloadOptions;
+  /**
+   * Whether the user edited the session options this mount (any
+   * `options-changed`). Set once, never cleared: the session keeps the
+   * user's choices across collects, and a late `defaults-loaded` answer
+   * must not overwrite them (T U.15).
+   */
+  optionsTouched: boolean;
   /** Whether the config drawer is open. */
   drawerOpen: boolean;
   /** The drawer's naming preview (the engine's read-only computation). */
@@ -186,6 +201,7 @@ export function initialJourneyState(options: DownloadOptions): JourneyState {
     input: "",
     bar: { kind: "idle" },
     options,
+    optionsTouched: false,
     drawerOpen: false,
     namingPreview: null,
     namingError: null,
@@ -240,6 +256,11 @@ export type JourneyEvent =
   | { type: "drawer-toggled" }
   /** The drawer's options changed (switches/quality/template). */
   | { type: "options-changed"; options: DownloadOptions }
+  /**
+   * The persisted global download defaults were read (T U.15): they seed
+   * the session options — unless the user already edited them this mount.
+   */
+  | { type: "defaults-loaded"; options: DownloadOptions }
   /** The naming preview resolved (or `null` when it failed). */
   | { type: "naming-resolved"; preview: NamingPreview | null; errorCode: string | null }
   /** The collect started (Enter on a previewed card): `run` begins. */
@@ -486,7 +507,18 @@ export function journeyReducer(state: JourneyState, event: JourneyEvent): Journe
       return { ...state, drawerOpen: !state.drawerOpen };
 
     case "options-changed":
-      return { ...state, options: event.options };
+      // The first edit makes the session options the user's own: a
+      // late-arriving defaults seed (next case) must never overwrite a
+      // choice already made.
+      return { ...state, options: event.options, optionsTouched: true };
+
+    case "defaults-loaded":
+      // T U.15 (A1): the persisted defaults seed an untouched session so
+      // the J1/J2/J5 flows freeze what the settings page saved. An edited
+      // session keeps its own options; the per-task listing filters are
+      // drawer settings, never part of the global defaults.
+      if (state.optionsTouched) return state;
+      return { ...state, options: { ...event.options, listing: state.options.listing } };
 
     case "naming-resolved":
       return {

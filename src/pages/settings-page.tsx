@@ -1,10 +1,19 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { NavLink, useSearchParams } from "react-router";
 
 import { AppButton, appButtonVariants } from "@/components/app/app-button";
 import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
+import {
+  AboutSection,
+  CloseBehaviorField,
+  ContentSection,
+  DownloadSection,
+  GuideSection,
+  SectionCard,
+  SettingField,
+} from "@/components/settings-sections";
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES, isSupportedLanguage, setLanguage } from "@/i18n";
 import {
   getLogDirectory,
@@ -16,9 +25,13 @@ import { SUPPORTED_THEMES, isSupportedTheme } from "@/theme";
 import { useTheme } from "@/theme-provider";
 import { cn } from "@/lib/utils";
 
-// The settings page (T 0.8 / FR-SH-11): eight sections, General and Logs
-// functional in this phase, the other six reserved with a "later version"
-// note. Section selection is URL state (#/settings?section=logs) so the
+// The settings page (T 0.8 / FR-SH-11): eight sections. This module keeps
+// the navigation plus its two original sections (general, logs); the
+// sections T U.15 lit up — download, content, about, the general
+// section's close-behavior field — and the guidance sections for the
+// concerns without a settings surface live in
+// `src/components/settings-sections.tsx` (with the shared card frame).
+// Section selection is URL state (#/settings?section=logs) so the
 // navigation is deep-linkable and survives re-renders; the section list
 // itself is plain data with i18n label keys.
 
@@ -81,42 +94,9 @@ function SectionNavItem({ id, active }: { id: SectionId; active: boolean }) {
 }
 
 // ---------------------------------------------------------------------------
-// Card frame and field layout shared by the section panels
-// ---------------------------------------------------------------------------
-
-function SectionCard({ children }: { children: ReactNode }) {
-  return (
-    <section className="flex w-full max-w-xl flex-col gap-4 rounded-lg border bg-card p-4 shadow-elevation-1">
-      {children}
-    </section>
-  );
-}
-
-function SettingField({
-  labelFor,
-  label,
-  hint,
-  children,
-}: {
-  labelFor?: string;
-  label: string;
-  hint?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className="flex flex-col gap-1.5">
-      <label htmlFor={labelFor} className="text-sm font-medium">
-        {label}
-      </label>
-      {hint !== undefined && <p className="text-xs text-muted-foreground">{hint}</p>}
-      {children}
-    </div>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // General section: language + theme (both apply immediately and persist
 // through the existing setLanguage / setTheme pipelines, tray included)
+// and, since T U.15, the window-close behavior (FR-SH-02)
 // ---------------------------------------------------------------------------
 
 function GeneralSection() {
@@ -136,7 +116,7 @@ function GeneralSection() {
   }));
 
   return (
-    <SectionCard>
+    <SectionCard section="general">
       <h2 className="text-sm font-semibold">{t(SECTION_LABEL_KEYS.general)}</h2>
       <p className="text-sm text-muted-foreground">{t("settings.general.description")}</p>
       <div className="flex flex-col gap-5 pt-1">
@@ -172,6 +152,7 @@ function GeneralSection() {
             }}
           />
         </SettingField>
+        <CloseBehaviorField />
       </div>
     </SectionCard>
   );
@@ -236,7 +217,7 @@ function LogsSection() {
   }, [canSave, parsedDays]);
 
   return (
-    <SectionCard>
+    <SectionCard section="logs">
       <h2 className="text-sm font-semibold">{t(SECTION_LABEL_KEYS.logs)}</h2>
       <p className="text-sm text-muted-foreground">{t("settings.logs.description")}</p>
       <div className="flex flex-col gap-5 pt-1">
@@ -283,20 +264,6 @@ function LogsSection() {
 }
 
 // ---------------------------------------------------------------------------
-// Placeholder sections (six of eight): title + "later version" note
-// ---------------------------------------------------------------------------
-
-function PlaceholderSection({ id }: { id: SectionId }) {
-  const { t } = useTranslation();
-  return (
-    <SectionCard>
-      <h2 className="text-sm font-semibold">{t(SECTION_LABEL_KEYS[id])}</h2>
-      <p className="text-sm text-muted-foreground">{t("settings.placeholder_note")}</p>
-    </SectionCard>
-  );
-}
-
-// ---------------------------------------------------------------------------
 // Page
 // ---------------------------------------------------------------------------
 
@@ -323,8 +290,16 @@ export function SettingsPage() {
             <GeneralSection />
           ) : section === "logs" ? (
             <LogsSection />
+          ) : section === "download" ? (
+            <DownloadSection />
+          ) : section === "content" ? (
+            <ContentSection />
+          ) : section === "about" ? (
+            <AboutSection />
           ) : (
-            <PlaceholderSection id={section} />
+            // The remaining three are the guidance sections (content has
+            // its own branch above; the compiler keeps this exhaustive).
+            <GuideSection id={section} />
           )}
         </div>
       </div>

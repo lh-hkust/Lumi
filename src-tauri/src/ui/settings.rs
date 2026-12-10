@@ -26,6 +26,12 @@
 //! (see `storage::paste_history` for the shape decision). The record
 //! carries the recognition timestamp (the command is the clock's only
 //! home — the storage layer stays pure and table-testable).
+//!
+//! T U.15 adds the read-only [`get_library_directory`] — the settings
+//! page's download section displays the library location, and the
+//! renderer cannot know the resolved root (the `library.root` setting
+//! or the data-dir default; the engine holds the answer for the whole
+//! process lifetime). The same shape as `ui::logging::get_log_directory`.
 
 use tauri::Manager;
 
@@ -163,6 +169,26 @@ pub fn get_concurrency_limit<R: tauri::Runtime>(
 
     let engine = app.state::<std::sync::Arc<crate::core::acquisition::WorkEngine>>();
     Ok(Some(i64::from(engine.concurrency())))
+}
+
+/// The library root as display text (T U.15): the directory the engine
+/// resolved at startup (the `library.root` setting, else the data-dir
+/// default) — read-only, the answer the reveal commands resolve against.
+///
+/// `Ok(None)` only when the engine state is absent (a wiring fault, not
+/// a user state); the frontend then shows an "unavailable" note instead
+/// of a made-up path. Pure path reading, no blocking I/O: the command is
+/// synchronous on purpose, like `get_log_directory`. Changing the root
+/// is not offered — it takes a library migration (recorded as deferred).
+#[tauri::command]
+pub fn get_library_directory<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Option<String>, String> {
+    use tauri::Manager;
+
+    Ok(app
+        .try_state::<std::sync::Arc<crate::core::acquisition::WorkEngine>>()
+        .map(|engine| engine.library_root().display().to_string()))
 }
 
 // ---------------------------------------------------------------------------
