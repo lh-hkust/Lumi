@@ -135,7 +135,8 @@
     "bar": {
       "placeholder": "Paste a work link to collect…",
       "options": "Options",
-      "previewing": "Resolving…"
+      "previewing": "Resolving…",
+      "history_label": "Paste history"
     },
     "type": {
       "video": "Video",

@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useReducer,
   useRef,
@@ -28,6 +29,7 @@ import { AppSwitch } from "@/components/app/app-switch";
 import { AppToast } from "@/components/app/app-toast";
 import { BatchCreateCard } from "@/components/batch-create-card";
 import { LibraryBrowser } from "@/components/library-browser";
+import { SmartBarHistory } from "@/components/smart-bar-history";
 import { typeKey } from "@/lib/library";
 import { errorKey, SWITCH_ROWS } from "@/lib/journey-copy";
 import {
@@ -39,6 +41,7 @@ import {
   journeyReducer,
   modeOfKind,
   progressFraction,
+  recognizedUrl,
   runDisplayName,
   type JourneyEvent,
   type JourneyState,
@@ -47,17 +50,30 @@ import {
 import {
   createListTask,
   freshInstallOptions,
+  getPasteHistory,
   listWorkRuns,
   onRunProgress,
   previewNaming,
   previewWork,
   probeListing,
+  recordPasteHistory,
   revealPath,
   startSingleWork,
   type ListingProbe,
   type NamingSample,
+  type PasteHistoryEntry,
   type PreviewCard,
 } from "@/lib/acquisition";
+import {
+  historyActiveSet,
+  historyBlurred,
+  historyCommitUrl,
+  historyFocused,
+  historyInputSet,
+  historyKeyDown,
+  initialPasteHistoryMenuState,
+  type PasteHistoryMenuState,
+} from "@/lib/paste-history-state";
 import { pickerTrigger } from "@/lib/schedule-picker";
 import { createScheduledTask } from "@/lib/schedules";
 
@@ -121,6 +137,84 @@ export function LibraryPage() {
   // The in-flight listing probe's url — the J2 route's own guard (the
   // preview→probe handoff swaps which guard is armed).
   const listingInFlight = useRef<string | null>(null);
+
+  // — the smart bar's paste history (T U.14 / UX-R1-08, IA §3): the
+  // recognized URLs' newest-first list (the engine-side dedup
+  // float-up + LRU cap own the data; this is the dropdown's copy) plus
+  // the dropdown's open/active machine (the pure
+  // `lib/paste-history-state` module — this page only wires events).
+  const [history, setHistory] = useState<PasteHistoryEntry[]>([]);
+  const [historyMenu, setHistoryMenu] = useState<PasteHistoryMenuState>(
+    initialPasteHistoryMenuState,
+  );
+  const historyListboxId = useId();
+  // The last URL this mount recorded — keeps the record effect
+  // idempotent across the bar's internal state changes (mode tabs,
+  // drawers) while never blocking a re-record after a failure.
+  const lastRecordedUrl = useRef<string | null>(null);
+
+  // The history load on mount: best-effort — a failed read (no bridge,
+  // a corrupted row) warns and leaves the bar history-less; the feature
+  // is a convenience, never a journey blocker.
+  useEffect(() => {
+    let disposed = false;
+    getPasteHistory()
+      .then((entries) => {
+        if (!disposed) setHistory(entries);
+      })
+      .catch((error: { code?: string }) => {
+        if (!disposed) {
+          console.warn("[library-page] the paste history could not be read", error);
+        }
+      });
+    return () => {
+      disposed = true;
+    };
+  }, []);
+
+  // The bar's text mirror: every input change re-derives the dropdown's
+  // open arm (focused + empty + non-empty history). This mirrors all
+  // `input` writers — typing, the reducer's own collapses
+  // (collect/create clear the bar), and a committed history URL — so
+  // the dropdown opens on a cleared bar and closes on any text (typing
+  // is the paste journey, never filtering).
+  useEffect(() => {
+    setHistoryMenu((menu) => historyInputSet(menu, state.input, history.length));
+  }, [state.input, history.length]);
+
+  // The recognition-success recording (T U.14, IA §3): the pure
+  // `recognizedUrl` signal — a resolved work card (J1 `previewed`) or
+  // author/variant card (J2 `author-card`) — records the URL through
+  // the engine-side dedup/cap. Best-effort: a failed record warns and
+  // keeps the current list (the journey is unaffected). The
+  // last-recorded guard collapses the record to once per recognition
+  // (the bar's internal card-state changes — mode tabs, drawers —
+  // never re-record), and clears whenever the journey leaves the
+  // card states, so a re-recognition within the session floats the
+  // URL to the history's head again.
+  useEffect(() => {
+    const url = recognizedUrl(state.bar);
+    if (url === null) {
+      lastRecordedUrl.current = null;
+      return;
+    }
+    if (lastRecordedUrl.current === url) return;
+    let disposed = false;
+    recordPasteHistory(url).then(
+      (next) => {
+        lastRecordedUrl.current = url;
+        if (!disposed) setHistory(next);
+      },
+      (error: { code?: string }) => {
+        if (!disposed) {
+          console.warn("[library-page] the recognized URL could not be recorded", error);
+        }
+      },
+    );
+    return () => {
+      disposed = true;
+    };
+  }, [state.bar]);
 
   // — the J2 listing probe (T 2.6, J2 steps 1–2): the author/variant
   // card's data — visibility per mode plus the author profile. The
@@ -368,6 +462,22 @@ export function LibraryPage() {
     [focusSmartBar],
   );
 
+  // The history pick (T U.14, IA §3): the chosen URL fills the bar
+  // through the reducer's own `text-set` event (the existing
+  // controlled-input path) and the bar keeps its focus — the user's
+  // next Enter previews it, so a re-paste stays the paste-then-Enter
+  // journey. The non-empty text closes the dropdown through the
+  // mirror effect above.
+  const commitHistory = useCallback(
+    (index: number) => {
+      const url = historyCommitUrl(history, index);
+      if (url === null) return;
+      dispatch({ type: "text-set", text: url });
+      focusSmartBar();
+    },
+    [history, focusSmartBar],
+  );
+
   // — the progress feed: the run_progress domain event, plus the
   // retained runs on mount (a page reopened mid-download shows its rows).
   useEffect(() => {
@@ -516,20 +626,62 @@ export function LibraryPage() {
         {/* — the resident smart bar (IA §1) — */}
         <div className="flex flex-col gap-2">
           <div className="flex gap-2">
-            <AppInput
-              data-journey-input="true"
-              value={state.input}
-              placeholder={t("library.bar.placeholder")}
-              aria-label={t("library.bar.placeholder")}
-              onChange={(event) => dispatch({ type: "text-set", text: event.target.value })}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  handleEnter();
+            {/* The history dropdown hangs off the bar's input — the
+                AppCombobox primitive's own shape (a relative container,
+                the listbox absolutely below the input). */}
+            <div className="relative flex-1" data-history-count={history.length} data-menu-open={historyMenu.open} data-menu-focused={historyMenu.focused}>
+              <AppInput
+                data-journey-input="true"
+                role="combobox"
+                aria-haspopup="listbox"
+                aria-expanded={historyMenu.open}
+                aria-controls={historyMenu.open ? historyListboxId : undefined}
+                aria-activedescendant={
+                  historyMenu.open && historyMenu.activeIndex >= 0
+                    ? `${historyListboxId}-opt-${historyMenu.activeIndex}`
+                    : undefined
                 }
-              }}
-              className="flex-1"
-            />
+                value={state.input}
+                placeholder={t("library.bar.placeholder")}
+                aria-label={t("library.bar.placeholder")}
+                onChange={(event) => dispatch({ type: "text-set", text: event.target.value })}
+                onFocus={() => setHistoryMenu(historyFocused(state.input, history.length))}
+                onBlur={() => setHistoryMenu(historyBlurred())}
+                onKeyDown={(event) => {
+                  // The history menu's table first (T U.14): a consumed
+                  // key (arrows/Enter/Escape on an open menu) never
+                  // reaches the journey's Enter handler; an unconsumed
+                  // key keeps its native behavior.
+                  const outcome = historyKeyDown(historyMenu, event.key, history.length);
+                  if (outcome.state !== historyMenu || outcome.effect !== null) {
+                    event.preventDefault();
+                  }
+                  if (outcome.state !== historyMenu) setHistoryMenu(outcome.state);
+                  if (outcome.effect !== null) {
+                    if (outcome.effect.type === "commit") commitHistory(outcome.effect.index);
+                    return;
+                  }
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    handleEnter();
+                  }
+                }}
+                className="w-full"
+              />
+              {/* The history dropdown (IA §3): renders only while the
+                  machine is open — focused + empty bar + non-empty
+                  history (zero history never expands). */}
+              {historyMenu.open && history.length > 0 ? (
+                <SmartBarHistory
+                  history={history}
+                  activeIndex={historyMenu.activeIndex}
+                  listboxId={historyListboxId}
+                  ariaLabel={t("library.bar.history_label")}
+                  onCommit={commitHistory}
+                  onActiveChange={(index) => setHistoryMenu(historyActiveSet(historyMenu, index))}
+                />
+              ) : null}
+            </div>
             {/* The J1 options button hides while the J2 form is up: the
                 author card owns the options (its own advanced drawer,
                 J2 step 3) — never two drawers under one bar. */}

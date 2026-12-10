@@ -109,6 +109,14 @@ export interface StoredFile {
   size: number;
 }
 
+/** One paste-history entry (T U.14 / UX-R1-08, IA §3): a recognized URL and when it was recognized. */
+export interface PasteHistoryEntry {
+  /** The recognized URL — the smart bar's quick re-paste value. */
+  url: string;
+  /** Unix epoch seconds of the recognition that recorded it. */
+  at: number;
+}
+
 /** One run's live phase — the Rust `WorkStatus` mirror. */
 export type WorkStatus =
   | { phase: "pending" }
@@ -486,6 +494,37 @@ export async function previewNaming(
 export async function revealPath(relativeDir: string): Promise<void> {
   try {
     await invoke("reveal_path", { relativeDir });
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The paste history (T U.14 / UX-R1-08, IA §3)
+// ---------------------------------------------------------------------------
+
+/**
+ * Reads the smart bar's paste history, newest first — the empty focused
+ * bar's quick re-paste list. The page treats a rejection as "no
+ * history" (the feature is a convenience, never a journey blocker).
+ */
+export async function getPasteHistory(): Promise<PasteHistoryEntry[]> {
+  try {
+    return await invoke<PasteHistoryEntry[]>("get_paste_history");
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/**
+ * Records one recognized URL into the history (the dedup float-up and
+ * the LRU cap live in Rust — this side stays mechanical). Resolves with
+ * the next history so the caller updates its dropdown data without a
+ * re-read.
+ */
+export async function recordPasteHistory(url: string): Promise<PasteHistoryEntry[]> {
+  try {
+    return await invoke<PasteHistoryEntry[]>("record_paste_history", { url });
   } catch (error) {
     throw toCommandError(error);
   }

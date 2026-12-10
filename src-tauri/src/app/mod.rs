@@ -125,6 +125,8 @@ pub fn run() {
             crate::ui::settings::set_setting_i64,
             crate::ui::settings::get_setting_bool,
             crate::ui::settings::set_setting_bool,
+            crate::ui::settings::get_paste_history,
+            crate::ui::settings::record_paste_history,
             crate::ui::settings::set_concurrency_limit,
             crate::ui::settings::get_concurrency_limit,
             crate::ui::window_theme::sync_window_theme,

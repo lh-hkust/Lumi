@@ -624,6 +624,21 @@ export function isTerminalStatus(status: WorkStatus): boolean {
 }
 
 /**
+ * The recognition-success signal for the paste history (T U.14, IA §3):
+ * the URL whose preview resolved into a card — the J1 work card
+ * (`previewed`) or the J2 author/variant card (`author-card`) — the
+ * moment the page records into the history. Every other state answers
+ * `null`: the E1 refusal (`rejected`) and the E2 paid refusal
+ * (`blocked`) never enter (a paid link is not re-pasteable — its
+ * collect is disabled), the in-flight states (`previewing`,
+ * `listing-probing`) have no answer yet, and the probe refusal
+ * (`listing-rejected`) recognized nothing.
+ */
+export function recognizedUrl(bar: SmartBarState): string | null {
+  return bar.kind === "previewed" || bar.kind === "author-card" ? bar.url : null;
+}
+
+/**
  * The smart bar's Enter decision (T 2.7, review item 6): what the key does for
  * the bar's current form and the (trimmed) input — the J1 rule (Enter
  * on a previewed link collects), the J2 rule (Enter on the author card

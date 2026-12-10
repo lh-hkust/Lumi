@@ -19,11 +19,19 @@
 //! [`set_setting_bool`]) — the typed face of `"1"`/`"0"` rows; the
 //! `download.redownload_missing` toggle (TSK-14's fork) is its first
 //! consumer.
+//!
+//! T U.14 adds the paste-history pair ([`get_paste_history`] /
+//! [`record_paste_history`], UX-R1-08 / IA §3): the smart bar's
+//! recognized-URL history, stored as one JSON value in one settings row
+//! (see `storage::paste_history` for the shape decision). The record
+//! carries the recognition timestamp (the command is the clock's only
+//! home — the storage layer stays pure and table-testable).
 
 use tauri::Manager;
 
 use crate::core::acquisition::throttle::CONCURRENCY_SETTING_KEY;
 use crate::storage::database::DbError;
+use crate::storage::paste_history::{self, PasteHistoryEntry};
 use crate::storage::settings::SettingsStore;
 
 /// Reads one setting as text; `null` when the key has no stored value.
@@ -155,6 +163,49 @@ pub fn get_concurrency_limit<R: tauri::Runtime>(
 
     let engine = app.state::<std::sync::Arc<crate::core::acquisition::WorkEngine>>();
     Ok(Some(i64::from(engine.concurrency())))
+}
+
+// ---------------------------------------------------------------------------
+// The paste history (T U.14, UX-R1-08 / IA §3)
+// ---------------------------------------------------------------------------
+
+/// Reads the smart bar's paste history, newest first (T U.14): the
+/// recognized URLs the empty focused bar offers for quick re-paste.
+///
+/// Strict through the storage layer — a corrupted row rejects with a
+/// readable type-mismatch error; the renderer treats a failed read as
+/// "no history" (the feature is a convenience, never a blocker).
+#[tauri::command]
+pub async fn get_paste_history<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Vec<PasteHistoryEntry>, String> {
+    run_db_task(app, paste_history::read_paste_history).await
+}
+
+/// Records one recognized URL into the paste history (T U.14): dedup
+/// (a repeated URL floats to the head), LRU truncation at
+/// [`paste_history::PASTE_HISTORY_LIMIT`]. Called by the renderer at the
+/// recognition-success signal — a resolved preview card or author card
+/// (E1/E2 refusals never reach this command). A blank URL records
+/// nothing and answers the current list unchanged.
+///
+/// Resolves with the next history so the renderer updates its dropdown
+/// data without a re-read. The recognition timestamp is taken here
+/// (the storage layer's `at` stays a pure parameter).
+#[tauri::command]
+pub async fn record_paste_history<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    url: String,
+) -> Result<Vec<PasteHistoryEntry>, String> {
+    let url = url.trim().to_owned();
+    run_db_task(app, move |store| {
+        if url.is_empty() {
+            return paste_history::read_paste_history(store);
+        }
+        let at = chrono::Utc::now().timestamp();
+        paste_history::record_paste_history(store, &url, at)
+    })
+    .await
 }
 
 /// Runs a settings operation on the blocking pool.

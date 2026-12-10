@@ -39,6 +39,7 @@ pub mod import;
 pub mod library;
 pub mod manifest;
 pub mod naming;
+pub mod paste_history;
 pub mod settings;
 pub mod verify;
 

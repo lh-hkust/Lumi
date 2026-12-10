@@ -135,7 +135,8 @@
     "bar": {
       "placeholder": "粘贴作品链接收藏…",
       "options": "选项",
-      "previewing": "识别中…"
+      "previewing": "识别中…",
+      "history_label": "历史粘贴"
     },
     "type": {
       "video": "视频",

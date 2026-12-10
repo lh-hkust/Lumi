@@ -19,10 +19,11 @@ use lumicatch_lib::platform::AdapterRegistry;
 use lumicatch_lib::storage::database::{Database, DbError};
 use lumicatch_lib::storage::download::{DownloaderConfig, StreamingDownloader};
 use lumicatch_lib::storage::library::LibraryStore;
+use lumicatch_lib::storage::paste_history::PasteHistoryEntry;
 use lumicatch_lib::storage::settings::SettingsStore;
 use lumicatch_lib::ui::settings::{
-    get_concurrency_limit, get_setting, get_setting_bool, get_setting_i64, set_concurrency_limit,
-    set_setting, set_setting_bool, set_setting_i64,
+    get_concurrency_limit, get_paste_history, get_setting, get_setting_bool, get_setting_i64,
+    record_paste_history, set_concurrency_limit, set_setting, set_setting_bool, set_setting_i64,
 };
 use std::sync::Arc;
 use tauri::Manager;
@@ -467,4 +468,96 @@ fn ipc_typed_bool_read_rejects_mismatched_text() {
         !error.is_empty(),
         "the rejection carries a readable message"
     );
+}
+
+// ---------------------------------------------------------------------------
+// T U.14 — the paste-history pair (the smart bar's history face)
+// ---------------------------------------------------------------------------
+
+/// The paste-history IPC pair round-trips through the exact command
+/// call shape: a fresh install answers an empty list; recorded URLs
+/// answer newest-first; a repeated URL floats to the head; the 11th
+/// distinct URL caps the list at 10 (LRU truncation); a blank URL
+/// records nothing. The `at` timestamps come from the command's clock,
+/// so the assertions are over the URL order (the storage layer's own
+/// tests pin the `at`-carrying shapes).
+#[test]
+fn ipc_paste_history_roundtrips_with_dedup_and_limit() {
+    let app = tauri::test::mock_app();
+    app.manage(SettingsStore::open_in_memory().expect("in-memory store"));
+    let handle = app.handle().clone();
+
+    let url = |name: &str| format!("https://v.douyin.com/{name}/");
+
+    fn urls(entries: &[PasteHistoryEntry]) -> Vec<&str> {
+        entries.iter().map(|e| e.url.as_str()).collect()
+    }
+
+    let fresh = tauri::async_runtime::block_on(get_paste_history(handle.clone()))
+        .expect("get_paste_history should succeed");
+    assert!(fresh.is_empty(), "a fresh install stores no history");
+
+    for name in ["a", "b", "c"] {
+        tauri::async_runtime::block_on(record_paste_history(handle.clone(), url(name)))
+            .expect("record_paste_history should succeed");
+    }
+    let stacked = tauri::async_runtime::block_on(get_paste_history(handle.clone()))
+        .expect("get_paste_history should succeed");
+    assert_eq!(
+        urls(&stacked),
+        vec![url("c").as_str(), url("b").as_str(), url("a").as_str()],
+        "records stack newest-first"
+    );
+
+    // The repeated URL floats to the head, and the record's own answer
+    // equals the follow-up read (no re-read needed by the renderer).
+    let floated = tauri::async_runtime::block_on(record_paste_history(handle.clone(), url("a")))
+        .expect("record_paste_history should succeed");
+    assert_eq!(
+        floated[0].url,
+        url("a"),
+        "the repeated URL floats to the head"
+    );
+    assert_eq!(
+        urls(&floated),
+        vec![url("a").as_str(), url("c").as_str(), url("b").as_str()]
+    );
+    let read_back = tauri::async_runtime::block_on(get_paste_history(handle.clone()))
+        .expect("get_paste_history should succeed");
+    assert_eq!(
+        read_back, floated,
+        "the record's answer equals the read-back"
+    );
+
+    // 8 more distinct URLs (11 distinct total) cap the list at 10 —
+    // the oldest recorded entry (b) drops off.
+    for index in 4..12 {
+        tauri::async_runtime::block_on(record_paste_history(
+            handle.clone(),
+            url(&format!("d{index}")),
+        ))
+        .expect("record_paste_history should succeed");
+    }
+    let capped = tauri::async_runtime::block_on(get_paste_history(handle.clone()))
+        .expect("get_paste_history should succeed");
+    assert_eq!(
+        capped.len(),
+        lumicatch_lib::storage::paste_history::PASTE_HISTORY_LIMIT
+    );
+    assert_eq!(
+        capped[0].url,
+        url("d11"),
+        "the newest record heads the list"
+    );
+    assert!(
+        !capped.iter().any(|e| e.url == url("b")),
+        "the oldest record dropped off the tail"
+    );
+
+    // A blank URL records nothing (the guard), answering the current
+    // list unchanged.
+    let blank =
+        tauri::async_runtime::block_on(record_paste_history(handle.clone(), "   ".to_owned()))
+            .expect("record_paste_history should succeed");
+    assert_eq!(blank, capped, "a blank URL records nothing");
 }
