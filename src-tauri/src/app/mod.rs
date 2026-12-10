@@ -366,22 +366,50 @@ fn init_engine_state(
                 .expect("the mock bridge page serves (LUMICATCH_MOCK_BRIDGE=1)");
         std::env::set_var("LUMICATCH_BRIDGE_URL", url.as_str());
         tracing::info!(%url, "mock bridge page served (LUMICATCH_MOCK_BRIDGE=1)");
-        let client: Arc<dyn crate::platform::douyin::bridge::PageBridge> =
-            crate::account::bridge_window::BridgeWindowClient::for_app(
-                handle.clone(),
-                Arc::clone(&bridge_book),
-            );
+        let client = crate::account::bridge_window::BridgeWindowClient::for_app(
+            handle.clone(),
+            Arc::clone(&bridge_book),
+        );
+        let port: Arc<dyn crate::platform::douyin::bridge::PageBridge> = client.clone();
         // T U.19's H1 canary lane: the injected client is kept for the
         // debug-only `dev_bridge_canary` command (the mock lane's
         // end-to-end walk — the lazy open, the eval round-trip, the mock
         // page's record/replay — without any app flow whose prerequisites
-        // would leave the mock lane; see the command's docs).
+        // would leave the mock lane; see the command's docs). The mock
+        // page replays the committed fixture, so the record may quote it.
         app.manage(crate::ui::acquisition::DevBridgeCanary {
-            bridge: Some(Arc::clone(&client)),
+            bridge: Some(client),
+            raw_body: true,
         });
-        crate::platform::douyin::DouyinAdapter::new().with_bridge(Some(client))
+        crate::platform::douyin::DouyinAdapter::new().with_bridge(Some(port))
+    } else if std::env::var("LUMICATCH_LIVE_BRIDGE").ok().as_deref() == Some("1") {
+        // T U.19b's live PoC lane (design §6's U-B1 gate): the **real**
+        // hidden-window client over the **real** douyin page
+        // (`bridge_page_url` — the design's `/user/self`, or the
+        // `LUMICATCH_BRIDGE_URL` override) — for the debug-only canary
+        // command only. The adapter keeps the default NoBridge port: the
+        // PoC's whole surface is one canary fetch, so no app flow can
+        // put platform traffic through the bridge before the gate
+        // passes (T U.20's injection). Answers are platform traffic —
+        // the lane's record is the redacted digest (`raw_body: false`).
+        let page = crate::account::bridge_window::bridge_page_url();
+        tracing::info!(
+            %page,
+            "live bridge PoC lane armed (LUMICATCH_LIVE_BRIDGE=1): the debug-only canary drives the real douyin hidden window; the adapter keeps the direct chain"
+        );
+        app.manage(crate::ui::acquisition::DevBridgeCanary {
+            bridge: Some(crate::account::bridge_window::BridgeWindowClient::for_app(
+                handle.clone(),
+                Arc::clone(&bridge_book),
+            )),
+            raw_body: false,
+        });
+        crate::platform::douyin::DouyinAdapter::new()
     } else {
-        app.manage(crate::ui::acquisition::DevBridgeCanary { bridge: None });
+        app.manage(crate::ui::acquisition::DevBridgeCanary {
+            bridge: None,
+            raw_body: false,
+        });
         crate::platform::douyin::DouyinAdapter::new()
     };
     #[cfg(not(debug_assertions))]

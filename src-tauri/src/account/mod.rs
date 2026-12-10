@@ -29,6 +29,8 @@
 //!   douyin::bridge::PageBridge) port implementation;
 //! * [`mock_bridge`] — the loopback mock bridge page the dev lane and
 //!   the record/replay suites drive (T U.19, debug builds only);
+//! * [`bridge_poc`] — the live douyin PoC's redacted digest and verdict
+//!   (T U.19b, design §6's U-B1 gate; debug builds only);
 //! * [`maintenance`] — the T 3.3 lane: the session inspection primitive
 //!   (ACC-01's two detection moments), the `session_expired` domain
 //!   event channel, and the daily inspection loop.
@@ -42,6 +44,8 @@
 //! under its own per-record key; the accounts page lists, renames,
 //! and deletes them through the [`manage`] use cases.
 
+#[cfg(debug_assertions)]
+pub mod bridge_poc;
 pub mod bridge_window;
 pub mod cookies;
 pub mod crypto;

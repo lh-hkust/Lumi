@@ -531,22 +531,38 @@ fn reveal_in_file_manager(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// The mock-lane bridge canary (T U.19's H1 dev walk, debug builds only)
+// The bridge canary (T U.19's mock-lane H1 dev walk + T U.19b's live PoC;
+// debug builds only)
 // ---------------------------------------------------------------------------
 
-/// The mock-lane bridge canary's managed state (T U.19's H1 walk): the
-/// injected page-bridge client the mock lane built, kept for the canary
-/// command below. The default (every other lane, the T U.20 production
-/// lane included) carries no client — the canary command refuses there.
+/// The bridge canary's managed state: the injected page-bridge client the
+/// dev lane built, kept for the canary command below, and the lane's
+/// answer to one question — whether an answer body may leave the process.
+/// The default (every other lane, the T U.20 production lane included)
+/// carries no client — the canary command refuses there.
+///
+/// The two lanes that inject a client differ on the body:
+///
+/// * the **mock lane** (`LUMICATCH_MOCK_BRIDGE=1`) replays the committed
+///   **fixture** body — test data, so the walk's evidence may quote its
+///   head (`raw_body: true`);
+/// * the **live PoC lane** (`LUMICATCH_LIVE_BRIDGE=1`, T U.19b) answers
+///   with **platform traffic** — its body never leaves the process
+///   (`raw_body: false`); the record is the redacted digest
+///   ([`bridge_poc`](crate::account::bridge_poc)).
 #[cfg(debug_assertions)]
 pub struct DevBridgeCanary {
-    /// The mock lane's injected client (`LUMICATCH_MOCK_BRIDGE=1` wires
-    /// it; see `app::init_engine_state`).
-    pub bridge: Option<Arc<dyn crate::platform::douyin::bridge::PageBridge>>,
+    /// The lane's injected client (see `app::init_engine_state`). The
+    /// concrete client type: the live PoC's warm-up
+    /// ([`BridgeWindowClient::open_and_settle`]) is not a port method.
+    pub bridge: Option<Arc<crate::account::bridge_window::BridgeWindowClient>>,
+    /// Whether the lane's answer is test data the record may quote.
+    pub raw_body: bool,
 }
 
-/// The canary's outcome record — the fields the walk's evidence pins
-/// (the delivered answer's status and body head; the outcome line).
+/// The canary's outcome record — the fields the evidence pins (the
+/// delivered answer's status; the body's head on test-data lanes only;
+/// T U.19b's redacted digest and its verdict).
 #[cfg(debug_assertions)]
 #[derive(Serialize)]
 pub struct DevBridgeCanaryAnswer {
@@ -555,37 +571,86 @@ pub struct DevBridgeCanaryAnswer {
     pub outcome: String,
     /// The delivered answer's HTTP status.
     pub status: Option<u16>,
-    /// The delivered body's head (enough to pin which body the mock
-    /// page replayed; the full body rides the dev log's record).
+    /// The delivered body's head (test-data lanes only — enough to pin
+    /// which fixture body the mock page replayed; `None` on the live
+    /// PoC lane, whose answers are platform traffic).
     pub body_head: Option<String>,
+    /// The delivered answer's redacted digest (T U.19b): shape facts
+    /// only, never body text.
+    pub digest: Option<crate::account::bridge_poc::CanaryDigest>,
+    /// What the digest says about the Argus gate (T U.19b).
+    pub verdict: Option<crate::account::bridge_poc::PocVerdict>,
 }
 
-/// (T U.19, debug builds only) One whitelisted GATED canary through the
-/// **injected** page-bridge client — the mock lane's end-to-end walk:
-/// the port's own `fetch` lane (the protocol validations, the lazy open
-/// of the hidden window, the eval dispatch, the `takeDone` polls, the
-/// settled answer landing in Rust), all against the mock bridge page
-/// the dev lane serves. The route-decision half (the book, D1/D2) is the
-/// offline suite's evidence (U19-A4); this walk drives the window
-/// mechanics the suites cannot (the real WebView, the real
-/// initialization script, the real `ExecuteScript` round-trip).
+#[cfg(debug_assertions)]
+impl DevBridgeCanaryAnswer {
+    /// A refused canary — the bridge error names the outcome.
+    fn refused(outcome: impl Into<String>) -> Self {
+        Self {
+            outcome: outcome.into(),
+            status: None,
+            body_head: None,
+            digest: None,
+            verdict: None,
+        }
+    }
+}
+
+/// The canary's requested work (the `detail_request` shape the port's
+/// suites drive).
+#[cfg(debug_assertions)]
+const CANARY_AWEME_ID: &str = "7350549646003625473";
+
+/// (debug builds only) One whitelisted GATED canary through the
+/// **injected** page-bridge client — straight into the port's `fetch`
+/// (never through the adapter's routing seam, so no routing verdict —
+/// D3's anonymous row included — stands between this command and the
+/// hidden window):
+///
+/// * the **mock lane** (`LUMICATCH_MOCK_BRIDGE=1`) — T U.19's H1
+///   end-to-end walk: the protocol validations, the lazy open, the eval
+///   dispatch, the `takeDone` polls, the settled answer landing in
+///   Rust, all against the mock bridge page;
+/// * the **live PoC lane** (`LUMICATCH_LIVE_BRIDGE=1`) — T U.19b's U-B1
+///   gate: the same walk against the **real** douyin page, the answer
+///   recorded as a redacted digest.
+///
+/// `settle_ms` (T U.19b): open the hidden window and hold this long
+/// before the measured fetch, so the page's own SDK has loaded (the
+/// hook's readiness is true as soon as the document exists — see
+/// [`BridgeWindowClient::open_and_settle`]). Omitted: the fetch opens
+/// the window itself and dispatches at readiness.
 #[cfg(debug_assertions)]
 #[tauri::command]
 pub async fn dev_bridge_canary<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
+    settle_ms: Option<u64>,
 ) -> Result<DevBridgeCanaryAnswer, CommandError> {
-    use crate::platform::douyin::bridge::{BridgeMethod, BridgeRequest};
-    let Some(bridge) = app
+    use crate::account::bridge_poc::{digest_answer, poc_verdict};
+    use crate::platform::douyin::bridge::{BridgeMethod, BridgeRequest, PageBridge};
+    let Some((bridge, raw_body)) = app
         .try_state::<DevBridgeCanary>()
-        .and_then(|state| state.bridge.clone())
+        .and_then(|state| state.bridge.clone().map(|bridge| (bridge, state.raw_body)))
     else {
         return Err(CommandError {
             code: "not_available".to_owned(),
             message: "the bridge lane is not injected \
-                      (LUMICATCH_MOCK_BRIDGE=1 wires it)"
+                      (LUMICATCH_MOCK_BRIDGE=1 or LUMICATCH_LIVE_BRIDGE=1 wires it)"
                 .to_owned(),
         });
     };
+    if let Some(settle_ms) = settle_ms {
+        if let Err(error) = bridge
+            .open_and_settle(std::time::Duration::from_millis(settle_ms))
+            .await
+        {
+            tracing::info!(
+                outcome = %error,
+                "the bridge canary was refused before dispatch (the warm-up)"
+            );
+            return Ok(DevBridgeCanaryAnswer::refused(format!("{error}")));
+        }
+    }
     // The 14th whitelist path, the detail canary's own shape — the same
     // request face the port's suites drive; the mock page replays the
     // committed detail fixture body for it (the port validates it again
@@ -593,19 +658,37 @@ pub async fn dev_bridge_canary<R: tauri::Runtime>(
     let request = BridgeRequest::new(
         "/aweme/v1/web/aweme/detail/",
         BridgeMethod::Get,
-        &[("aweme_id", "7350549646003625473"), ("aid", "6383")],
+        &[("aweme_id", CANARY_AWEME_ID), ("aid", "6383")],
         &[],
     );
-    match bridge.fetch(request).await {
-        Ok(answer) => Ok(DevBridgeCanaryAnswer {
-            outcome: "delivered".to_owned(),
-            status: Some(answer.status),
-            body_head: Some(answer.body.chars().take(160).collect()),
-        }),
-        Err(error) => Ok(DevBridgeCanaryAnswer {
-            outcome: format!("{error}"),
-            status: None,
-            body_head: None,
-        }),
-    }
+    let answer = match bridge.fetch(request).await {
+        Ok(answer) => answer,
+        Err(error) => {
+            tracing::info!(outcome = %error, "the bridge canary was refused");
+            return Ok(DevBridgeCanaryAnswer::refused(format!("{error}")));
+        }
+    };
+    let digest = digest_answer(&answer, CANARY_AWEME_ID);
+    let verdict = poc_verdict(&digest);
+    // The record is the digest — never the body: on the live PoC lane
+    // the body is platform traffic (AGENTS.md's log red line).
+    tracing::info!(
+        outcome = "delivered",
+        http_status = digest.http_status,
+        body_len = digest.body_len,
+        body_kind = ?digest.body_kind,
+        status_code = ?digest.status_code,
+        status_msg = ?digest.status_msg,
+        login_required = digest.login_required,
+        verdict = ?verdict,
+        gate_passed = ?verdict.gate_passed(),
+        "the bridge canary answered (redacted digest)"
+    );
+    Ok(DevBridgeCanaryAnswer {
+        outcome: "delivered".to_owned(),
+        status: Some(answer.status),
+        body_head: raw_body.then(|| answer.body.chars().take(160).collect()),
+        digest: Some(digest),
+        verdict: Some(verdict),
+    })
 }

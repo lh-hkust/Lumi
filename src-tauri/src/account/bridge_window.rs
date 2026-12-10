@@ -626,9 +626,18 @@ impl PageBridge for BridgeWindowClient {
         // port's own boundary — the NoBridge default refuses the same
         // way.)
         request.validate()?;
-        // The lazy open: the first bridge-verdict fetch opens (or the
-        // idle-closed one reopens); an unusable window cools the bridge
-        // down for the rest of the run (D5).
+        self.ensure_window().await?;
+        let id = self.job_seq.fetch_add(1, Ordering::SeqCst);
+        let job = BridgeJob::new(id, &request);
+        bridge_fetch(self.host.as_ref(), &job, &self.budgets).await
+    }
+}
+
+impl BridgeWindowClient {
+    /// The lazy open: the first bridge-verdict fetch opens (or the
+    /// idle-closed one reopens) the hidden window; an unusable window
+    /// cools the bridge down for the rest of the run (D5).
+    async fn ensure_window(&self) -> Result<(), BridgeError> {
         if let Err(error) = self.host.ensure_ready().await {
             self.cooled.store(true, Ordering::SeqCst);
             tracing::warn!(
@@ -637,9 +646,33 @@ impl PageBridge for BridgeWindowClient {
             );
             return Err(error);
         }
-        let id = self.job_seq.fetch_add(1, Ordering::SeqCst);
-        let job = BridgeJob::new(id, &request);
-        bridge_fetch(self.host.as_ref(), &job, &self.budgets).await
+        Ok(())
+    }
+
+    /// (T U.19b, debug builds only) The live PoC's warm-up: open the
+    /// hidden window, wait for the hook's readiness, then hold for
+    /// `settle` — **before** any request is dispatched.
+    ///
+    /// Why the PoC needs it: readiness is the §4.4 hook's own self-report,
+    /// which is true the moment the document exists on the page's origin —
+    /// long before the page's scripts (the webmssdk whose fetch hook is
+    /// the whole point of the bridge) have loaded. A canary fired at
+    /// readiness would measure an unsigned fetch. The warm-up lets the
+    /// page boot first, so the measured fetch meets the settled page. An
+    /// unusable window answers here exactly as `fetch` would (the D5
+    /// cooldown), so a failed open is never retried by the canary.
+    #[cfg(debug_assertions)]
+    pub async fn open_and_settle(&self, settle: Duration) -> Result<(), BridgeError> {
+        if self.cooled.load(Ordering::SeqCst) {
+            return Err(BridgeError::RendererGone);
+        }
+        self.ensure_window().await?;
+        tracing::info!(
+            settle_ms = settle.as_millis() as u64,
+            "the live bridge PoC warm-up: the hidden window is ready, holding for the page SDK to settle"
+        );
+        tokio::time::sleep(settle).await;
+        Ok(())
     }
 }
 
