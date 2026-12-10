@@ -378,6 +378,78 @@ export function canCancel(row: TaskRunRow): boolean {
   return row.state === "running";
 }
 
+// ---------------------------------------------------------------------------
+// UX-R1-10 — the 0-progress fallback note
+// ---------------------------------------------------------------------------
+
+/**
+ * The neutral 0-progress hint's threshold: a `running` run that has
+ * discovered nothing for at least this long renders the lightweight
+ * "still waiting" note (UX-R1-10). A listing's first page normally
+ * lands within seconds, so a row this old with zero discoveries is
+ * genuinely anomalous (the audit's zombie-row case sat past six
+ * minutes with no explanation); three minutes keeps the note off
+ * ordinary slow-but-alive fetches.
+ */
+export const ZERO_PROGRESS_HINT_AFTER_SECS = 180;
+
+/** The 0-progress note's i18n keys (the typed `t()` literal union). */
+export type ZeroProgressNoteKey = "tasks.zero_progress.queued" | "tasks.zero_progress.waiting";
+
+/** A 0-progress row's lightweight explanation (UX-R1-10): key + params. */
+export interface ZeroProgressNote {
+  /** Which explanation this row renders. */
+  key: ZeroProgressNoteKey;
+  /** The note's elapsed-minutes figure (floored at zero). */
+  minutes: number;
+}
+
+/**
+ * How long a row has sat in the concurrency queue (UX-R1-10's queued
+ * branch): seconds since `queued_at`, `null` when the timestamp is
+ * missing or unparseable (serde-drift hostile rows — no fabricated
+ * figure).
+ */
+export function queueWaitSeconds(row: TaskRunRow, now: number): number | null {
+  if (!row.queued_at) return null;
+  const queued = Date.parse(row.queued_at);
+  if (Number.isNaN(queued)) return null;
+  return Math.max(0, Math.floor((now - queued) / 1000));
+}
+
+/**
+ * A 0-discoveries row's lightweight note (UX-R1-10), purely data-driven:
+ *
+ * - `queued` — the run state machine's own signal: the row sits before
+ *   the global concurrency gate (TSK-05; the `Queued → Running` edge's
+ *   own gate-acquisition wait). The note explains the zero counters
+ *   with the queue vocabulary the plans page shares.
+ * - `running` with zero discoveries for at least
+ *   [`ZERO_PROGRESS_HINT_AFTER_SECS`] — no per-run signal exists for the
+ *   TSK-03 merge (the flag is scheduler process-memory, surfaced only
+ *   as the plans page's next-run projection), so this branch is the
+ *   deliberately neutral time-based hint: "still waiting on the
+ *   platform, possibly queued or merged-wait". It judges only the row's
+ *   own data (state, counters, timestamps) — never a task's identity or
+ *   origin.
+ *
+ * `null` otherwise: progress exists (discovered > 0), the run is
+ * terminal (its own face explains it), the execution window is too
+ * young, or the timestamps are hostile (no fabricated figure).
+ */
+export function zeroProgressNote(row: TaskRunRow, now: number): ZeroProgressNote | null {
+  if (row.state === "queued") {
+    const wait = queueWaitSeconds(row, now);
+    return { key: "tasks.zero_progress.queued", minutes: Math.floor((wait ?? 0) / 60) };
+  }
+  if (row.state === "running" && row.stats.discovered === 0) {
+    const duration = runDurationSeconds(row, now);
+    if (duration === null || duration < ZERO_PROGRESS_HINT_AFTER_SECS) return null;
+    return { key: "tasks.zero_progress.waiting", minutes: Math.floor(duration / 60) };
+  }
+  return null;
+}
+
 /**
  * Whether a row's cancel is *visible but disabled* — the queued case
  * (the state machine's own rejection: a gate-queued run reaches

@@ -13,9 +13,12 @@ import {
   isRetryDisabledHint,
   isTasksEmpty,
   partitionRows,
+  queueWaitSeconds,
   runDurationSeconds,
   shouldTick,
   tasksReducer,
+  zeroProgressNote,
+  ZERO_PROGRESS_HINT_AFTER_SECS,
   type TasksState,
 } from "@/lib/tasks-state";
 
@@ -620,5 +623,122 @@ describe("the 1s tick's lifecycle (the shared duration/countdown clock)", () => 
       }),
     });
     expect(shouldTick(state)).toBe(false); // "terminal + no anchors — the timer releases";
+  });
+});
+
+// ---------------------------------------------------------------------------
+// U13-A1 — UX-R1-10: the 0-progress fallback note's branches
+// ---------------------------------------------------------------------------
+
+describe("U13-A1: zeroProgressNote — the 0-progress fallback branches", () => {
+  /** A fixed wall clock 4 minutes + 30 seconds past the fixture's queue time. */
+  const NOW = Date.parse("2026-12-04T12:04:30Z");
+
+  it("a queued row renders the data-driven queued note (the state machine's own gate signal)", () => {
+    // `queued` IS the run state machine's signal: the row sits before the
+    // global concurrency gate (TSK-05) — the note explains the zero
+    // counters from that signal, plus the queue wait's minutes.
+    const note = zeroProgressNote(runRow({ state: "queued", live: null, started_at: null }), NOW);
+    expect(note).toEqual({ key: "tasks.zero_progress.queued", minutes: 4 });
+  });
+
+  it("a queued row with hostile timestamps still renders the note without a fabricated figure", () => {
+    // Missing and unparseable queued_at alike: the state signal stands on
+    // its own; the minutes degrade to 0 rather than a Date.parse(NaN).
+    expect(
+      zeroProgressNote(
+        runRow({ state: "queued", live: null, started_at: null, queued_at: "" }),
+        NOW,
+      ),
+    ).toEqual({ key: "tasks.zero_progress.queued", minutes: 0 });
+    expect(
+      zeroProgressNote(
+        runRow({ state: "queued", live: null, started_at: null, queued_at: "not-a-date" }),
+        NOW,
+      ),
+    ).toEqual({ key: "tasks.zero_progress.queued", minutes: 0 });
+    // queueWaitSeconds itself stays null on hostile input (no fabricated figure).
+    expect(queueWaitSeconds(runRow({ queued_at: "not-a-date" }), NOW)).toBeNull();
+    expect(queueWaitSeconds(runRow({ queued_at: "" }), NOW)).toBeNull();
+  });
+
+  it("a young 0-discovery running row renders no note (no premature hint)", () => {
+    // 179s < the 180s threshold: an ordinary slow-but-alive fetch stays quiet.
+    const young = Date.parse("2026-12-04T12:00:05Z") + (ZERO_PROGRESS_HINT_AFTER_SECS - 1) * 1000;
+    expect(
+      zeroProgressNote(
+        runRow({
+          live: null,
+          stats: { discovered: 0, completed: 0, skipped: 0, failed: 0, rejected: 0, retries: 0 },
+        }),
+        young,
+      ),
+    ).toBeNull();
+  });
+
+  it("a 0-discovery running row past the threshold renders the neutral waiting note", () => {
+    // The boundary itself (exactly 180s) qualifies; the minutes floor from
+    // the execution window. No per-run merge signal exists (the TSK-03
+    // flag is scheduler process-memory), so the copy stays neutral.
+    const boundary = Date.parse("2026-12-04T12:00:05Z") + ZERO_PROGRESS_HINT_AFTER_SECS * 1000;
+    expect(
+      zeroProgressNote(
+        runRow({
+          live: null,
+          stats: { discovered: 0, completed: 0, skipped: 0, failed: 0, rejected: 0, retries: 0 },
+        }),
+        boundary,
+      ),
+    ).toEqual({ key: "tasks.zero_progress.waiting", minutes: 3 });
+    const later = Date.parse("2026-12-04T12:00:05Z") + 366_000;
+    expect(
+      zeroProgressNote(
+        runRow({
+          live: null,
+          stats: { discovered: 0, completed: 0, skipped: 0, failed: 0, rejected: 0, retries: 0 },
+        }),
+        later,
+      ),
+    ).toEqual({ key: "tasks.zero_progress.waiting", minutes: 6 });
+  });
+
+  it("a running row with any discovery renders no note (progress exists)", () => {
+    // Discovered 12 (the fixture default): the counters line already
+    // tells the story — even with a live action absent.
+    expect(zeroProgressNote(runRow({ live: null }), NOW)).toBeNull();
+  });
+
+  it("terminal rows render no note (their own face explains them)", () => {
+    const terminalStats = {
+      discovered: 0,
+      completed: 0,
+      skipped: 0,
+      failed: 0,
+      rejected: 0,
+      retries: 0,
+    };
+    for (const state of ["succeeded", "partial", "failed", "cancelled"]) {
+      expect(
+        zeroProgressNote(
+          runRow({ state, live: null, stats: terminalStats, finished_at: "2026-12-04T12:10:00Z" }),
+          NOW,
+        ),
+      ).toBeNull();
+    }
+  });
+
+  it("a 0-discovery running row with hostile execution timestamps renders no note", () => {
+    // Unparseable started_at: runDurationSeconds is null, and the hint
+    // refuses to fabricate a figure — the row keeps the state badge alone.
+    expect(
+      zeroProgressNote(
+        runRow({
+          live: null,
+          started_at: "not-a-date",
+          stats: { discovered: 0, completed: 0, skipped: 0, failed: 0, rejected: 0, retries: 0 },
+        }),
+        NOW,
+      ),
+    ).toBeNull();
   });
 });

@@ -200,6 +200,8 @@
       "filter_all": "全部",
       "filter_platform": "平台",
       "filter_author": "作者",
+      "author_search_placeholder": "搜索作者…",
+      "author_no_match": "没有匹配的作者",
       "filter_mode": "模式",
       "filter_type": "类型",
       "mode_post": "作品",
@@ -402,8 +404,8 @@
       "created_notice": "已创建 {{count}} 个任务",
       "login_expired": "登录已失效，已加载的作者仍可选择；重新登录后可继续拉取。",
       "relogin": "重新登录",
-    "retry": "重试拉取",
-    "error_hint": "拉取关注列表失败"
+      "retry": "重试拉取",
+      "error_hint": "拉取关注列表失败"
     }
   },
   "actions": {
@@ -469,6 +471,10 @@
     "mode_listing": "批量",
     "cancel": "取消",
     "cancel_queued_hint": "排队中的作业获得执行后才能取消",
+    "zero_progress": {
+      "queued": "已排队 {{minutes}} 分钟，等待并发执行（获得执行后自动开始）",
+      "waiting": "已运行 {{minutes}} 分钟仍无发现，仍在等待平台响应，可能处于排队或合并等待"
+    },
     "expand": "查看条目",
     "collapse": "收起条目",
     "retry": "重试",

@@ -200,6 +200,8 @@
       "filter_all": "All",
       "filter_platform": "Platform",
       "filter_author": "Author",
+      "author_search_placeholder": "Search authors…",
+      "author_no_match": "No matching authors",
       "filter_mode": "Mode",
       "filter_type": "Type",
       "mode_post": "Posts",
@@ -469,6 +471,10 @@
     "mode_listing": "Batch",
     "cancel": "Cancel",
     "cancel_queued_hint": "A queued run cancels once it starts running",
+    "zero_progress": {
+      "queued": "Queued for {{minutes}} min — waiting for a concurrency slot; it starts automatically once execution is granted",
+      "waiting": "No discoveries after {{minutes}} min — still waiting on the platform; the run may be queued or merged with a running trigger"
+    },
     "expand": "View items",
     "collapse": "Collapse items",
     "retry": "Retry",

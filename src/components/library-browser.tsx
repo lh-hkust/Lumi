@@ -13,6 +13,7 @@ import { LayoutGridIcon, ListIcon, LoaderCircleIcon, ShieldCheckIcon } from "luc
 
 import { AppBadge } from "@/components/app/app-badge";
 import { AppButton } from "@/components/app/app-button";
+import { AppCombobox } from "@/components/app/app-combobox";
 import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import { RestoreDialog } from "@/components/restore-dialog";
@@ -540,12 +541,20 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
           onChange={(event) => setFilter("platform", event.target.value)}
           className="w-32"
         />
-        <AppSelect
+        {/* — the author filter (UX-R1-11, T U.13): the facets set can
+            outgrow direct scanning, so the native `AppSelect` upgrades
+            to the searchable combobox (the same options data and
+            `setFilter` commit, plus type-to-filter and the keyboard
+            navigation); the other three filters stay selects (their
+            sets stay short). — */}
+        <AppCombobox
           data-browse-filter="author"
           options={authorOptions}
           value={state.filters.authorId ?? "all"}
           aria-label={t("library.browse.filter_author")}
-          onChange={(event) => setFilter("authorId", event.target.value)}
+          placeholder={t("library.browse.author_search_placeholder")}
+          emptyLabel={t("library.browse.author_no_match")}
+          onChange={(value) => setFilter("authorId", value)}
           className="w-36"
         />
         <AppSelect

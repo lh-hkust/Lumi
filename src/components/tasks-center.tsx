@@ -17,7 +17,9 @@ import {
   isCancelDisabledHint,
   isRetryDisabledHint,
   runDurationSeconds,
+  zeroProgressNote,
   type TasksState,
+  type ZeroProgressNoteKey,
 } from "@/lib/tasks-state";
 
 /**
@@ -79,6 +81,7 @@ export function TasksCenter({
     (index: number) => {
       const row = historyRows[index];
       if (!row) return null;
+      const zeroProgress = zeroProgressNote(row, now);
       return (
         <RunRow
           key={row.run_id}
@@ -91,6 +94,8 @@ export function TasksCenter({
           canceling={state.canceling.includes(row.run_id)}
           retrying={state.retrying}
           actionError={state.action_error?.run_id === row.run_id ? state.action_error : null}
+          zeroKey={zeroProgress?.key ?? null}
+          zeroMinutes={zeroProgress?.minutes ?? 0}
           onExpand={onExpand}
           onCancel={onCancel}
           onRetry={onRetry}
@@ -115,26 +120,31 @@ export function TasksCenter({
           <h2 className="text-muted-foreground text-xs font-medium tracking-wide uppercase">
             {t("tasks.section_active")}
           </h2>
-          {activeRows.map((row) => (
-            <RunRow
-              key={row.run_id}
-              row={row}
-              duration={runDurationSeconds(row, now)}
-              remaining={backingOffRemaining(state, row.run_id, now)}
-              expanded={state.expanded === row.run_id}
-              items={state.items[row.run_id]}
-              itemsLoading={state.items_loading && state.expanded === row.run_id}
-              canceling={state.canceling.includes(row.run_id)}
-              retrying={state.retrying}
-              actionError={state.action_error?.run_id === row.run_id ? state.action_error : null}
-              onExpand={onExpand}
-              onCancel={onCancel}
-              onRetry={onRetry}
-              boundAccount={boundAccount}
-              rebindChoices={rebindChoices}
-              onRebind={onRebind}
-            />
-          ))}
+          {activeRows.map((row) => {
+            const zeroProgress = zeroProgressNote(row, now);
+            return (
+              <RunRow
+                key={row.run_id}
+                row={row}
+                duration={runDurationSeconds(row, now)}
+                remaining={backingOffRemaining(state, row.run_id, now)}
+                expanded={state.expanded === row.run_id}
+                items={state.items[row.run_id]}
+                itemsLoading={state.items_loading && state.expanded === row.run_id}
+                canceling={state.canceling.includes(row.run_id)}
+                retrying={state.retrying}
+                actionError={state.action_error?.run_id === row.run_id ? state.action_error : null}
+                zeroKey={zeroProgress?.key ?? null}
+                zeroMinutes={zeroProgress?.minutes ?? 0}
+                onExpand={onExpand}
+                onCancel={onCancel}
+                onRetry={onRetry}
+                boundAccount={boundAccount}
+                rebindChoices={rebindChoices}
+                onRebind={onRebind}
+              />
+            );
+          })}
         </section>
       ) : null}
 
@@ -181,6 +191,8 @@ const RunRow = memo(function RunRow({
   canceling,
   retrying,
   actionError,
+  zeroKey,
+  zeroMinutes,
   onExpand,
   onCancel,
   onRetry,
@@ -209,6 +221,10 @@ const RunRow = memo(function RunRow({
   retrying: number[];
   /** This row's inline action rejection, when any. */
   actionError: { run_id: number; code: string } | null;
+  /** UX-R1-10: the 0-progress note's key, when this row renders one. */
+  zeroKey: ZeroProgressNoteKey | null;
+  /** UX-R1-10: the 0-progress note's elapsed-minutes figure. */
+  zeroMinutes: number;
   onExpand: (runId: number) => void;
   onCancel: (runId: number) => void;
   onRetry: (item: TaskItem) => void;
@@ -336,6 +352,16 @@ const RunRow = memo(function RunRow({
                     time: (action.params?.time as string) ?? "",
                   })
                 : t(action.key)}
+          </span>
+        ) : zeroKey !== null ? (
+          // UX-R1-10 (T U.13): the 0-progress fallback note — a row
+          // with no live action and no discoveries renders the
+          // lightweight explanation (the queued-branch copy is driven
+          // by the run state machine's own gate signal; the
+          // long-running branch is the neutral time-based hint — the
+          // note judges only the row's own data, never its identity).
+          <span className="text-muted-foreground" data-task-zero-progress={zeroKey}>
+            {t(zeroKey, { minutes: zeroMinutes })}
           </span>
         ) : null}
         {row.failure_code ? (

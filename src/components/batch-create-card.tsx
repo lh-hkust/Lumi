@@ -1,4 +1,5 @@
 import { ChevronDownIcon, LoaderCircleIcon } from "lucide-react";
+import { useRef, type KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 
 import { AppBadge } from "@/components/app/app-badge";
@@ -9,6 +10,7 @@ import { SchedulePicker } from "@/components/schedule-picker";
 import { errorKey, SWITCH_ROWS } from "@/lib/journey-copy";
 import { isVariantProbe, type SmartBarState } from "@/lib/journey-state";
 import { pickerTrigger } from "@/lib/schedule-picker";
+import { tablistNextIndex } from "@/lib/tablist-nav";
 import type { DownloadOptions, ListingProbe, ModeProbe, NamingPreview } from "@/lib/acquisition";
 import { cn } from "@/lib/utils";
 
@@ -33,6 +35,18 @@ import { cn } from "@/lib/utils";
 // meaning flips with it — "create archive task" (manual, unchanged) when off,
 // "save as scheduled task" (the scheduled save) when on. The manual behavior
 // never regresses: the switch defaults off.
+//
+// T U.13 (UX-R1-15a) completes the mode tabs' keyboard contract: the
+// tablist roves its tabindex on the selected tab and answers the arrow
+// keys (plus Home/End) through the pure `lib/tablist-nav` core — the
+// APG tabs pattern, automatic activation (an arrow both moves focus
+// and selects). UX-R1-15b (the author card's work-count context line)
+// is registered NOT DONE: the J2 probe response chain carries no
+// work-count field — `AuthorProfile`/`AuthorMeta` (contract.rs) hold
+// only the id/nickname/avatar/bio quad, the douyin listing translation
+// reads `aweme_list`/`has_more`/`max_cursor` only (no `aweme_count`),
+// and `PageBatch` is items-only — no field to render and no extra
+// request may be invented (the probe's own response is the boundary).
 //
 // No progress anywhere: the probe and the create are sub-3s operations
 // (spinner-level feedback, FB 1.1) — the run's progress is the task
@@ -116,6 +130,28 @@ export function BatchCreateCard({
   const scheduled = bar.schedule !== null;
   const scheduleReady = bar.schedule === null || pickerTrigger(bar.schedule) !== null;
 
+  // — UX-R1-15a (T U.13): the tabs' keyboard contract. The roving order
+  // is the enabled (non-refused) tabs only — a refused tab is disabled
+  // and never focusable, so it never joins the arrow walk. The arrow
+  // outcome lands through the pure `lib/tablist-nav` core (automatic
+  // activation: one arrow both moves the DOM focus and selects).
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const enabledKinds = probe.modes.filter((mode) => mode.refusal === null).map((mode) => mode.kind);
+  const handleTabsKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const next = tablistNextIndex(
+      event.key,
+      enabledKinds.indexOf(bar.selectedMode ?? ""),
+      enabledKinds.length,
+    );
+    if (next === null) return;
+    event.preventDefault();
+    const kind = enabledKinds[next];
+    onSelectMode(kind);
+    tabsRef.current
+      ?.querySelector<HTMLButtonElement>(`[data-batch-tab="${CSS.escape(kind)}"]`)
+      ?.focus();
+  };
+
   return (
     <div
       data-batch-card="true"
@@ -124,8 +160,18 @@ export function BatchCreateCard({
       <BatchTargetHeader probe={probe} variant={variant} />
 
       {/* — the mode tabs (J2 step 2): posts/likes/collections, refused ones
-          greyed with their reason below — never a dialog — */}
-      <div className="flex flex-col gap-1.5" role="tablist" aria-label={t("library.batch.modes")}>
+          greyed with their reason below (never a dialog). UX-R1-15a
+          (T U.13): the tablist carries the keyboard contract (the
+          arrows/Home/End rove the focus + selection through
+          `lib/tablist-nav`; the refused tabs never join the roving
+          order). — */}
+      <div
+        className="flex flex-col gap-1.5"
+        role="tablist"
+        aria-label={t("library.batch.modes")}
+        ref={tabsRef}
+        onKeyDown={handleTabsKeyDown}
+      >
         <div className="flex gap-1.5">
           {probe.modes.map((mode) => (
             <ModeTab
@@ -271,7 +317,14 @@ function BatchTargetHeader({ probe, variant }: { probe: ListingProbe; variant: b
 // ---------------------------------------------------------------------------
 
 /** One mode tab: the selected tab carries the primary tone; a refused
- * mode (J2-E2) is disabled — its reason renders beneath the row. */
+ * mode (J2-E2) is disabled — its reason renders beneath the row.
+ * UX-R1-15a (T U.13): the full tab semantics — `role="tab"` +
+ * `aria-selected` + the roving tabindex (the selected tab is the
+ * single tab stop; the arrows move focus inside the tablist — see the
+ * tablist's own keydown wiring). No `aria-controls` is set: the tabs
+ * drive no per-tab panel (the selection feeds the create action's
+ * snapshot — one surface, not N panels), and the APG reserves the
+ * attribute for a controlled panel. */
 function ModeTab({
   mode,
   selected,
@@ -288,6 +341,7 @@ function ModeTab({
       type="button"
       role="tab"
       aria-selected={selected}
+      tabIndex={selected ? 0 : -1}
       disabled={refused}
       data-batch-tab={mode.kind}
       onClick={() => onSelect(mode.kind)}
