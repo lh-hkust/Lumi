@@ -44,6 +44,8 @@
 
 5. **后台任务不阻塞 UI**：所有耗时操作走 tokio 异步，UI 通过 Tauri IPC 获取进度。
 
+6. **网页读取本地文件只经收藏库守卫**：渲染端给出的路径是不可信输入。页面读取库内文件只有两条通路，都以「库根相对路径 + `LibraryStore::open_file_guard`（规范化后必须位于库根内，INV-LIB-02）」为准：缩略图与图集页走 `read_library_file` 命令（整文件读取，有大小上限）；详情面板的视频走自定义 URI scheme `library-media`（只放行视频容器——以实际打开的文件为准，而不是请求字符串；只响应主窗口；按 `Range` 分块响应；同时在读的请求有上限；不加 CORS 头；实现见 `src-tauri/src/ui/library_media.rs`，边界由 `src-tauri/tests/ipc_library_media.rs` 逐条钉住）。不启用 asset 协议（其授权范围是静态配置，而收藏库根目录可移动），也不为省事放宽 CSP 或开放无范围的文件访问。
+
 ## 并发控制
 
 使用 tokio `Semaphore` 实现并发控制，支持运行时动态调整：

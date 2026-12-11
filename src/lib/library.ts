@@ -211,6 +211,218 @@ export async function readLibraryFile(path: string): Promise<LibraryFileDto> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// The detail panel's bindings (T U.17b / FR-LB-12, J8 step 2b)
+// ---------------------------------------------------------------------------
+
+/** One registered file's presence on disk: the detail panel's file list
+ * and its missing state (J8-E). */
+export interface StoredFilePresence {
+  /** The recorded root-relative path, `/`-separated. */
+  path: string;
+  /** The size the entry recorded, in bytes. */
+  listed_size: number;
+  /** The size the disk reports; `null` when the file is not on disk. */
+  on_disk_size: number | null;
+}
+
+/** One entry's detail answer: the fresh entry plus each file's presence. */
+export interface LibraryEntryDetailDto {
+  entry: LibraryEntryDto;
+  files: StoredFilePresence[];
+}
+
+/** An entry's identity — the `(platform, work_id)` key the detail reads by. */
+export interface LibraryEntryRef {
+  platform: string;
+  work_id: string;
+}
+
+/** Normalizes a raw StoredFilePresence — never throws on a missing field. */
+function normalizePresence(file: unknown): StoredFilePresence {
+  const f = (file ?? {}) as Partial<StoredFilePresence>;
+  return {
+    path: typeof f.path === "string" ? f.path : "",
+    listed_size: typeof f.listed_size === "number" ? f.listed_size : 0,
+    on_disk_size: typeof f.on_disk_size === "number" ? f.on_disk_size : null,
+  };
+}
+
+/** Normalizes a raw detail answer — the entry through its own normalizer. */
+export function normalizeDetail(detail: unknown): LibraryEntryDetailDto {
+  const d = (detail ?? {}) as Partial<LibraryEntryDetailDto>;
+  return {
+    entry: normalizeEntry(d.entry),
+    files: Array.isArray(d.files) ? d.files.map(normalizePresence) : [],
+  };
+}
+
+/**
+ * Reads one entry's detail on demand (FR-LB-12-N1: one entry, never the
+ * library). A key nothing is registered under rejects with the stable
+ * `entry_not_found` code — the panel's "no longer in the library" state.
+ */
+export async function libraryEntryDetail(key: LibraryEntryRef): Promise<LibraryEntryDetailDto> {
+  if (!hasTauriBridge()) {
+    // The plain dev browser has no library: the honest answer is the
+    // read failure, not an invented entry.
+    throw toCommandError({ code: "disk_error", message: "the Tauri bridge is absent" });
+  }
+  try {
+    return normalizeDetail(
+      await invoke<LibraryEntryDetailDto>("library_entry_detail", {
+        platform: key.platform,
+        workId: key.work_id,
+      }),
+    );
+  } catch (error) {
+    throw toCommandError(error);
+  }
+}
+
+/** The library media scheme's name — the `<video>` lane's URI scheme
+ * (`ui::library_media` serves it; the gallery keeps `readLibraryFile`). */
+export const LIBRARY_MEDIA_SCHEME = "library-media";
+
+/**
+ * The URL the panel's `<video>` loads a library video from: the
+ * root-relative path, percent-encoded, under the app's own media scheme.
+ * The platform split is Tauri's own `convertFileSrc` rule (Windows and
+ * Android address a custom scheme as `http://<scheme>.localhost/`;
+ * everywhere else as `<scheme>://localhost/`) — the handler decodes the
+ * one escaped segment and admits it only through the library's guard.
+ */
+export function libraryMediaSrc(relativePath: string, windowsHost = isWindowsHost()): string {
+  const escaped = encodeURIComponent(relativePath);
+  return windowsHost
+    ? `http://${LIBRARY_MEDIA_SCHEME}.localhost/${escaped}`
+    : `${LIBRARY_MEDIA_SCHEME}://localhost/${escaped}`;
+}
+
+/** Whether the webview runs on Windows (the `convertFileSrc` platform test). */
+function isWindowsHost(): boolean {
+  return typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+}
+
+/** How an entry's files stand on disk — the panel's missing-state call. */
+export type DetailPresence =
+  /** The presence has not been read yet. */
+  | "unknown"
+  /** Every recorded file is on disk. */
+  | "intact"
+  /** Some files are gone, but the preview can still show something. */
+  | "partial"
+  /** Every previewable file is gone: nothing can be previewed (J8-E). */
+  | "missing";
+
+/** One recorded file's state on disk. */
+export type DetailFileState = "present" | "missing" | "size-mismatch";
+
+/**
+ * Classifies an entry's files (FR-LB-12-A3 / J8-E): `unknown` until the
+ * presence is read; `missing` when every file the preview needs is gone
+ * — or when the entry has nothing previewable and something is gone;
+ * `partial` when something is gone but the preview survives; else
+ * `intact`. Pure.
+ */
+export function presenceOf(
+  files: StoredFilePresence[] | null,
+  entry: LibraryEntryDto,
+): DetailPresence {
+  if (files === null) return "unknown";
+  const absent = new Set(
+    files.filter((file) => file.on_disk_size === null).map((file) => file.path),
+  );
+  if (absent.size === 0) return "intact";
+  const preview = previewFilesOf(entry);
+  if (preview.length === 0 || preview.every((path) => absent.has(path))) return "missing";
+  return "partial";
+}
+
+/**
+ * One file's state on disk: missing, present, or present at a size the
+ * record disagrees with (a recorded `0` is "never observed", not a
+ * claim — the reconcile pass's own rule). Pure.
+ */
+export function fileStateOf(file: StoredFilePresence): DetailFileState {
+  if (file.on_disk_size === null) return "missing";
+  if (file.listed_size !== 0 && file.on_disk_size !== file.listed_size) return "size-mismatch";
+  return "present";
+}
+
+/** The picture files the panel can show (the thumbnail lane's own set). */
+const IMAGE_PATTERN = /\.(jpe?g|png|webp|gif)$/i;
+
+/** The video containers the media scheme serves (`ui::library_media`'s list). */
+const VIDEO_PATTERN = /\.(mp4|m4v|mov|webm)$/i;
+
+/** A cover file (`{work}_cover.jpg`, the pipeline's cover name). */
+const COVER_PATTERN = /_cover\.(jpe?g|png|webp)$/i;
+
+/**
+ * The entry's previewable video (FR-LB-12-A1): its first video file in
+ * manifest order, else `null`. Pure.
+ */
+export function videoFileOf(entry: LibraryEntryDto): string | null {
+  return entry.files.map((file) => file.path).find((path) => VIDEO_PATTERN.test(path)) ?? null;
+}
+
+/**
+ * The gallery's pages (FR-LB-12-A2): the entry's picture files in
+ * manifest order. The cover is a page only when it is the sole picture
+ * — a collected gallery's `_cover.jpg` duplicates its first picture, and
+ * the pages must match the pictures the user collected. Pure.
+ */
+export function galleryFilesOf(entry: LibraryEntryDto): string[] {
+  const images = entry.files.map((file) => file.path).filter((path) => IMAGE_PATTERN.test(path));
+  const pictures = images.filter((path) => !COVER_PATTERN.test(path));
+  return pictures.length > 0 ? pictures : images;
+}
+
+/**
+ * Which preview the panel shows for an entry: the video when it has one,
+ * else the pictures, else nothing. Pure.
+ */
+export function previewKindOf(entry: LibraryEntryDto): "video" | "gallery" | "none" {
+  if (videoFileOf(entry) !== null) return "video";
+  return galleryFilesOf(entry).length > 0 ? "gallery" : "none";
+}
+
+/**
+ * The files the panel previews — what must be on disk for the preview
+ * to show anything (the video alone, or every gallery page). Pure.
+ */
+export function previewFilesOf(entry: LibraryEntryDto): string[] {
+  const video = videoFileOf(entry);
+  return video === null ? galleryFilesOf(entry) : [video];
+}
+
+/**
+ * The entry's work directory, root-relative — the target of the panel's
+ * open-folder action (J8 step 2b). The directory of its first recorded
+ * file; `null` for an entry without files or with a file at the library
+ * root itself. Pure.
+ */
+export function workDirOf(entry: LibraryEntryDto): string | null {
+  const first = entry.files[0]?.path ?? "";
+  const at = first.lastIndexOf("/");
+  return at > 0 ? first.slice(0, at) : null;
+}
+
+/**
+ * The file location the panel shows: the library root joined to the work
+ * directory in the root's own separator style — a Windows root reads as
+ * one backslash path, a POSIX root as one slash path. The root-relative
+ * directory stands alone when the root is unknown. Pure.
+ */
+export function displayLocation(libraryRoot: string | null, directory: string): string {
+  if (libraryRoot === null) return directory;
+  const root = libraryRoot.replace(/[\\/]+$/, "");
+  return root.includes("\\")
+    ? `${root}\\${directory.replace(/\//g, "\\")}`
+    : `${root}/${directory}`;
+}
+
 /**
  * The dev fixture lane's standard video sample link (T U.6 / UX-R1-13):
  * the library empty state's paste button fills the smart bar with it so

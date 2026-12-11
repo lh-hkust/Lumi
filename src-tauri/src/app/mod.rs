@@ -106,7 +106,11 @@ pub fn purge_fixture_rows(
 /// instead of being swallowed; it is also reported through the tracing
 /// layer once that exists (T 0.5).
 pub fn run() {
-    tauri::Builder::default()
+    // The library media scheme (T U.17b) is registered before the
+    // plugins: it is a protocol handler, not a plugin, and must be on
+    // the builder before the first webview is created.
+    let builder = crate::ui::library_media::register(tauri::Builder::default());
+    builder
         // Single-instance must be the FIRST registered plugin so a second
         // launch exits before other plugins initialize (FR-SH-13).
         .plugin(single_instance::plugin())
@@ -162,6 +166,7 @@ pub fn run() {
             crate::ui::library::query_library,
             crate::ui::library::library_facets,
             crate::ui::library::read_library_file,
+            crate::ui::library::library_entry_detail,
             #[cfg(debug_assertions)]
             crate::ui::library::sample_collect_link,
             crate::ui::organize::list_library_tags,

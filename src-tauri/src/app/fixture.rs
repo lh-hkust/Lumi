@@ -56,6 +56,13 @@
 //! Media, cover, and avatar URLs point at the lane's loopback server:
 //! `/media/demo.mp4` trickles (so 进行中 holds for a screenshot),
 //! everything else answers instantly with a tiny generated body.
+//!
+//! The **library seed** (`LUMICATCH_DEV_LIBRARY_SEED=<n>`, below) is
+//! separate from that server: it writes real files into the library —
+//! a playable MP4 clip and five JPEG pages, embedded under
+//! `src-tauri/dev-media/` (see [`PREVIEW_CLIP`] / [`GALLERY_PAGES`]) —
+//! so the detail panel's video and gallery previews have real media to
+//! show (T U.17b / FR-LB-12).
 
 use std::time::Duration;
 
@@ -662,8 +669,45 @@ pub fn register(registry: &mut AdapterRegistry, base: String) {
 }
 
 // ---------------------------------------------------------------------------
-// The library seed (T 2.8's L4 browse screenshots)
+// The library seed (T 2.8's L4 browse screenshots; T U.17b's real media)
 // ---------------------------------------------------------------------------
+
+/// A real, playable video clip for the seeded video entries (T U.17b /
+/// FR-LB-12-A1's L4 evidence): a 320x180 H.264 (Constrained Baseline)
+/// MP4, about 3.5 s, ten kilobytes — small enough that a thousand-entry
+/// seed stays a few megabytes, real enough that the WebView's media
+/// element decodes frames and seeks in it. See `dev-media/README.md`
+/// for how it was produced.
+///
+/// Debug builds only: this whole module sits behind
+/// `#[cfg(debug_assertions)]`, so a release binary never carries these
+/// bytes.
+const PREVIEW_CLIP: &[u8] = include_bytes!("../../dev-media/preview-clip.mp4");
+
+/// The seeded gallery's five pages — five distinct, valid JPEGs, named
+/// by position. Debug builds only, like [`PREVIEW_CLIP`].
+const GALLERY_PAGES: [&[u8]; 5] = [
+    include_bytes!("../../dev-media/gallery-page-1.jpg"),
+    include_bytes!("../../dev-media/gallery-page-2.jpg"),
+    include_bytes!("../../dev-media/gallery-page-3.jpg"),
+    include_bytes!("../../dev-media/gallery-page-4.jpg"),
+    include_bytes!("../../dev-media/gallery-page-5.jpg"),
+];
+
+/// The stride of the unplayable lane below.
+const UNPLAYABLE_LANE_EVERY: usize = 100;
+
+/// The offset of the unplayable lane inside its stride — an even index,
+/// so the lane always lands on a video entry (the kinds alternate).
+const UNPLAYABLE_LANE_AT: usize = 50;
+
+/// Whether the entry at `index` keeps the undecodable placeholder bytes
+/// in place of the clip. The lane exists for the L4 hostile state "the
+/// video file is there but cannot be played": a small seed has none of
+/// it, a thousand-entry seed has a handful.
+fn on_unplayable_lane(index: usize) -> bool {
+    index % UNPLAYABLE_LANE_EVERY == UNPLAYABLE_LANE_AT
+}
 
 /// The seed's filter dimensions — 2 platforms, 8 authors, 3 modes, 2
 /// work types, 5 title themes: enough that every filter facet and the
@@ -689,8 +733,15 @@ const SEED_THEMES: [&str; 5] = ["旅行见闻", "城市漫步", "教程分享", 
 /// * Idempotent: a re-run over an already-seeded library reports
 ///   `Skipped` for every entry and writes nothing; the caller skips the
 ///   walk entirely when the library already holds `count` entries.
-/// * Every entry carries a `_cover.jpg` (the tiny JPEG) — the grid
-///   cards' thumbnails load through the real thumbnail lane.
+/// * Video entries carry the real, playable clip ([`PREVIEW_CLIP`]) as
+///   `{base}.mp4` plus the `_cover.jpg` thumbnail — the detail panel's
+///   video preview has something to play (T U.17b / FR-LB-12-A1). The
+///   entries on the unplayable lane keep the undecodable placeholder
+///   text instead (see [`on_unplayable_lane`]).
+/// * Gallery entries carry five distinct pictures, `{base}_1.jpg` …
+///   `{base}_5.jpg`, named the way the pipeline names a collected
+///   gallery's pages — the detail panel's five-page gallery
+///   (FR-LB-12-A2). The grid thumbnail falls back to the first page.
 /// * Every 20th entry's description carries the keyword `海雾灯塔` — a
 ///   deterministic search-hit set (50 hits at 1000) for the
 ///   筛选叠加搜索 screenshot and any ad-hoc search probe.
@@ -699,6 +750,8 @@ const SEED_THEMES: [&str; 5] = ["旅行见闻", "城市漫步", "教程分享", 
 /// is set alongside `LUMICATCH_DEV_FIXTURES=1` — dev lanes only, never
 /// a shipped path.
 pub fn seed_library(library: &crate::storage::library::LibraryStore, count: usize) {
+    use std::borrow::Cow;
+
     use crate::storage::library::{LibraryQuery, RegisterFile, RegisterInput};
     use crate::storage::naming::{ListMode, WorkKind};
 
@@ -730,7 +783,6 @@ pub fn seed_library(library: &crate::storage::library::LibraryStore, count: usiz
     let root = library.library_root();
     let modes = [ListMode::Post, ListMode::Like, ListMode::Collect];
     let kinds = [WorkKind::Video, WorkKind::ImageGallery];
-    let cover_bytes = tiny_jpeg();
     for index in 0..count {
         let platform = SEED_PLATFORMS[index % SEED_PLATFORMS.len()];
         let (author_id, author_name) = SEED_AUTHORS[index % SEED_AUTHORS.len()];
@@ -745,15 +797,44 @@ pub fn seed_library(library: &crate::storage::library::LibraryStore, count: usiz
             tracing::warn!(%error, "dev library seed: cannot create the work directory");
             return;
         }
-        let video = directory.join(format!("{base}.mp4"));
-        let cover = directory.join(format!("{base}_cover.jpg"));
-        let video_bytes = format!("fixture seed bytes {index}").into_bytes();
-        if let Err(error) =
-            std::fs::write(&video, &video_bytes).and_then(|_| std::fs::write(&cover, &cover_bytes))
-        {
-            tracing::warn!(%error, "dev library seed: cannot write the work files");
-            return;
+
+        // The entry's files, named as the real pipeline names them.
+        let mut contents: Vec<(std::path::PathBuf, Cow<'_, [u8]>)> = Vec::new();
+        match kinds[index % kinds.len()] {
+            WorkKind::Video => {
+                let video: Cow<'static, [u8]> = if on_unplayable_lane(index) {
+                    Cow::Owned(format!("fixture seed bytes {index}").into_bytes())
+                } else {
+                    Cow::Borrowed(PREVIEW_CLIP)
+                };
+                contents.push((directory.join(format!("{base}.mp4")), video));
+                contents.push((
+                    directory.join(format!("{base}_cover.jpg")),
+                    Cow::Owned(tiny_jpeg()),
+                ));
+            }
+            WorkKind::ImageGallery | WorkKind::Image => {
+                for (position, page) in GALLERY_PAGES.iter().enumerate() {
+                    contents.push((
+                        directory.join(format!("{base}_{}.jpg", position + 1)),
+                        Cow::Borrowed(page),
+                    ));
+                }
+            }
         }
+
+        let mut files = Vec::with_capacity(contents.len());
+        for (path, bytes) in contents {
+            if let Err(error) = std::fs::write(&path, bytes.as_ref()) {
+                tracing::warn!(%error, "dev library seed: cannot write the work files");
+                return;
+            }
+            files.push(RegisterFile {
+                size: bytes.len() as u64,
+                path,
+            });
+        }
+
         let input = RegisterInput {
             platform: platform.to_owned(),
             work_id: base,
@@ -773,16 +854,7 @@ pub fn seed_library(library: &crate::storage::library::LibraryStore, count: usiz
             raw_json: None,
             actual_quality: None,
             watermarked: false,
-            files: vec![
-                RegisterFile {
-                    size: video_bytes.len() as u64,
-                    path: video,
-                },
-                RegisterFile {
-                    size: cover_bytes.len() as u64,
-                    path: cover,
-                },
-            ],
+            files,
         };
         if let Err(error) = library.register_work(&input) {
             tracing::warn!(%error, "dev library seed: the registration failed");
@@ -1581,5 +1653,128 @@ mod tests {
             .await
             .expect("the retry lands");
         assert!(!recovered.authors.is_empty(), "the pages answer again");
+    }
+
+    /// A scratch library root that removes itself on drop.
+    struct SeedScratch(std::path::PathBuf);
+
+    impl SeedScratch {
+        fn new(label: &str) -> Self {
+            let base = std::env::temp_dir().join(format!(
+                "lumicatch-fixture-seed-{label}-{}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&base).expect("the scratch directory is created");
+            Self(base)
+        }
+
+        /// An in-memory store over a fresh library root inside the scratch.
+        fn store(&self) -> crate::storage::library::LibraryStore {
+            let root = self.0.join("collections");
+            std::fs::create_dir_all(&root).expect("the library root is created");
+            crate::storage::library::LibraryStore::new(
+                crate::storage::database::Database::open_in_memory()
+                    .expect("the in-memory database opens"),
+                root,
+            )
+            .expect("the store opens")
+        }
+    }
+
+    impl Drop for SeedScratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// One seeded file's bytes, looked up by the end of its root-relative
+    /// path and read under the library root.
+    fn seeded_bytes(
+        store: &crate::storage::library::LibraryStore,
+        entry: &crate::storage::library::LibraryEntry,
+        suffix: &str,
+    ) -> Vec<u8> {
+        let file = entry
+            .files
+            .iter()
+            .find(|file| file.path.ends_with(suffix))
+            .unwrap_or_else(|| panic!("the entry has a file ending in {suffix}"));
+        std::fs::read(store.library_root().join(&file.path)).expect("the seeded file is readable")
+    }
+
+    /// T U.17b (FR-LB-12-A1 / A2's L4 basis): the seeded library carries
+    /// real media — the playable clip on every video entry off the
+    /// unplayable lane, the undecodable placeholder on it, and five
+    /// distinct valid pages on every gallery entry.
+    #[test]
+    fn the_seeded_library_carries_a_playable_clip_and_gallery_pages() {
+        let store = SeedScratch::new("media").store();
+
+        seed_library(&store, UNPLAYABLE_LANE_EVERY + 2);
+
+        // A video entry: the real clip (an MP4 container) and the cover.
+        let video = store
+            .lookup("douyin", "seed-0")
+            .expect("the store reads")
+            .expect("seed-0 is registered");
+        assert_eq!(video.files.len(), 2);
+        assert_eq!(&PREVIEW_CLIP[4..8], b"ftyp", "the clip is an MP4 container");
+        assert_eq!(seeded_bytes(&store, &video, ".mp4"), PREVIEW_CLIP);
+        assert_eq!(seeded_bytes(&store, &video, "_cover.jpg"), tiny_jpeg());
+
+        // A gallery entry: five pages named by position, each the valid,
+        // distinct JPEG it should be — and no separate cover.
+        let gallery = store
+            .lookup("tiktok", "seed-1")
+            .expect("the store reads")
+            .expect("seed-1 is registered");
+        assert_eq!(gallery.files.len(), 5, "five pages and no separate cover");
+        for (position, file) in gallery.files.iter().enumerate() {
+            assert!(
+                file.path.ends_with(&format!("seed-1_{}.jpg", position + 1)),
+                "{}",
+                file.path
+            );
+            let bytes = seeded_bytes(&store, &gallery, &format!("_{}.jpg", position + 1));
+            assert_eq!(bytes, GALLERY_PAGES[position]);
+            assert_eq!(&bytes[..3], b"\xFF\xD8\xFF", "a JPEG starts with SOI");
+            assert_eq!(&bytes[bytes.len() - 2..], b"\xFF\xD9", "and ends with EOI");
+        }
+        for (first, page) in GALLERY_PAGES.iter().enumerate() {
+            assert!(
+                GALLERY_PAGES
+                    .iter()
+                    .skip(first + 1)
+                    .all(|other| other != page),
+                "the pages differ"
+            );
+        }
+
+        // The unplayable lane keeps the undecodable placeholder text.
+        let lane = store
+            .lookup("douyin", &format!("seed-{UNPLAYABLE_LANE_AT}"))
+            .expect("the store reads")
+            .expect("the lane entry is registered");
+        assert_eq!(
+            seeded_bytes(&store, &lane, ".mp4"),
+            b"fixture seed bytes 50"
+        );
+    }
+
+    /// The lane lands only on video entries, and the embedded assets stay
+    /// inside the sizes the L4 evidence was planned around.
+    #[test]
+    fn the_unplayable_lane_and_the_assets_stay_in_bounds() {
+        assert!(!on_unplayable_lane(0));
+        assert!(on_unplayable_lane(UNPLAYABLE_LANE_AT));
+        assert!(!on_unplayable_lane(UNPLAYABLE_LANE_AT + 1));
+        assert!(on_unplayable_lane(
+            UNPLAYABLE_LANE_EVERY + UNPLAYABLE_LANE_AT
+        ));
+        assert_eq!(UNPLAYABLE_LANE_AT % 2, 0, "even indexes seed video entries");
+
+        // Small enough that a thousand-entry seed is a few megabytes.
+        assert!(PREVIEW_CLIP.len() <= 64 * 1024, "{}", PREVIEW_CLIP.len());
+        assert!(GALLERY_PAGES.iter().all(|page| page.len() <= 16 * 1024));
     }
 }

@@ -927,7 +927,12 @@ impl LibraryStore {
     /// both, and enforces INV-LIB-02's inside-the-root rule — the same
     /// boundary every path-facing surface enforces against untrusted
     /// renderer input. The returned guard is the only way the caller can
-    /// read the admitted file ([`LibraryFileGuard::read_capped`]).
+    /// reach the admitted file, and it decides how: a whole small file
+    /// through [`LibraryFileGuard::read_capped`] (the thumbnail and
+    /// gallery-page lane), a positioned, windowed read through
+    /// [`LibraryFileGuard::metadata`] and [`LibraryFileGuard::open`]
+    /// (the detail panel's video), and a look at what kind of file was
+    /// actually admitted through [`LibraryFileGuard::extension`].
     pub fn open_file_guard(&self, relative: &str) -> Result<LibraryFileGuard, LibraryError> {
         let root = self
             .library_root
@@ -954,12 +959,63 @@ impl LibraryStore {
         }
         Ok(LibraryFileGuard { target })
     }
+
+    /// The detail panel's data for one entry (T U.17b / FR-LB-12, J8
+    /// step 2b): the fresh browse projection (metadata, file list, tags,
+    /// group ids) plus each registered file's presence on disk; `None`
+    /// when nothing is registered under the key.
+    ///
+    /// On demand and scoped to the one entry — the panel never walks the
+    /// library (FR-LB-12-N1: the cost is the entry's own file count). The
+    /// presence half is the same "recorded, and is it on disk" judgment
+    /// the reconcile pass makes (`storage::verify`), probed after the
+    /// connection is released so a slow disk never holds the SQLite
+    /// mutex.
+    pub fn entry_detail(
+        &self,
+        platform: &str,
+        work_id: &str,
+    ) -> Result<Option<LibraryEntryDetail>, LibraryError> {
+        let entry = self
+            .db
+            .with_conn(|conn| read_browse_entry(conn, platform, work_id))?;
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        let root = &self.library_root;
+        let files = entry
+            .files
+            .iter()
+            .map(|file| {
+                let on_disk_size = match fs::metadata(root.join(Path::new(&file.path))) {
+                    Ok(metadata) if metadata.is_file() => Some(metadata.len()),
+                    _ => None,
+                };
+                StoredFilePresence {
+                    path: file.path.clone(),
+                    listed_size: file.size,
+                    on_disk_size,
+                }
+            })
+            .collect();
+        Ok(Some(LibraryEntryDetail { entry, files }))
+    }
 }
 
 /// A read the library admitted: one canonical path that resolved inside
 /// the library root, constructed only by
-/// [`LibraryStore::open_file_guard`]. Holds no data — the capping read
-/// happens on demand.
+/// [`LibraryStore::open_file_guard`]. Holds no data — the reads happen
+/// on demand, in one of two shapes:
+///
+/// * the whole file, when it is small: [`LibraryFileGuard::read_capped`]
+///   refuses anything over a caller-given cap (the thumbnail lane);
+/// * a window of a larger file: [`LibraryFileGuard::metadata`] for its
+///   size and [`LibraryFileGuard::open`] for a handle to seek and read
+///   a bounded span of (the detail panel's video lane).
+///
+/// [`LibraryFileGuard::extension`] reports what kind of file was
+/// admitted — the canonical name the disk answers to, which is the one
+/// a caller restricting itself to some file kinds must judge by.
 #[derive(Debug)]
 pub struct LibraryFileGuard {
     /// The canonical absolute path to read.
@@ -996,6 +1052,44 @@ impl LibraryFileGuard {
             path: self.target.clone(),
             source,
         })
+    }
+
+    /// Opens the admitted file for positional reads (T U.17b's media
+    /// scheme: the detail panel's `<video>` seeks, so the reader needs
+    /// `seek` + a bounded window — not the thumbnail lane's whole-file
+    /// read). The only way to reach the admitted path with a handle.
+    pub fn open(&self) -> Result<fs::File, LibraryError> {
+        fs::File::open(&self.target).map_err(|source| match source.kind() {
+            io::ErrorKind::NotFound => LibraryError::FileMissing {
+                path: self.target.clone(),
+            },
+            _ => LibraryError::FileStat {
+                path: self.target.clone(),
+                source,
+            },
+        })
+    }
+
+    /// The admitted file's size and kind, for the probe a range reader
+    /// makes before it opens a window.
+    pub fn metadata(&self) -> Result<fs::Metadata, LibraryError> {
+        fs::metadata(&self.target).map_err(|source| match source.kind() {
+            io::ErrorKind::NotFound => LibraryError::FileMissing {
+                path: self.target.clone(),
+            },
+            _ => LibraryError::FileStat {
+                path: self.target.clone(),
+                source,
+            },
+        })
+    }
+
+    /// The admitted file's extension — spelled by the **canonical**
+    /// target, the name the disk answers to. A caller that serves only
+    /// some kinds of file judges by this, not by the request string it
+    /// was handed: more than one spelling can resolve to one file.
+    pub fn extension(&self) -> Option<&std::ffi::OsStr> {
+        self.target.extension()
     }
 }
 
@@ -1179,6 +1273,30 @@ impl From<&LibraryEntry> for LibraryEntryDto {
             groups: Vec::new(),
         }
     }
+}
+
+/// One registered file's presence on disk (T U.17b / FR-LB-12: the
+/// detail panel's file list and its missing state).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct StoredFilePresence {
+    /// The recorded root-relative path, `/`-separated.
+    pub path: String,
+    /// The size the entry recorded.
+    pub listed_size: u64,
+    /// The size the disk reports for the file; `None` when it is not on
+    /// disk (the missing-file signal — J8-E).
+    pub on_disk_size: Option<u64>,
+}
+
+/// The detail panel's answer for one entry (T U.17b / FR-LB-12, J8 step
+/// 2b): the entry's fresh browse projection plus the per-file presence.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LibraryEntryDetail {
+    /// The entry, read at the moment of the call (metadata, files, tags,
+    /// group ids — the browse DTO's own shape).
+    pub entry: LibraryEntryDto,
+    /// Each registered file's presence, in the recorded order.
+    pub files: Vec<StoredFilePresence>,
 }
 
 /// One query's answer: the requested page plus the **total match count**
@@ -1633,6 +1751,29 @@ fn read_entry(
         .optional()
         .map_err(DbError::Query)?;
     row.map(EntryRow::decode).transpose()
+}
+
+/// Reads one entry's browse projection by the INV-LIB-01 key — the browse
+/// select list (entry columns plus the two organize columns) under a key
+/// predicate; `None` when absent. The detail panel's read.
+fn read_browse_entry(
+    conn: &Connection,
+    platform: &str,
+    work_id: &str,
+) -> Result<Option<LibraryEntryDto>, LibraryError> {
+    let listing = format!(
+        "SELECT {ENTRY_COLUMN_NAMES}, {ENTRY_TAG_NAMES_SQL}, {ENTRY_GROUP_IDS_SQL} \
+         FROM library_entry WHERE platform = ?1 AND work_id = ?2"
+    );
+    let row = conn
+        .query_row(
+            &listing,
+            params![platform, work_id],
+            BrowseEntryRow::from_row,
+        )
+        .optional()
+        .map_err(DbError::Query)?;
+    row.map(BrowseEntryRow::decode).transpose()
 }
 
 // ---------------------------------------------------------------------------

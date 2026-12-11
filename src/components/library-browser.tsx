@@ -28,6 +28,7 @@ import { AppCombobox } from "@/components/app/app-combobox";
 import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import { LibraryGroupSidebar } from "@/components/library-group-sidebar";
+import { LibraryDetailPanel } from "@/components/library-detail-panel";
 import { LibraryOrganizeBar } from "@/components/library-organize-bar";
 import {
   OrganizeGroupDialog,
@@ -39,11 +40,13 @@ import { LibraryTagFilter } from "@/components/library-tag-filter";
 import { RestoreDialog } from "@/components/restore-dialog";
 import { VerifyDialog } from "@/components/verify-dialog";
 import { VirtualScroller } from "@/components/virtual-scroller";
+import { revealPath } from "@/lib/acquisition";
 import {
   cachedCover,
   coverFileOf,
   entryDate,
   entryTitle,
+  libraryEntryDetail,
   libraryFacets,
   modeKey,
   onLibraryEntryCreated,
@@ -55,6 +58,7 @@ import {
   typeKey,
   type LibraryEntryDto,
 } from "@/lib/library";
+import { detailReducer, initialDetailState } from "@/lib/library-detail-state";
 import {
   detectRestoreOffer,
   dismissRestoreFork,
@@ -112,6 +116,7 @@ import {
   type SelectionMembership,
 } from "@/lib/library-organize-state";
 import { cn } from "@/lib/utils";
+import { getLibraryDirectory } from "@/settings";
 
 // The library browse section (T 2.8 / FR-LB-04 + 05): the toolbar
 // (search + the four filters + the dual view), the windowed-rendered
@@ -661,6 +666,72 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
 
   const closeOrganizeDialog = useCallback(() => dispatchOrganize({ type: "dialog-closed" }), []);
 
+  // — the detail panel (T U.17b / FR-LB-12, J8 step 2b): the card the
+  // user opened, as the side sheet. The behavior lives in the pure
+  // reducer (`src/lib/library-detail-state.ts`); this is the wiring.
+  // Opening carries the card's own entry, so the panel renders at once;
+  // the one on-demand read adds the file presence when it lands
+  // (FR-LB-12-N1: one entry is read, never the library).
+  const [detail, dispatchDetail] = useReducer(detailReducer, undefined, initialDetailState);
+  const [libraryRoot, setLibraryRoot] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (detail.status !== "checking" || detail.key === null) return;
+    let disposed = false;
+    const seq = detail.requestSeq;
+    libraryEntryDetail(detail.key)
+      .then((answer) => {
+        if (!disposed) {
+          dispatchDetail({ type: "resolved", detail: answer, seq, at: performance.now() });
+        }
+      })
+      .catch((error: { code?: string }) => {
+        if (disposed) return;
+        if (error.code === "entry_not_found") dispatchDetail({ type: "not-found", seq });
+        else dispatchDetail({ type: "failed", code: error.code ?? "disk_error", seq });
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [detail.status, detail.key, detail.requestSeq]);
+
+  // The library root for the panel's absolute file location: read once,
+  // the first time a panel opens, best-effort (the root-relative path
+  // shows when it cannot be read).
+  const rootRequested = useRef(false);
+  useEffect(() => {
+    if (rootRequested.current || detail.status === "closed") return;
+    rootRequested.current = true;
+    getLibraryDirectory()
+      .then((root) => setLibraryRoot(root))
+      .catch(() => {
+        /* the root-relative location stays */
+      });
+  }, [detail.status]);
+
+  // Opening a card: the stable per-card callback (the cards are memoized
+  // rows — it takes the entry, never a closure over one).
+  const openDetail = useCallback((entry: LibraryEntryDto) => {
+    dispatchDetail({
+      type: "opened",
+      key: keyOf(entry),
+      entry,
+      at: performance.now(),
+    });
+  }, []);
+
+  // Closing after "no longer in the library": the rows re-query, so the
+  // card that left the library behind the UI disappears.
+  const closeDetail = useCallback(() => {
+    if (detail.status === "not-found") void refreshAfterOrganize();
+    dispatchDetail({ type: "closed" });
+  }, [detail.status, refreshAfterOrganize]);
+
+  // The panel's open-folder action: the existing reveal command. A
+  // refusal (the directory moved or deleted) rejects, and the panel
+  // shows its own notice.
+  const openWorkFolder = useCallback((directory: string) => revealPath(directory), []);
+
   // The stable per-card callbacks (the cards are memoized rows).
   const toggleEntry = useCallback(
     (key: LibraryEntryKey) => dispatchOrganize({ type: "entry-toggled", key }),
@@ -764,6 +835,7 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
                 onToggle={toggleEntry}
                 onTag={tagOne}
                 onGroup={groupOne}
+                onOpen={openDetail}
               />
             ))}
           </div>
@@ -780,6 +852,7 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
           onToggle={toggleEntry}
           onTag={tagOne}
           onGroup={groupOne}
+          onOpen={openDetail}
         />
       );
     },
@@ -792,6 +865,7 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
       toggleEntry,
       tagOne,
       groupOne,
+      openDetail,
     ],
   );
 
@@ -1154,6 +1228,18 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
         onRegisterAll={registerAllOrphans}
         onClose={() => dispatchVerify({ type: "closed" })}
       />
+      {/* — the detail panel (T U.17b / FR-LB-12, J8 step 2b): the side sheet
+       * over the browse. Its reconcile entry opens the verify dialog;
+       * closing after "no longer in the library" refreshes the rows. — */}
+      <LibraryDetailPanel
+        state={detail}
+        groups={groups}
+        libraryRoot={libraryRoot}
+        dispatch={dispatchDetail}
+        onClose={closeDetail}
+        onVerify={openVerify}
+        onOpenFolder={openWorkFolder}
+      />
     </section>
   );
 }
@@ -1176,6 +1262,10 @@ export interface OrganizableProps {
   onTag: (key: LibraryEntryKey) => void;
   /** The card's direct group action (outside the organize mode). */
   onGroup: (key: LibraryEntryKey) => void;
+  /** Opens the detail panel for the card (T U.17b / FR-LB-12). Optional:
+   * a card rendered without it (the organize suites' subjects) has no
+   * open entry. */
+  onOpen?: (entry: LibraryEntryDto) => void;
 }
 
 /** The entry's tag badges (FR-LB-10): every tag it carries — the badge
@@ -1201,7 +1291,9 @@ function EntryTagBadges({ tags }: { tags: readonly string[] }) {
 
 /** A card's two direct organize entries (J8 step 4 from a single card):
  * tag it / add it to a group. Quiet icons — the entries stay secondary
- * to browsing the grid. */
+ * to browsing the grid. They sit above the card's open-details overlay
+ * (`relative z-20`), so both stay reachable on a card that opens the
+ * detail panel. */
 function CardOrganizeActions({
   entry,
   onTag,
@@ -1214,7 +1306,7 @@ function CardOrganizeActions({
   const { t } = useTranslation();
   const key = keyOf(entry);
   return (
-    <div className="flex items-center justify-end gap-0.5">
+    <div className="relative z-20 flex items-center justify-end gap-0.5">
       <AppButton
         variant="ghost"
         size="icon"
@@ -1251,6 +1343,7 @@ export const LibraryCard = memo(function LibraryCard({
   onToggle,
   onTag,
   onGroup,
+  onOpen,
 }: { entry: LibraryEntryDto } & OrganizableProps) {
   const { t } = useTranslation();
   const mode = modeKey(entry.mode);
@@ -1303,6 +1396,17 @@ export const LibraryCard = memo(function LibraryCard({
             {selected ? <CheckIcon className="size-3" /> : null}
           </span>
         </>
+      ) : onOpen ? (
+        // Outside the organize mode the whole card opens the detail panel
+        // (J8 step 2b); the two organize icons above the overlay stay
+        // their own targets.
+        <AppButton
+          variant="ghost"
+          className="absolute inset-0 z-10 h-auto w-auto rounded-lg p-0 hover:bg-accent/10"
+          aria-label={t("library.detail.open_entry", { title: entryTitle(entry) })}
+          onClick={() => onOpen(entry)}
+          data-detail-open={entry.work_id}
+        />
       ) : null}
     </div>
   );
@@ -1317,6 +1421,7 @@ export const LibraryRow = memo(function LibraryRow({
   onToggle,
   onTag,
   onGroup,
+  onOpen,
 }: { entry: LibraryEntryDto } & OrganizableProps) {
   const { t } = useTranslation();
   const mode = modeKey(entry.mode);
@@ -1325,7 +1430,7 @@ export const LibraryRow = memo(function LibraryRow({
   return (
     <div
       className={cn(
-        "bg-card text-card-foreground flex items-center gap-3 rounded-lg border p-2",
+        "bg-card text-card-foreground relative flex items-center gap-3 rounded-lg border p-2",
         selected && "border-primary ring-primary/40 ring-2",
       )}
       data-entry-platform={entry.platform}
@@ -1360,6 +1465,16 @@ export const LibraryRow = memo(function LibraryRow({
         <span className="text-muted-foreground text-xs">{entryDate(entry)}</span>
         {selecting ? null : <CardOrganizeActions entry={entry} onTag={onTag} onGroup={onGroup} />}
       </div>
+      {selecting || !onOpen ? null : (
+        // The row opens the detail panel as the card does (J8 step 2b).
+        <AppButton
+          variant="ghost"
+          className="absolute inset-0 z-10 h-auto w-auto rounded-lg p-0 hover:bg-accent/10"
+          aria-label={t("library.detail.open_entry", { title: entryTitle(entry) })}
+          onClick={() => onOpen(entry)}
+          data-detail-open={entry.work_id}
+        />
+      )}
     </div>
   );
 });

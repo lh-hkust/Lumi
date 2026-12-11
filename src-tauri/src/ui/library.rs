@@ -28,7 +28,7 @@ use base64::Engine as _;
 use tauri::Manager;
 
 use crate::storage::library::{
-    LibraryError, LibraryFacets, LibraryPage, LibraryQuery, LibraryStore,
+    LibraryEntryDetail, LibraryError, LibraryFacets, LibraryPage, LibraryQuery, LibraryStore,
 };
 use crate::ui::acquisition::CommandError;
 
@@ -127,6 +127,34 @@ pub async fn read_library_file<R: tauri::Runtime>(
         code: "disk_error".to_owned(),
         message: format!("the library file read task failed: {error}"),
     })?
+}
+
+/// The detail panel's data for one entry (T U.17b / FR-LB-12, J8 step
+/// 2b): the fresh browse projection plus each registered file's presence
+/// on disk — one entry, on demand; the panel never walks the library
+/// (FR-LB-12-N1: a thousand-entry library costs the same as a three-entry
+/// one). A key nothing is registered under answers the stable
+/// `entry_not_found` code — the panel's "no longer in the library"
+/// state, the same code the organize surface uses for the same fact.
+#[tauri::command]
+pub async fn library_entry_detail<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    platform: String,
+    work_id: String,
+) -> Result<LibraryEntryDetail, CommandError> {
+    let library = Arc::clone(app.state::<Arc<LibraryStore>>().inner());
+    let key = format!("{platform}/{work_id}");
+    tokio::task::spawn_blocking(move || library.entry_detail(&platform, &work_id))
+        .await
+        .map_err(|error| CommandError {
+            code: "disk_error".to_owned(),
+            message: format!("the library entry detail task failed: {error}"),
+        })?
+        .map_err(CommandError::from)?
+        .ok_or_else(|| CommandError {
+            code: "entry_not_found".to_owned(),
+            message: format!("no library entry is registered under {key}"),
+        })
 }
 
 /// The answer of [`read_library_file`]: the file's bytes, base64-coded.

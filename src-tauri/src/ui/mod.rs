@@ -30,11 +30,15 @@
 //! (`sync_window_theme` — `window_theme`, the title-bar/content
 //! coordination seam); T U.17a adds the library organize surface
 //! (`list_library_tags` / `list_library_groups` / the tag and group
-//! mutations / `query_library_keys` — `organize`).
+//! mutations / `query_library_keys` — `organize`); T U.17b adds the
+//! detail panel's on-demand read (`library_entry_detail` — `library`)
+//! and the library media URI scheme the panel's `<video>` reads through
+//! (`library_media`).
 
 pub mod account;
 pub mod acquisition;
 pub mod library;
+pub mod library_media;
 pub mod logging;
 pub mod organize;
 pub mod recovery;
