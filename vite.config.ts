@@ -3,6 +3,7 @@ import { fileURLToPath, URL } from "node:url";
 
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import { configDefaults } from "vitest/config";
 import { defineConfig } from "vite";
 
 // The about section's version (T U.15): `package.json`'s `version`,
@@ -44,5 +45,14 @@ export default defineConfig({
     // Vite 8 ships oxc instead of esbuild; esbuild would be an extra dep.
     minify: process.env.TAURI_ENV_DEBUG ? false : "oxc",
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
+  },
+  test: {
+    // Parallel git worktrees (`.worktrees/<task>/`) are full checkouts with
+    // their own `node_modules`; their test files reach this root's run only
+    // by accident — the `@` alias resolves against THIS checkout, so they
+    // import the wrong sources and fail spuriously. Each checkout runs its
+    // own check chain, so discovery here stays inside this checkout. The
+    // defaults are kept (overriding `exclude` replaces them, not appends).
+    exclude: ["**/.worktrees/**", ...configDefaults.exclude],
   },
 });
