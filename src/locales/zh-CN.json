@@ -158,7 +158,11 @@
       "open": "前往计划页"
     },
     "notifications": {
-      "description": "通知功能提供后，可在此设置任务完成提醒与登录失效提醒。"
+      "description": "收藏任务新增了作品、有作品未能完成，或账号登录失效时，通过系统通知告知你。",
+      "enabled": "系统通知",
+      "enabled_hint": "任务新增了作品、有作品未能完成，或账号登录失效时弹出系统通知。关闭后不再弹出；托盘图标上的新归档标记不受影响。",
+      "system_dnd": "遵从系统免打扰：系统处于勿扰、专注助手、全屏或演示状态时不弹出通知。",
+      "foreground": "你正在应用窗口内操作时，任务结果直接显示在页面中，不再另弹系统通知。"
     },
     "about": {
       "description": "桌面端社交平台作品收藏器——粘贴链接，跨平台采集并归档到本地收藏库。",
@@ -584,6 +588,27 @@
     "paste_and_collect": "粘贴并收藏",
     "pause_resume": "暂停/恢复全部",
     "quit": "退出"
+  },
+  "notifications": {
+    "run_completed": {
+      "title": "收藏完成",
+      "body": "新增 {{entries}} 条已归档"
+    },
+    "run_partial": {
+      "title": "收藏部分完成",
+      "body": "新增 {{entries}} 条已归档，{{uncompleted}} 条未完成"
+    },
+    "run_failed": {
+      "title": "收藏失败",
+      "body": "{{reason}}",
+      "body_items": "{{uncompleted}} 个作品未完成：{{reason}}"
+    },
+    "unknown_reason": "原因未知",
+    "session_expired": {
+      "title": "登录已失效",
+      "body": "有账号已退出登录，使用它的收藏任务会失败。请前往账号页重新登录。"
+    },
+    "tray_badge": "{{entries}} 条新归档"
   },
   "errors": {
     "network": "网络不可达，请检查网络或代理后重试",

@@ -7,6 +7,7 @@ import { useEffect } from "react";
 import { appButtonVariants } from "@/components/app/app-button";
 import { ErrorBoundary } from "@/components/error-boundary";
 import { createGlobalNavKeyDown } from "@/lib/global-nav-keys";
+import { onNotificationNavigate } from "@/lib/notifications";
 import { cn } from "@/lib/utils";
 
 // One-screen navigation: narrow left rail + main content area.
@@ -71,6 +72,22 @@ export function AppLayout() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [navigate, pathname]);
+
+  // T 4.2 (FR-SH-12-H1): a notification's action arrives as one shell
+  // event naming the page to show. Which payloads count as a route is the
+  // pure module's rule (table-tested there); this effect is only the
+  // subscription wiring. Without the bridge the subscription never opens —
+  // a browser preview has no notifications to act on.
+  useEffect(() => {
+    const promise = onNotificationNavigate((route) => navigate(route));
+    void promise.catch(() => undefined);
+    return () => {
+      void promise.then(
+        (unlisten) => unlisten(),
+        () => undefined,
+      );
+    };
+  }, [navigate]);
 
   return (
     <div className="flex h-screen">

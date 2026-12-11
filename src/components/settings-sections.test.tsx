@@ -12,16 +12,20 @@ import {
   ContentSectionView,
   DownloadSectionView,
   GuideSection,
+  NotificationsSectionView,
   type ContentSectionViewProps,
   type DownloadSectionViewProps,
+  type NotificationsSectionViewProps,
 } from "@/components/settings-sections";
 import {
   INITIAL_CONTENT_VALUES,
   INITIAL_DOWNLOAD_VALUES,
+  INITIAL_NOTIFICATION_VALUES,
   initialAppliedState,
   type AppliedState,
   type ContentValues,
   type DownloadValues,
+  type NotificationValues,
 } from "@/lib/settings-sections";
 import { SettingsPage } from "@/pages/settings-page";
 import { ThemeProvider } from "@/theme-provider";
@@ -334,11 +338,100 @@ describe("the about section (rendered)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// T 4.2 — the notifications section: the system-notification switch
+// ---------------------------------------------------------------------------
+
+/** One notifications-section state over the given values and settle outcome. */
+function notificationState(
+  values: Partial<NotificationValues> | null,
+  settle: Partial<Pick<AppliedState<NotificationValues>, "busy" | "loaded" | "error">> = {},
+): AppliedState<NotificationValues> {
+  return {
+    values:
+      values === null ? ({} as NotificationValues) : { ...INITIAL_NOTIFICATION_VALUES, ...values },
+    busy: false,
+    loaded: true,
+    error: null,
+    ...settle,
+  };
+}
+
+function notificationsView(state: AppliedState<NotificationValues>): string {
+  return render(
+    createElement(NotificationsSectionView, {
+      state,
+      onEnabled: NOOP,
+    } satisfies NotificationsSectionViewProps),
+  );
+}
+
+describe("the notifications section (T 4.2, FR-SH-12)", () => {
+  it("normal state: the switch is on by default, labelled, and interactive", () => {
+    const html = notificationsView(notificationState({}));
+
+    expect(html).toContain('data-settings-section="notifications"');
+    expect(html).toContain(zhCN.settings.sections.notifications);
+    expect(html).toContain(zhCN.settings.notifications.description);
+    const control = firstTag(html, /id="settings-notifications-enabled"/);
+    expect(control).toContain('aria-checked="true"');
+    expect(isDisabled(control)).toBe(false);
+    expect(html).toContain(zhCN.settings.notifications.enabled_hint);
+    expect(html).toContain(zhCN.settings.notifications.system_dnd);
+    expect(html).toContain(zhCN.settings.notifications.foreground);
+  });
+
+  it("the section tells the user that a sign-in expiry is notified too, in both languages", () => {
+    const html = notificationsView(notificationState({}));
+
+    // The Chinese phrase is escaped: this file stays inside the i18n gate.
+    expect(zhCN.settings.notifications.enabled_hint).toContain(
+      "\u8d26\u53f7\u767b\u5f55\u5931\u6548",
+    );
+    expect(enUS.settings.notifications.enabled_hint).toContain("sign-in expires");
+    expect(html).toContain(zhCN.settings.notifications.enabled_hint);
+  });
+
+  it("reflects the stored switch: off when the user turned notifications off", () => {
+    const html = notificationsView(notificationState({ enabled: false }));
+
+    expect(firstTag(html, /id="settings-notifications-enabled"/)).toContain('aria-checked="false"');
+  });
+
+  it("an in-flight edit disables the switch until the store answers", () => {
+    const html = notificationsView(notificationState({}, { busy: true }));
+
+    expect(isDisabled(firstTag(html, /id="settings-notifications-enabled"/))).toBe(true);
+  });
+
+  it("hostile state — a failed save reports the failure and shows the value in effect", () => {
+    const html = notificationsView(notificationState({ enabled: true }, { error: "save_failed" }));
+
+    expect(html).toContain('role="alert"');
+    expect(html).toContain(zhCN.settings.common.save_failed);
+    expect(firstTag(html, /id="settings-notifications-enabled"/)).toContain('aria-checked="true"');
+  });
+
+  it("hostile state — a state that lost its value renders a usable, unchecked control instead of crashing", () => {
+    const html = notificationsView(notificationState(null));
+
+    expect(html).toContain('data-settings-section="notifications"');
+    expect(firstTag(html, /id="settings-notifications-enabled"/)).toContain('aria-checked="false"');
+    expect(html).not.toContain("settings.notifications");
+  });
+
+  it("the page's notifications panel carries the switch", () => {
+    expect(render(createElement(SettingsPage), "/settings?section=notifications")).toContain(
+      'id="settings-notifications-enabled"',
+    );
+  });
+});
+
+// ---------------------------------------------------------------------------
 // U15-A3 — the sections without a settings surface: explanation only
 // ---------------------------------------------------------------------------
 
 describe("the guidance sections (U15-A3: no fake controls)", () => {
-  const guides = ["account", "schedules", "notifications"] as const;
+  const guides = ["account", "schedules"] as const;
 
   it.each(guides)(
     'the "%s" section renders its specific explanation and no interactive control',
@@ -361,7 +454,7 @@ describe("the guidance sections (U15-A3: no fake controls)", () => {
     );
   });
 
-  it("account and schedules link to the pages that own the concern; notifications has no page to go to", () => {
+  it("account and schedules link to the pages that own the concern", () => {
     const account = render(createElement(GuideSection, { id: "account" }));
     expect(account).toContain('href="/accounts"');
     expect(account).toContain(zhCN.settings.account.open);
@@ -369,11 +462,9 @@ describe("the guidance sections (U15-A3: no fake controls)", () => {
     const schedules = render(createElement(GuideSection, { id: "schedules" }));
     expect(schedules).toContain('href="/schedules"');
     expect(schedules).toContain(zhCN.settings.schedules.open);
-
-    expect(render(createElement(GuideSection, { id: "notifications" }))).not.toContain("<a ");
   });
 
-  it("every explanation is its own sentence — the three never share a generic note", () => {
+  it("every explanation is its own sentence — the guides never share a generic note", () => {
     const descriptions = guides.map((id) => zhCN.settings[id].description);
     expect(new Set(descriptions).size).toBe(guides.length);
   });

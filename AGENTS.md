@@ -77,6 +77,7 @@ The check chain is **8 steps** — every step must pass; any failure stops the c
 | 数据模型与存储 | [data-model.md](docs/explanation/data-model.md) |
 | 设计系统与 UI 原则 | [design-principles.md](docs/explanation/design-principles.md) |
 | 日志规范 | [logging-standards.md](docs/explanation/logging-standards.md) |
+| 系统通知设计 | [notifications.md](docs/explanation/notifications.md) |
 | 版本管理与发布流程 | [release-process.md](docs/explanation/release-process.md) |
 | 缺陷审查方法论 | [audit-methodology.md](docs/explanation/audit-methodology.md) |
 | 贡献规范（人类） | [CONTRIBUTING.md](CONTRIBUTING.md) → [contributing.zh-CN.md](docs/contributing/contributing.zh-CN.md) |

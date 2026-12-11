@@ -13,11 +13,13 @@ import {
   INITIAL_CLOSE_BEHAVIOR_VALUES,
   INITIAL_CONTENT_VALUES,
   INITIAL_DOWNLOAD_VALUES,
+  INITIAL_NOTIFICATION_VALUES,
   appliedReducer,
   applyCloseBehavior,
   applyConcurrency,
   applyContentSwitch,
   applyNamingTemplate,
+  applyNotificationsEnabled,
   applyQuality,
   applyRedownloadMissing,
   canTurnOffSwitch,
@@ -25,12 +27,14 @@ import {
   loadCloseBehaviorValues,
   loadContentValues,
   loadDownloadValues,
+  loadNotificationValues,
   qualityOptions,
   type AppliedState,
   type ApplyOutcome,
   type CloseBehaviorValues,
   type ContentValues,
   type DownloadValues,
+  type NotificationValues,
   type SettingsErrorCode,
 } from "@/lib/settings-sections";
 import {
@@ -66,7 +70,6 @@ const SECTION_ERROR_KEYS = {
 const GUIDE_LINKS = {
   account: { to: "/accounts", labelKey: "settings.account.open" },
   schedules: { to: "/schedules", labelKey: "settings.schedules.open" },
-  notifications: null,
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -513,6 +516,57 @@ export function CloseBehaviorField() {
       />
       <ApplyError error={state.error} />
     </SettingField>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The notifications section: the system-notification switch (T 4.2, FR-SH-12)
+// ---------------------------------------------------------------------------
+
+export interface NotificationsSectionViewProps {
+  state: AppliedState<NotificationValues>;
+  onEnabled: (value: boolean) => void;
+}
+
+/** The notifications section's rendered contract (presentational — the tests render it directly). */
+export function NotificationsSectionView({ state, onEnabled }: NotificationsSectionViewProps) {
+  const { t } = useTranslation();
+  const { values, busy, error } = state;
+
+  return (
+    <SectionCard section="notifications">
+      <h2 className="text-sm font-semibold">{t("settings.sections.notifications")}</h2>
+      <p className="text-sm text-muted-foreground">{t("settings.notifications.description")}</p>
+      <div className="flex flex-col gap-5 pt-1">
+        <SwitchField
+          id="settings-notifications-enabled"
+          label={t("settings.notifications.enabled")}
+          hint={t("settings.notifications.enabled_hint")}
+          // Strict on purpose: a state that lost its value (a drifted
+          // object) renders as off, never as a half-initialized control.
+          checked={values.enabled === true}
+          disabled={busy}
+          onCheckedChange={onEnabled}
+        />
+        <p className="text-xs text-muted-foreground">{t("settings.notifications.system_dnd")}</p>
+        <p className="text-xs text-muted-foreground">{t("settings.notifications.foreground")}</p>
+        <ApplyError error={error} />
+      </div>
+    </SectionCard>
+  );
+}
+
+/** The notifications section: the switch read on mount, every edit applied through the controller. */
+export function NotificationsSection() {
+  const [state, commit] = useAppliedSection(loadNotificationValues, INITIAL_NOTIFICATION_VALUES);
+  const values = state.values;
+  return (
+    <NotificationsSectionView
+      state={state}
+      onEnabled={(value) =>
+        void commit({ ...values, enabled: value }, applyNotificationsEnabled(values, value))
+      }
+    />
   );
 }
 

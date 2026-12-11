@@ -38,6 +38,11 @@
 //! the TSK-11 backoff ladder, and the TSK-12 platform circuit breaker —
 //! the engine's self-healing vocabulary, one home, no adapter ever
 //! learns about backoff.
+//!
+//! T 4.2 adds the `run_finished` domain event ([`RunFinished`]): the
+//! ledger and the cancel path announce the store's terminal record on the
+//! engine's channel ([`WorkEngine::subscribe_run_finished`]) — the payload
+//! the Shell's notification and tray-badge consumers decide on.
 
 pub mod error;
 pub mod listing;
@@ -56,7 +61,8 @@ pub use options::{
 };
 pub use preview::PreviewCard;
 pub use state::{
-    ParsedTargetDto, RunId, WorkEngine, WorkOutcome, WorkRun, WorkRunSnapshot, WorkStatus,
+    ParsedTargetDto, RunFinished, RunId, WorkEngine, WorkOutcome, WorkRun, WorkRunSnapshot,
+    WorkStatus,
 };
 pub use task::{
     FollowingAuthorSelection, FollowingPage, ItemId, ItemRecord, ItemState, ListTaskStart,

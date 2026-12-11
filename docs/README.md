@@ -26,6 +26,7 @@
 | 理解数据模型与三层存储 | [原理：数据模型与存储](explanation/data-model.md) |
 | 理解设计系统与 UI 原则 | [原理：设计系统与 UI 原则](explanation/design-principles.md) |
 | 理解缺陷审查方法论 | [原理：缺陷审查方法论](explanation/audit-methodology.md) |
+| 新增一条系统通知 | [原理：系统通知设计](explanation/notifications.md) |
 | 新增一个平台插件 | 操作指南：新增平台插件（待编写） |
 | 查 IPC 命令接口 | 参考：IPC 命令（待编写） |
 | 查签名配置 | 参考：签名配置（待编写） |

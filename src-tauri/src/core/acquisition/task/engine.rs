@@ -53,7 +53,7 @@ use std::sync::{Arc, Mutex};
 use crate::core::acquisition::error::PipelineError;
 use crate::core::acquisition::options::DownloadOptions;
 use crate::core::acquisition::pipeline::SingleWorkPipeline;
-use crate::core::acquisition::state::{RunId, WorkEngine};
+use crate::core::acquisition::state::{RunFinished, RunHub, RunId, WorkEngine};
 use crate::platform::contract::{ParsedTarget, TargetKind, TargetRef, WorkId};
 
 use super::model::{
@@ -156,6 +156,9 @@ pub(crate) struct RunLedger {
     store: Arc<TaskModelStore>,
     task_id: TaskId,
     run_id: RunId,
+    /// The engine's event hub: every store-backed terminal this ledger
+    /// lands is announced as a `run_finished` domain event (T 4.2).
+    hub: Arc<RunHub>,
     /// The run's single-work item — set by discovery (the run path) or
     /// by construction (the retry path). A `Mutex` because the pipeline
     /// drives the ledger through `&self` across awaits (the slot is
@@ -166,11 +169,17 @@ pub(crate) struct RunLedger {
 
 impl RunLedger {
     /// A ledger for a fresh run (no item yet — discovery sets it).
-    pub(crate) fn new(store: Arc<TaskModelStore>, task_id: TaskId, run_id: RunId) -> Self {
+    pub(crate) fn new(
+        store: Arc<TaskModelStore>,
+        task_id: TaskId,
+        run_id: RunId,
+        hub: Arc<RunHub>,
+    ) -> Self {
         Self {
             store,
             task_id,
             run_id,
+            hub,
             item: Mutex::new(None),
         }
     }
@@ -182,11 +191,13 @@ impl RunLedger {
         task_id: TaskId,
         run_id: RunId,
         item: ItemId,
+        hub: Arc<RunHub>,
     ) -> Self {
         Self {
             store,
             task_id,
             run_id,
+            hub,
             item: Mutex::new(Some(item)),
         }
     }
@@ -209,7 +220,41 @@ impl RunLedger {
     /// `item_downloading` / `item_terminal` / `fail_run`) address that
     /// row, exactly the shape the retry path uses.
     pub(crate) fn item_ledger(&self, item: ItemId) -> RunLedger {
-        RunLedger::with_item(Arc::clone(&self.store), self.task_id, self.run_id, item)
+        RunLedger::with_item(
+            Arc::clone(&self.store),
+            self.task_id,
+            self.run_id,
+            item,
+            Arc::clone(&self.hub),
+        )
+    }
+
+    /// Announces a store-backed terminal as the `run_finished` domain
+    /// event (T 4.2). Called right after a gated terminal write succeeds —
+    /// the store rejects a second terminal for the same execution, so each
+    /// terminal is announced exactly once; a non-terminal record announces
+    /// nothing.
+    fn announce_finished(&self, run: &RunRecord) {
+        if let Some(event) = RunFinished::of(run) {
+            self.hub.announce_run_finished(event);
+        }
+    }
+
+    /// Closes the run through `finishing` into `terminal` with the failure
+    /// code — the store's gated judgment write — and announces the
+    /// terminal. Returns the record the store settled on.
+    async fn finish_in_store(
+        &self,
+        terminal: RunState,
+        failure_code: Option<&str>,
+    ) -> Result<RunRecord, TaskModelError> {
+        let store = Arc::clone(&self.store);
+        let run_id = self.run_id;
+        let failure_code = failure_code.map(str::to_owned);
+        let run =
+            blocking(move || store.finish_run(run_id, terminal, failure_code.as_deref())).await?;
+        self.announce_finished(&run);
+        Ok(run)
     }
 
     /// Discovers one work as the run's item (`pending`), idempotently —
@@ -236,10 +281,7 @@ impl RunLedger {
     /// freeze). A run with zero items reaches the same terminal through
     /// the same edge.
     pub(crate) async fn fail_run_level(&self, code: &str) -> Result<RunState, TaskModelError> {
-        let store = Arc::clone(&self.store);
-        let run_id = self.run_id;
-        let code = code.to_owned();
-        blocking(move || store.finish_run(run_id, RunState::Failed, Some(&code)))
+        self.finish_in_store(RunState::Failed, Some(code))
             .await
             .map(|run| run.state)
     }
@@ -397,10 +439,7 @@ impl RunLedger {
         {
             // Run-level block: no item was discovered (the parse or the
             // single-work gate failed).
-            let store = Arc::clone(&self.store);
-            let run_id = self.run_id;
-            let code = code.to_owned();
-            blocking(move || store.finish_run(run_id, RunState::Failed, Some(&code))).await?;
+            self.finish_in_store(RunState::Failed, Some(code)).await?;
             return Ok(Some(RunState::Failed));
         }
         let item = self.item_id()?;
@@ -421,7 +460,7 @@ impl RunLedger {
     pub(crate) async fn finish_run_if_ready(&self) -> Result<Option<RunState>, TaskModelError> {
         let store = Arc::clone(&self.store);
         let run_id = self.run_id;
-        blocking(move || {
+        let finished = blocking(move || {
             let run = store.run(run_id)?;
             if run.state != RunState::Running {
                 return Ok(None);
@@ -435,10 +474,19 @@ impl RunLedger {
                 .iter()
                 .find(|item| matches!(item.state, ItemState::Failed | ItemState::Rejected))
                 .and_then(|item| item.failure_code.clone());
-            store.finish_run(run_id, terminal, failure_code.as_deref())?;
-            Ok(Some(terminal))
+            let run = store.finish_run(run_id, terminal, failure_code.as_deref())?;
+            Ok(Some(run))
         })
-        .await
+        .await?;
+        // The judgment landed: the settled record (statistics refreshed) is
+        // the `run_finished` payload (T 4.2).
+        match finished {
+            Some(run) => {
+                self.announce_finished(&run);
+                Ok(Some(run.state))
+            }
+            None => Ok(None),
+        }
     }
 }
 
@@ -1191,7 +1239,7 @@ impl WorkEngine {
     /// cancel in this task.
     pub async fn cancel_run(&self, run_id: RunId) -> Result<(), TaskModelError> {
         let store = Arc::clone(&self.tasks);
-        blocking(move || store.transition_run(run_id, RunState::Cancelled)).await?;
+        let run = blocking(move || store.transition_run(run_id, RunState::Cancelled)).await?;
         if let Ok(flags) = self.cancels.lock() {
             if let Some(flag) = flags.get(&run_id) {
                 flag.store(true, Ordering::Relaxed);
@@ -1199,6 +1247,11 @@ impl WorkEngine {
         }
         self.hub
             .fail(run_id, PipelineError::Cancelled.code().to_owned());
+        // The user's cancel is a terminal too: the Shell's consumers see it
+        // and answer the three questions with "no" for it (T 4.2).
+        if let Some(event) = RunFinished::of(&run) {
+            self.hub.announce_run_finished(event);
+        }
         Ok(())
     }
 
@@ -1300,7 +1353,12 @@ impl WorkEngine {
             library: Arc::clone(&self.library),
             throttle: Arc::clone(&self.throttle),
             options,
-            ledger: RunLedger::new(Arc::clone(&self.tasks), task_id, run_id),
+            ledger: RunLedger::new(
+                Arc::clone(&self.tasks),
+                task_id,
+                run_id,
+                Arc::clone(&self.hub),
+            ),
             cancel,
             redownload_missing,
             // The run-head pipeline's mode: the single-work journey's
@@ -1372,7 +1430,13 @@ impl WorkEngine {
             library: Arc::clone(&self.library),
             throttle: Arc::clone(&self.throttle),
             options,
-            ledger: RunLedger::with_item(Arc::clone(&self.tasks), task_id, run_id, item_id),
+            ledger: RunLedger::with_item(
+                Arc::clone(&self.tasks),
+                task_id,
+                run_id,
+                item_id,
+                Arc::clone(&self.hub),
+            ),
             cancel,
             redownload_missing: false,
             mode: crate::core::acquisition::pipeline::list_mode_of(kind),

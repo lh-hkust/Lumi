@@ -45,8 +45,9 @@ use crate::app::shutdown;
 use crate::app::single_instance;
 use crate::storage::settings::SettingsStore;
 
-/// Tray icon id — also the lookup key for later menu/icon updates.
-const TRAY_ID: &str = "lumicatch-tray";
+/// Tray icon id — also the lookup key for later menu/icon updates (the
+/// badge paints through it: `super::tray_badge`).
+pub(crate) const TRAY_ID: &str = "lumicatch-tray";
 
 /// Menu item ids — stable identifiers the event dispatch matches on.
 const MENU_ID_OPEN_MAIN: &str = "open-main";
@@ -64,13 +65,14 @@ pub(crate) const CLOSE_BEHAVIOR_KEY: &str = "shell.close_behavior";
 const UI_LANGUAGE_KEY: &str = "ui.language";
 
 /// Default tray language: zh-CN, the locale README's default and fallback.
-const DEFAULT_LANGUAGE: &str = "zh-CN";
+pub(crate) const DEFAULT_LANGUAGE: &str = "zh-CN";
 
 /// Embedded locale documents — the SAME files the frontend bundles, so
 /// tray copy and UI copy can never drift apart. Path anchor: moving
 /// `src/locales/` without updating these include paths fails the build.
-const ZH_CN_LOCALE_JSON: &str = include_str!("../../../src/locales/zh-CN.json");
-const EN_US_LOCALE_JSON: &str = include_str!("../../../src/locales/en-US.json");
+/// Shared with `super::notification`, whose copy is also read Rust-side.
+pub(crate) const ZH_CN_LOCALE_JSON: &str = include_str!("../../../src/locales/zh-CN.json");
+pub(crate) const EN_US_LOCALE_JSON: &str = include_str!("../../../src/locales/en-US.json");
 
 /// The tray menu labels (and tooltip) for one language.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +85,20 @@ struct TrayTexts {
     app_title: String,
 }
 
+/// The embedded locale document for a resolved language.
+pub(crate) fn locale_document(language: &str) -> &'static str {
+    match language {
+        "en-US" => EN_US_LOCALE_JSON,
+        _ => ZH_CN_LOCALE_JSON,
+    }
+}
+
+/// Parses the embedded locale document for a resolved language.
+pub(crate) fn document(language: &'static str) -> serde_json::Value {
+    serde_json::from_str(locale_document(language))
+        .expect("the embedded locale documents parse; the tray tests pin both")
+}
+
 /// Resolves the tray texts for a settings language value.
 ///
 /// `zh-CN`/`en-US` load their document; any other value (including the
@@ -91,11 +107,7 @@ struct TrayTexts {
 /// embedded document fails to parse or misses a key — impossible while
 /// the tests pin both invariants; callers log and degrade loudly.
 fn tray_texts_for(language: &str) -> Result<TrayTexts, String> {
-    let source = match language {
-        "en-US" => EN_US_LOCALE_JSON,
-        _ => ZH_CN_LOCALE_JSON,
-    };
-    let document: serde_json::Value = serde_json::from_str(source)
+    let document: serde_json::Value = serde_json::from_str(locale_document(language))
         .map_err(|error| format!("the embedded locale document did not parse: {error}"))?;
     tray_texts_from(&document)
 }
@@ -112,7 +124,7 @@ fn tray_texts_from(document: &serde_json::Value) -> Result<TrayTexts, String> {
 }
 
 /// Reads one dotted key ("tray.quit") as a string from a locale document.
-fn text_from(document: &serde_json::Value, dotted_key: &str) -> Result<String, String> {
+pub(crate) fn text_from(document: &serde_json::Value, dotted_key: &str) -> Result<String, String> {
     dotted_key
         .split('.')
         .try_fold(document, |node, segment| node.get(segment))
@@ -125,7 +137,7 @@ fn text_from(document: &serde_json::Value, dotted_key: &str) -> Result<String, S
 ///
 /// Unknown values degrade to zh-CN with a `warn!` — degraded behavior is
 /// logged, never silent — and a never-set key simply means the default.
-fn resolve_language(stored: Option<&str>) -> &'static str {
+pub(crate) fn resolve_language(stored: Option<&str>) -> &'static str {
     match stored {
         Some("zh-CN") => "zh-CN",
         Some("en-US") => "en-US",
@@ -463,7 +475,7 @@ pub(crate) async fn refresh_menu<R: Runtime>(app: &AppHandle<R>) -> Result<(), S
 
 /// Reads `ui.language` through the blocking pool (IPC context — the same
 /// discipline as the settings commands), degraded like the startup read.
-async fn read_language<R: Runtime>(app: &AppHandle<R>) -> Result<&'static str, String> {
+pub(crate) async fn read_language<R: Runtime>(app: &AppHandle<R>) -> Result<&'static str, String> {
     let app = app.clone();
     let stored = tauri::async_runtime::spawn_blocking(move || {
         let store = app

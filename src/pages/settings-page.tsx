@@ -11,6 +11,7 @@ import {
   ContentSection,
   DownloadSection,
   GuideSection,
+  NotificationsSection,
   SectionCard,
   SettingField,
 } from "@/components/settings-sections";
@@ -294,11 +295,14 @@ export function SettingsPage() {
             <DownloadSection />
           ) : section === "content" ? (
             <ContentSection />
+          ) : section === "notifications" ? (
+            <NotificationsSection />
           ) : section === "about" ? (
             <AboutSection />
           ) : (
-            // The remaining three are the guidance sections (content has
-            // its own branch above; the compiler keeps this exhaustive).
+            // The remaining two are the guidance sections (content and
+            // notifications have their own branches above; the compiler
+            // keeps this exhaustive).
             <GuideSection id={section} />
           )}
         </div>

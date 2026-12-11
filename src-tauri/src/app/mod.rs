@@ -13,10 +13,12 @@
 #[cfg(debug_assertions)]
 pub mod fixture;
 pub mod logging;
+pub mod notification;
 pub mod shutdown;
 pub mod single_instance;
 pub mod startup;
 pub mod tray;
+pub mod tray_badge;
 
 use std::sync::Arc;
 
@@ -114,6 +116,11 @@ pub fn run() {
         // Single-instance must be the FIRST registered plugin so a second
         // launch exits before other plugins initialize (FR-SH-13).
         .plugin(single_instance::plugin())
+        // T 4.2 (FR-SH-12): the system notification channel. Registered
+        // for its Rust-side API only (`NotificationExt`, driven by
+        // `notification::dispatch`); the frontend never calls the plugin's
+        // commands, so no capability grants them.
+        .plugin(tauri_plugin_notification::init())
         // Fixed init order inside setup: logging → config → tray (see
         // startup.rs), then settings-driven logging tuning, then the
         // acquisition engine (T 1.8), then the account login surface
@@ -217,6 +224,11 @@ pub fn run() {
 /// ([`SchedulerHandle::mark_startup_complete`]).
 fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     startup::run_startup_sequence(app.handle())?;
+    // T 4.2 (FR-SH-12): the notification channel and the tray badge's
+    // state — installed before the engine exists, so the very first
+    // `run_finished` already finds them.
+    notification::init(app.handle());
+    app.manage(tray_badge::TrayBadge::default());
     // T 3.4's assembly order: the engine is built first (its session
     // source starts as the shared slot below), the account service
     // second — and `init_account_state` fills the slot plus swaps the
@@ -353,6 +365,10 @@ fn init_engine_state(
     let tasks = Arc::new(crate::core::acquisition::TaskModelStore::new(
         crate::storage::database::Database::open(&db_path)?,
     ));
+    // T 4.2 (FB-06): the task table is managed state as well — the
+    // notification module reads a run's account binding from it when a
+    // run fails on an expired sign-in. The engine keeps its own clone.
+    app.manage(Arc::clone(&tasks));
 
     let mut registry = crate::platform::AdapterRegistry::new();
     // T U.19 (方案一 §3): the bridge profile book — the hidden window's
@@ -577,6 +593,7 @@ fn init_engine_state(
 
     spawn_progress_forwarder(handle.clone(), Arc::clone(&engine));
     spawn_entry_forwarder(handle.clone(), Arc::clone(&engine));
+    spawn_run_finished_forwarder(handle.clone(), Arc::clone(&engine));
     let engine_for_scheduler = Arc::clone(&engine);
     app.manage(engine);
 
@@ -834,11 +851,50 @@ fn spawn_entry_forwarder<R: Runtime>(
     });
 }
 
+/// Relays the engine's `run_finished` domain events into the Shell's
+/// notification handling (T 4.2 / FR-SH-12): one task per event, running
+/// [`notification::handle_run_finished`] — the tray badge update and the
+/// system notification decision — off the engine's executor.
+///
+/// Broadcast semantics differ from the progress relay on purpose: a
+/// consumer that falls behind on progress merely skips snapshots, but a
+/// skipped terminal is a notification the user never gets. The channel is
+/// therefore deep enough for a stall across many simultaneous terminals,
+/// and a lag that still happens is logged with the number of events it
+/// cost — never silent.
+fn spawn_run_finished_forwarder<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    engine: Arc<crate::core::acquisition::WorkEngine>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let mut events = engine.subscribe_run_finished();
+        loop {
+            match events.recv().await {
+                Ok(event) => notification::dispatch::handle_run_finished(&app, event).await,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(
+                        skipped,
+                        "run_finished events were dropped: the notification consumer fell behind"
+                    );
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 /// Relays the account context's `session_expired` domain events into
 /// `session_expired` Tauri events (the domain event table §3's spelling;
 /// T 3.3 / ACC-02) — the single bridge between the maintenance lane and
-/// the Shell's two reminder surfaces (账号页 badge + 任务行 marker), the
-/// same forwarder pattern `run_progress` / `library_entry_created` ride.
+/// the Shell's two in-app reminder surfaces (账号页 badge + 任务行
+/// marker), the same forwarder pattern `run_progress` /
+/// `library_entry_created` ride.
+///
+/// Since T 4.2 (FR-SH-12-A2, FB-06) the bridge has a second customer: the
+/// system notification. Each event is converted into the notification
+/// module's own `SessionExpired` and handed to it — the conversion lives
+/// here because the notification module takes no type from the account
+/// context. The module sends at most one notification per event.
 ///
 /// Broadcast semantics mirror the other relays: a consumer falling
 /// behind skips the missed payloads (the surfaces re-query the account
@@ -859,6 +915,14 @@ pub fn spawn_session_expired_forwarder<R: Runtime>(
             match events.recv().await {
                 Ok(payload) => {
                     let _ = app.emit("session_expired", &payload);
+                    notification::session::handle_session_expired(
+                        &app,
+                        &notification::session::SessionExpired {
+                            account_id: payload.account_id,
+                            platform: payload.platform,
+                        },
+                    )
+                    .await;
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -937,6 +1001,15 @@ fn route_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::Wind
         return;
     }
     if window.label() != single_instance::MAIN_WINDOW_LABEL {
+        return;
+    }
+    // T 4.2: the user is looking at the main window — whatever the tray
+    // badge counted as unseen is seen now.
+    if let tauri::WindowEvent::Focused(true) = event {
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn(async move {
+            tray_badge::clear(&app).await;
+        });
         return;
     }
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {

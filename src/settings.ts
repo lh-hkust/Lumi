@@ -231,3 +231,48 @@ export async function getLibraryDirectory(): Promise<string | null> {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// The system-notification switch (T 4.2, FR-SH-12)
+// ---------------------------------------------------------------------------
+
+/**
+ * Settings-table key holding whether system notifications are on — read by
+ * the shell (`app::notification` in Rust) every time a run finishes, so a
+ * plain write takes effect without a restart.
+ */
+export const NOTIFICATIONS_ENABLED_KEY = "notifications.enabled";
+
+/** The documented default: system notifications are on until the user turns them off. */
+export const DEFAULT_NOTIFICATIONS_ENABLED = true;
+
+/** The value in effect for a stored row: an unset value — or anything that is not a boolean (a drifted row) — means the default. */
+export function effectiveNotificationsEnabled(stored: unknown): boolean {
+  return typeof stored === "boolean" ? stored : DEFAULT_NOTIFICATIONS_ENABLED;
+}
+
+/**
+ * Reads the switch as the value in effect. Never rejects: without the
+ * bridge, or on an unreadable row (corrupted text — the typed command
+ * rejects it loudly; a drifted answer that is not a boolean), the answer
+ * is the default, which is also what the shell falls back to.
+ */
+export async function getNotificationsEnabled(): Promise<boolean> {
+  if (!hasTauriBridge()) return DEFAULT_NOTIFICATIONS_ENABLED;
+  try {
+    return effectiveNotificationsEnabled(
+      await invoke<unknown>("get_setting_bool", { key: NOTIFICATIONS_ENABLED_KEY }),
+    );
+  } catch (error) {
+    console.warn("settings: could not read the notification switch, keeping the default", error);
+    return DEFAULT_NOTIFICATIONS_ENABLED;
+  }
+}
+
+/**
+ * Persists the switch. Rejects when the write does not land — the
+ * notifications section reverts the switch and reports the failure.
+ */
+export async function setNotificationsEnabled(value: boolean): Promise<void> {
+  await invoke("set_setting_bool", { key: NOTIFICATIONS_ENABLED_KEY, value });
+}

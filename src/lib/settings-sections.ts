@@ -44,9 +44,11 @@ import {
   getCloseBehavior,
   getConcurrencyLimit,
   getLibraryDirectory,
+  getNotificationsEnabled,
   isValidConcurrency,
   setCloseBehavior,
   setConcurrencyLimit,
+  setNotificationsEnabled,
   type CloseBehavior,
 } from "@/settings";
 
@@ -103,6 +105,11 @@ export interface CloseBehaviorValues {
   closeBehavior: CloseBehavior;
 }
 
+/** The notifications section's value (FR-SH-12): whether system notifications are on. */
+export interface NotificationValues {
+  enabled: boolean;
+}
+
 /** The download section's values before anything was read (controls stay disabled until loaded). */
 export const INITIAL_DOWNLOAD_VALUES: DownloadValues = {
   concurrency: DEFAULT_CONCURRENCY,
@@ -123,6 +130,11 @@ export const INITIAL_CONTENT_VALUES: ContentValues = {
 /** The general section's close-behavior value before anything was read. */
 export const INITIAL_CLOSE_BEHAVIOR_VALUES: CloseBehaviorValues = {
   closeBehavior: DEFAULT_CLOSE_BEHAVIOR,
+};
+
+/** The notifications section's value before anything was read. */
+export const INITIAL_NOTIFICATION_VALUES: NotificationValues = {
+  enabled: true,
 };
 
 // ---------------------------------------------------------------------------
@@ -167,6 +179,11 @@ export async function loadContentValues(): Promise<ContentValues> {
 /** Reads the general section's close behavior as the value in effect (never rejects). */
 export async function loadCloseBehaviorValues(): Promise<CloseBehaviorValues> {
   return { closeBehavior: await getCloseBehavior() };
+}
+
+/** Reads the notifications section's switch as the value in effect (never rejects). */
+export async function loadNotificationValues(): Promise<NotificationValues> {
+  return { enabled: await getNotificationsEnabled() };
 }
 
 // ---------------------------------------------------------------------------
@@ -353,6 +370,31 @@ export async function applyCloseBehavior(
   return inEffect === value
     ? { ok: true, values: { closeBehavior: inEffect } }
     : { ok: false, values: { ...current, closeBehavior: inEffect }, error: "save_failed" };
+}
+
+// ---------------------------------------------------------------------------
+// Applies — the notifications section
+// ---------------------------------------------------------------------------
+
+/**
+ * Flips the system-notification switch (FR-SH-12). The shell reads the row
+ * whenever a run finishes, so the stored value is the behavior; it is read
+ * back and must equal the request.
+ */
+export async function applyNotificationsEnabled(
+  current: NotificationValues,
+  value: boolean,
+): Promise<ApplyOutcome<NotificationValues>> {
+  try {
+    await setNotificationsEnabled(value);
+  } catch (error) {
+    console.warn("settings-sections: the notification switch could not be saved", error);
+    return { ok: false, values: current, error: "save_failed" };
+  }
+  const inEffect = await getNotificationsEnabled();
+  return inEffect === value
+    ? { ok: true, values: { enabled: inEffect } }
+    : { ok: false, values: { ...current, enabled: inEffect }, error: "save_failed" };
 }
 
 // ---------------------------------------------------------------------------

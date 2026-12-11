@@ -5,11 +5,13 @@ import {
   INITIAL_CLOSE_BEHAVIOR_VALUES,
   INITIAL_CONTENT_VALUES,
   INITIAL_DOWNLOAD_VALUES,
+  INITIAL_NOTIFICATION_VALUES,
   appliedReducer,
   applyCloseBehavior,
   applyConcurrency,
   applyContentSwitch,
   applyNamingTemplate,
+  applyNotificationsEnabled,
   applyQuality,
   applyRedownloadMissing,
   canTurnOffSwitch,
@@ -17,6 +19,7 @@ import {
   loadCloseBehaviorValues,
   loadContentValues,
   loadDownloadValues,
+  loadNotificationValues,
   noContentSelected,
   qualityOptions,
   type ContentValues,
@@ -496,6 +499,61 @@ describe("applyCloseBehavior (FR-SH-02)", () => {
 
     expect(outcome).toMatchObject({ ok: false, error: "save_failed" });
     expect(outcome).toEqual({ ok: false, values: { closeBehavior: "hide" }, error: "save_failed" });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The notifications section (T 4.2, FR-SH-12)
+// ---------------------------------------------------------------------------
+
+describe("the notifications section's switch (FR-SH-12)", () => {
+  it("reads the stored switch, and the documented default (on) while it is unset", async () => {
+    await expect(loadNotificationValues()).resolves.toEqual({ enabled: true });
+    store.rows.set("notifications.enabled", "0");
+    await expect(loadNotificationValues()).resolves.toEqual({ enabled: false });
+    expect(calls()).toEqual([
+      ["get_setting_bool", { key: "notifications.enabled" }],
+      ["get_setting_bool", { key: "notifications.enabled" }],
+    ]);
+  });
+
+  it("persists the switch and reads back the value the shell will read at the next run terminal", async () => {
+    const outcome = await applyNotificationsEnabled(INITIAL_NOTIFICATION_VALUES, false);
+
+    expect(outcome).toEqual({ ok: true, values: { enabled: false } });
+    expect(calls()).toEqual([
+      ["set_setting_bool", { key: "notifications.enabled", value: false }],
+      ["get_setting_bool", { key: "notifications.enabled" }],
+    ]);
+  });
+
+  it("a rejected write keeps the switch where it was, with the failure code", async () => {
+    store.failWrites = true;
+
+    await expect(applyNotificationsEnabled(INITIAL_NOTIFICATION_VALUES, false)).resolves.toEqual({
+      ok: false,
+      values: { enabled: true },
+      error: "save_failed",
+    });
+  });
+
+  it("a write that did not land reverts to the stored switch", async () => {
+    store.rows.set("notifications.enabled", "0");
+    store.dropWrites = true;
+
+    await expect(applyNotificationsEnabled({ enabled: false }, true)).resolves.toEqual({
+      ok: false,
+      values: { enabled: false },
+      error: "save_failed",
+    });
+  });
+
+  it("hostile answers degrade to the default: a rejected read, and a row that is not a boolean", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("the settings storage task could not run"));
+    await expect(loadNotificationValues()).resolves.toEqual({ enabled: true });
+
+    vi.mocked(invoke).mockResolvedValueOnce("yes" as never);
+    await expect(loadNotificationValues()).resolves.toEqual({ enabled: true });
   });
 });
 

@@ -50,7 +50,7 @@ use tokio::sync::broadcast;
 
 use crate::core::acquisition::error::{DiskError, PipelineError};
 use crate::core::acquisition::options::{DownloadOptions, OptionsSource};
-use crate::core::acquisition::task::TaskModelStore;
+use crate::core::acquisition::task::{RunRecord, RunState, RunStats, TaskId, TaskModelStore};
 use crate::core::acquisition::throttle::{
     validate_concurrency, ConcurrencyGate, InvalidConcurrency, PlatformBreakers,
     DEFAULT_CONCURRENCY,
@@ -78,6 +78,12 @@ const EVENT_CHANNEL_CAPACITY: usize = 256;
 /// correct behavior is to skip and re-query SQLite anyway (see the
 /// engine wiring's forwarder).
 const ENTRY_CHANNEL_CAPACITY: usize = 64;
+
+/// The `run_finished` announcements' channel capacity. One event per run
+/// terminal — rare by nature — so the depth only needs to cover a consumer
+/// that stalls across many simultaneous terminals; a consumer that still
+/// falls behind receives `Lagged` (the notification forwarder logs it).
+const FINISHED_CHANNEL_CAPACITY: usize = 64;
 
 // ---------------------------------------------------------------------------
 // The session source's wiring default (T 3.4)
@@ -343,6 +349,58 @@ pub struct LibraryEntryCreated {
 }
 
 // ---------------------------------------------------------------------------
+// The run-finished event (T 4.2)
+// ---------------------------------------------------------------------------
+
+/// The `run_finished` domain event's payload (domain events §3: run_id,
+/// 终态, 统计) — the run's durable terminal facts, announced once when a
+/// run reaches a judged terminal through a live execution path.
+///
+/// The payload is the store's own record ([`RunRecord`]), not a projection
+/// of the hub: the terminal judgment and the statistics refresh land in the
+/// same store write, so a subscriber reads exactly what the task center
+/// will show for the run. `Cancelled` is a terminal too (the user's own
+/// action) — subscribers decide what it means for them; the notification
+/// policy answers the three questions with "no" for it.
+///
+/// The startup crash sweep (TSK-17) closes zombie runs without an
+/// announcement on purpose: no live execution reached that terminal, and
+/// the sweep runs before any subscriber exists.
+///
+/// ASSUMPTION (T 4.2): a swept run therefore raises no "run interrupted"
+/// notification. The user did not watch that run end, the app was not
+/// running when it died, and the task center shows the interrupted row
+/// with its retry entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunFinished {
+    /// The run that reached its terminal.
+    pub run_id: RunId,
+    /// The task the run belongs to.
+    pub task_id: TaskId,
+    /// The terminal state (one of the four terminal states of §3.2).
+    pub state: RunState,
+    /// The failure reason (an `errors.<code>` code) for failed/partial runs.
+    pub failure_code: Option<String>,
+    /// The statistics snapshot at the terminal.
+    pub stats: RunStats,
+}
+
+impl RunFinished {
+    /// Projects a run record into the event payload; `None` for a record
+    /// that is not terminal — a finished event can only describe a run
+    /// that actually finished.
+    pub fn of(run: &RunRecord) -> Option<Self> {
+        run.state.is_terminal().then(|| Self {
+            run_id: run.id,
+            task_id: run.task_id,
+            state: run.state,
+            failure_code: run.failure_code.clone(),
+            stats: run.stats,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The run table + event hub
 // ---------------------------------------------------------------------------
 
@@ -354,6 +412,8 @@ pub(crate) struct RunHub {
     events: broadcast::Sender<WorkRunSnapshot>,
     /// The `library_entry_created` announcements (T 2.8).
     entries: broadcast::Sender<LibraryEntryCreated>,
+    /// The `run_finished` announcements (T 4.2).
+    finished: broadcast::Sender<RunFinished>,
 }
 
 struct RunTable {
@@ -367,6 +427,7 @@ impl RunHub {
     pub(crate) fn new() -> Self {
         let (events, _) = broadcast::channel(EVENT_CHANNEL_CAPACITY);
         let (entries, _) = broadcast::channel(ENTRY_CHANNEL_CAPACITY);
+        let (finished, _) = broadcast::channel(FINISHED_CHANNEL_CAPACITY);
         Self {
             inner: Mutex::new(RunTable {
                 runs: HashMap::new(),
@@ -374,6 +435,7 @@ impl RunHub {
             }),
             events,
             entries,
+            finished,
         }
     }
 
@@ -387,6 +449,18 @@ impl RunHub {
     /// app wiring forwards into the Tauri event of the same name.
     pub fn subscribe_entries(&self) -> broadcast::Receiver<LibraryEntryCreated> {
         self.entries.subscribe()
+    }
+
+    /// Subscribes to the `run_finished` domain events (T 4.2) — the
+    /// channel the Shell's notification and tray-badge consumers read.
+    pub fn subscribe_run_finished(&self) -> broadcast::Receiver<RunFinished> {
+        self.finished.subscribe()
+    }
+
+    /// Announces one finished run — sent by the ledger and the cancel path
+    /// at the store-backed terminal transitions, exactly once per terminal.
+    pub(crate) fn announce_run_finished(&self, event: RunFinished) {
+        let _ = self.finished.send(event);
     }
 
     /// Announces one created library entry — sent by the pipeline at
@@ -655,6 +729,13 @@ impl WorkEngine {
     /// Tauri events — T 2.8's library auto-refresh feed).
     pub fn subscribe_library_entries(&self) -> broadcast::Receiver<LibraryEntryCreated> {
         self.hub.subscribe_entries()
+    }
+
+    /// Subscribes to the `run_finished` domain events (T 4.2): one per run
+    /// that reaches a terminal through a live execution path, carrying the
+    /// store's terminal facts (state, failure code, statistics).
+    pub fn subscribe_run_finished(&self) -> broadcast::Receiver<RunFinished> {
+        self.hub.subscribe_run_finished()
     }
 
     /// The configured library root — the base the IPC layer resolves

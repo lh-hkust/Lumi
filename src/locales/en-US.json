@@ -158,7 +158,11 @@
       "open": "Open Schedules"
     },
     "notifications": {
-      "description": "Once notifications are available, task-completed and sign-in-expired alerts can be set here."
+      "description": "Be told through system notifications when a collect task archives new works, leaves works uncompleted, or an account's sign-in expires.",
+      "enabled": "System notifications",
+      "enabled_hint": "Show a system notification when a task archives new works, leaves works uncompleted, or an account's sign-in expires. Off means none; the tray icon's new-archive mark is unaffected.",
+      "system_dnd": "Follows the system's do-not-disturb: no notifications while it is on, or during full-screen and presentation states.",
+      "foreground": "While you are working in the app window, results appear on the page itself and no system notification is shown."
     },
     "about": {
       "description": "A desktop collector for social platform works — paste a link and the work is captured and archived to your local library.",
@@ -584,6 +588,27 @@
     "paste_and_collect": "Paste & Collect",
     "pause_resume": "Pause / Resume All",
     "quit": "Quit"
+  },
+  "notifications": {
+    "run_completed": {
+      "title": "Collecting finished",
+      "body": "{{entries}} new works archived"
+    },
+    "run_partial": {
+      "title": "Partially collected",
+      "body": "{{entries}} new works archived, {{uncompleted}} not completed"
+    },
+    "run_failed": {
+      "title": "Collecting failed",
+      "body": "{{reason}}",
+      "body_items": "{{uncompleted}} works not completed: {{reason}}"
+    },
+    "unknown_reason": "Unknown reason",
+    "session_expired": {
+      "title": "Sign-in expired",
+      "body": "An account has signed out and its collecting tasks will fail. Go to Accounts to sign in again."
+    },
+    "tray_badge": "{{entries}} new archived"
   },
   "errors": {
     "network": "The network is unreachable. Check the network or proxy and retry.",
