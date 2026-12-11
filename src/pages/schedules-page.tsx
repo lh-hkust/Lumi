@@ -4,6 +4,7 @@ import { useNavigate } from "react-router";
 import { LoaderCircleIcon, PlusIcon } from "lucide-react";
 
 import { AppButton } from "@/components/app/app-button";
+import { SchedulesActivationBanner, useActivationGate } from "@/components/activation-gate";
 import { EditScheduleDialog } from "@/components/edit-schedule-dialog";
 import { SchedulesList } from "@/components/schedules-list";
 import { onRunProgress } from "@/lib/acquisition";
@@ -44,6 +45,10 @@ export function SchedulesPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [state, dispatch] = useReducer(schedulesReducer, undefined, initialSchedulesState);
+  // T 4.6 (FR-SH-09 ACT-04): the scheduler exists only while activation
+  // is in force — the banner says so, and the next-run lines read
+  // "paused" instead of a time the paused scheduler will not honor.
+  const gate = useActivationGate();
 
   // The latest state for the event-driven callbacks — read only inside
   // callbacks (the bridge's refreshes race the reducer freely).
@@ -174,6 +179,10 @@ export function SchedulesPage() {
         </AppButton>
       </div>
 
+      {/* T 4.6 (FR-SH-09 ACT-04, A6-5): the non-blocking banner while the
+          scheduler is not running — nothing while the status is unknown. */}
+      <SchedulesActivationBanner />
+
       {state.status === "loading" ? (
         <div
           className="text-muted-foreground flex flex-1 items-center justify-center gap-2 text-sm"
@@ -201,6 +210,7 @@ export function SchedulesPage() {
           <SchedulesList
             state={state}
             now={Date.now()}
+            paused={gate.gated}
             onExpand={handleExpand}
             onToggle={handleToggle}
             onEdit={(taskId) => dispatch({ type: "edit-opened", task_id: taskId })}

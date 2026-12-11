@@ -6,6 +6,7 @@ import { AppBadge } from "@/components/app/app-badge";
 import { AppButton } from "@/components/app/app-button";
 import { AppInput } from "@/components/app/app-input";
 import { AppSwitch } from "@/components/app/app-switch";
+import { ActivationGatePrompt, NeedsActivationMark } from "@/components/activation-gate";
 import { SchedulePicker } from "@/components/schedule-picker";
 import { errorKey, SWITCH_ROWS } from "@/lib/journey-copy";
 import { isVariantProbe, type SmartBarState } from "@/lib/journey-state";
@@ -247,10 +248,13 @@ export function BatchCreateCard({
 
       {bar.createError !== null ? (
         <p className="text-destructive text-xs" role="alert">
-          {t(errorKey(bar.createError))}
+          <ActivationGatePrompt code={bar.createError} />
         </p>
       ) : null}
-      <div>
+      <div className="flex items-center gap-2">
+        {/* T 4.6 (FR-SH-09, A5): a listing target needs activation — the
+            marker is visible while the gate is closed. */}
+        <NeedsActivationMark dataAttr="batch-create" />
         <AppButton
           size="sm"
           disabled={bar.selectedMode === null || bar.creating || !scheduleReady}

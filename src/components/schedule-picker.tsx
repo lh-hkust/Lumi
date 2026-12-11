@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import { AppInput } from "@/components/app/app-input";
+import { NeedsActivationMark } from "@/components/activation-gate";
 import { pickerInvalid, pickerPresets, type SchedulePickerState } from "@/lib/schedule-picker";
 import { cn } from "@/lib/utils";
 
@@ -41,6 +42,10 @@ export function SchedulePicker({
 
   return (
     <div className="flex flex-col gap-2" data-schedule-picker="true">
+      {/* T 4.6 (FR-SH-09, A5): a scheduled trigger needs activation —
+          the marker rides on the picker (both its mounts: the J2
+          creation lane and the edit dialog) while the gate is closed. */}
+      <NeedsActivationMark dataAttr="schedule-picker" />
       {/* — the mode cards (J5 step 1): fixed interval / idle hours, single-select — */}
       <div className="flex gap-1.5" role="radiogroup" aria-label={t("schedules.picker.mode")}>
         <PickerCard

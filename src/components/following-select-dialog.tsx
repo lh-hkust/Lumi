@@ -10,6 +10,7 @@ import {
   AppDialogTitle,
 } from "@/components/app/app-dialog";
 import { AppInput } from "@/components/app/app-input";
+import { ActivationGatePrompt, NeedsActivationMark } from "@/components/activation-gate";
 import { errorKey } from "@/lib/journey-copy";
 import {
   canLoadMore,
@@ -236,6 +237,9 @@ export function FollowingSelectDialog({
           <span className="text-muted-foreground min-w-0 flex-1 truncate text-sm">
             {t("accounts.following.selected", { count: selected })}
           </span>
+          {/* T 4.6 (FR-SH-09, A5): the expansion is a listing target —
+              the marker is visible while the gate is closed. */}
+          <NeedsActivationMark dataAttr="following-create" />
           <AppButton
             size="sm"
             onClick={onCreate}
@@ -258,7 +262,7 @@ export function FollowingSelectDialog({
             role="alert"
             data-following-create-error={state.createError}
           >
-            {t(errorKey(state.createError))}
+            <ActivationGatePrompt code={state.createError} />
           </p>
         ) : null}
       </AppDialogContent>

@@ -23,6 +23,7 @@
 | 理解整体架构 | [原理：架构总览](explanation/architecture.md) |
 | 理解技术选型决策 | [原理：技术选型决策](explanation/tech-stack-decision.md) |
 | 理解签名引擎设计 | [原理：签名引擎设计](explanation/sign-engine-design.md) |
+| 理解激活码设计 | [原理：激活码设计](explanation/activation.md) |
 | 理解数据模型与三层存储 | [原理：数据模型与存储](explanation/data-model.md) |
 | 理解设计系统与 UI 原则 | [原理：设计系统与 UI 原则](explanation/design-principles.md) |
 | 理解缺陷审查方法论 | [原理：缺陷审查方法论](explanation/audit-methodology.md) |

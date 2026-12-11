@@ -10,6 +10,7 @@ import {
 import { AppBadge } from "@/components/app/app-badge";
 import { AppButton } from "@/components/app/app-button";
 import { AppSwitch } from "@/components/app/app-switch";
+import { ActivationGatePrompt } from "@/components/activation-gate";
 import { VirtualScroller } from "@/components/virtual-scroller";
 import { errorKey } from "@/lib/journey-copy";
 import { platformKey } from "@/lib/library";
@@ -44,6 +45,7 @@ const RUN_OVERSCAN = 6;
 export function SchedulesList({
   state,
   now,
+  paused,
   onExpand,
   onToggle,
   onEdit,
@@ -51,6 +53,12 @@ export function SchedulesList({
   state: SchedulesState;
   /** The wall clock the next-run presentations resolve against (epoch ms). */
   now: number;
+  /**
+   * The scheduler is not running (T 4.6 / FR-SH-09 ACT-04: no scheduler
+   * exists while activation is not in force) — the next-run line reads
+   * "paused" instead of a time the paused scheduler will not honor.
+   */
+  paused: boolean;
   onExpand: (taskId: number) => void;
   onToggle: (taskId: number, enabled: boolean) => void;
   onEdit: (taskId: number) => void;
@@ -67,6 +75,7 @@ export function SchedulesList({
           key={row.task_id}
           row={row}
           now={now}
+          paused={paused}
           expanded={state.expanded === row.task_id}
           runs={state.runs[row.task_id]}
           runsLoading={state.runs_loading && state.expanded === row.task_id}
@@ -90,6 +99,7 @@ export function SchedulesList({
 const ScheduleRowView = memo(function ScheduleRowView({
   row,
   now,
+  paused,
   expanded,
   runs,
   runsLoading,
@@ -102,6 +112,7 @@ const ScheduleRowView = memo(function ScheduleRowView({
 }: {
   row: ScheduleRow;
   now: number;
+  paused: boolean;
   expanded: boolean;
   runs: ScheduleRun[] | undefined;
   runsLoading: boolean;
@@ -166,7 +177,15 @@ const ScheduleRowView = memo(function ScheduleRowView({
             : t("schedules.mode.idle", { hours: periodHours(row.trigger.secs) })}
         </span>
         <span>·</span>
-        <NextRunViewLine view={next} />
+        {/* T 4.6 (FR-SH-09 ACT-04): while no scheduler runs, the row
+            keeps its name, mode, and history (untouched); the next-run
+            line reads "paused", never a time the stopped scheduler will
+            not honor. */}
+        {paused ? (
+          <span data-schedule-next="paused">{t("schedules.next_run_paused")}</span>
+        ) : (
+          <NextRunViewLine view={next} />
+        )}
       </div>
 
       {/* — the actions: edit (FR-SC-07), the run-history expand — */}
@@ -194,8 +213,11 @@ const ScheduleRowView = memo(function ScheduleRowView({
           {expanded ? t("schedules.collapse_runs") : t("schedules.expand_runs")}
         </AppButton>
         {actionError ? (
+          // T 4.6 (FR-SH-09): enabling while the gate is closed renders
+          // the gate's own prompt (with the go-activate action where
+          // that path is open); any other action error renders as before.
           <span className="text-destructive text-xs" role="status">
-            {t(errorKey(actionError.code))}
+            <ActivationGatePrompt code={actionError.code} />
           </span>
         ) : null}
       </div>

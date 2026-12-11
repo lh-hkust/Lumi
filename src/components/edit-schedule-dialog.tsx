@@ -11,8 +11,8 @@ import {
   AppDialogHeader,
   AppDialogTitle,
 } from "@/components/app/app-dialog";
+import { ActivationGatePrompt } from "@/components/activation-gate";
 import { SchedulePicker } from "@/components/schedule-picker";
-import { errorKey } from "@/lib/journey-copy";
 import {
   pickerTrigger,
   pickerStateOfTrigger,
@@ -75,7 +75,7 @@ export function EditScheduleDialog({
         />
         {error ? (
           <p className="text-destructive text-xs" role="alert" data-schedule-edit-error="true">
-            {t(errorKey(error))}
+            <ActivationGatePrompt code={error} />
           </p>
         ) : null}
         <AppDialogFooter>

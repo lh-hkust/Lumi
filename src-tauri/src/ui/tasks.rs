@@ -34,8 +34,9 @@ use serde::Serialize;
 use tauri::Manager;
 
 use crate::core::acquisition::state::WorkStatus;
-use crate::core::acquisition::task::{ItemId, RunId, TaskModelError};
+use crate::core::acquisition::task::{ItemId, RunId, TaskModelError, TaskModelStore};
 use crate::core::acquisition::WorkEngine;
+use crate::platform::contract::TargetKind;
 
 use super::acquisition::CommandError;
 
@@ -294,6 +295,35 @@ pub async fn retry_task_item<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     item_id: ItemId,
 ) -> Result<RunId, CommandError> {
+    // T 4.6 (FR-SH-09, the matrix's retry row): the gate follows the
+    // task the failed item belongs to. A single-work task's retry is
+    // the standard edition; any other task — a listing target, or a
+    // record that cannot be read — needs activation. The three lookups
+    // (item → run → task) are SQLite reads, so they run on the blocking
+    // pool.
+    let store = Arc::clone(app.state::<Arc<TaskModelStore>>().inner());
+    let single_work = tokio::task::spawn_blocking(move || -> bool {
+        let task = match store
+            .item(item_id)
+            .and_then(|item| store.run(item.run_id))
+            .and_then(|run| store.task(run.task_id))
+        {
+            Ok(task) => task,
+            Err(error) => {
+                tracing::warn!(%error, "the retry's task could not be read; treating it as listing work");
+                return false;
+            }
+        };
+        matches!(task.target, Some(target) if matches!(target.kind, TargetKind::SingleWork))
+    })
+    .await
+    .unwrap_or(false);
+    if !single_work {
+        crate::ui::activation::require_capability(
+            &app,
+            crate::ui::activation::ActivationCapability::Listing,
+        )?;
+    }
     let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
     engine.retry_item(item_id).await.map_err(action_error)
 }

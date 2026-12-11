@@ -32,6 +32,10 @@ __pycache__/
 .env
 .env.local
 
+# 激活码开发私钥（T 4.6 / FR-SH-09）。配对的验签公钥是代码常量，随代码提交；
+# 私钥只放在本机，经仓库之外的渠道传递。
+src-tauri/.secrets/
+
 # Build artifacts
 *.dmg
 *.exe

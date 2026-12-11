@@ -33,11 +33,15 @@
 //! mutations / `query_library_keys` — `organize`); T U.17b adds the
 //! detail panel's on-demand read (`library_entry_detail` — `library`)
 //! and the library media URI scheme the panel's `<video>` reads through
-//! (`library_media`); T 4.8 adds the library cleanup pair
-//! (`remove_library_entries` / `delete_library_orphan` — `cleanup`).
+//! (`library_media`); T 4.6 adds the activation pair
+//! (`get_activation_status` / `activate_with_code`) and the activation
+//! gate the work-creating commands consult (`activation`); T 4.8 adds
+//! the library cleanup pair (`remove_library_entries` /
+//! `delete_library_orphan` — `cleanup`).
 
 pub mod account;
 pub mod acquisition;
+pub mod activation;
 pub mod cleanup;
 pub mod library;
 pub mod library_media;

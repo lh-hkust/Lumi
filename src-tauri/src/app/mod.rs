@@ -10,10 +10,12 @@
 //! `shell.close_behavior`, FR-SH-02); the exit-guard every quit path
 //! consults lives in [`shutdown`].
 
+pub mod activation;
 #[cfg(debug_assertions)]
 pub mod fixture;
 pub mod logging;
 pub mod notification;
+pub mod scheduler_lifecycle;
 pub mod shutdown;
 pub mod single_instance;
 pub mod startup;
@@ -23,6 +25,11 @@ pub mod tray_badge;
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager, Runtime};
+
+use crate::app::activation::FingerprintError;
+use crate::app::activation::{
+    build_scope, build_trust_anchors, machine_fingerprint, ActivationService,
+};
 
 /// Resolves the application data directory, honoring the
 /// `LUMICATCH_DATA_DIR` override.
@@ -130,6 +137,8 @@ pub fn run() {
         // (J4-E) for the login window — the app owns both outcomes.
         .on_window_event(route_window_event)
         .invoke_handler(tauri::generate_handler![
+            crate::ui::activation::get_activation_status,
+            crate::ui::activation::activate_with_code,
             crate::ui::settings::get_setting,
             crate::ui::settings::set_setting,
             crate::ui::settings::get_setting_i64,
@@ -222,9 +231,9 @@ pub fn run() {
 ///
 /// T 3.7 (TSK-06): the sequence's **return is "启动完成"** — every
 /// managed service is assembled by then (logging → config → tray →
-/// engine → scheduler → account), and the scheduler's catch-up window
-/// opens 30s from that instant
-/// ([`SchedulerHandle::mark_startup_complete`]).
+/// engine → account →, when activation is in force, the scheduler), and
+/// the scheduler's catch-up window opens 30s from that instant
+/// ([`SchedulerHandle::mark_startup_complete`], called by the start).
 fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     startup::run_startup_sequence(app.handle())?;
     // T 4.2 (FR-SH-12): the notification channel and the tray badge's
@@ -232,6 +241,9 @@ fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     // `run_finished` already finds them.
     notification::init(app.handle());
     app.manage(tray_badge::TrayBadge::default());
+    // T 4.6 (FR-SH-09): the activation state — managed before any IPC
+    // surface exists, so the very first command already meets the gate.
+    init_activation_state(app.handle());
     // T 3.4's assembly order: the engine is built first (its session
     // source starts as the shared slot below), the account service
     // second — and `init_account_state` fills the slot plus swaps the
@@ -240,14 +252,25 @@ fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     // returns.
     let session_slot: Arc<std::sync::OnceLock<Arc<crate::account::AccountService>>> =
         Arc::new(std::sync::OnceLock::new());
-    let (scheduler, tasks) = init_engine_state(app, Arc::clone(&session_slot))?;
+    let tasks = init_engine_state(app, Arc::clone(&session_slot))?;
     init_account_state(app, tasks, session_slot)?;
-    // TSK-06's 启动完成 instant: the setup callback's end. Backend-only
-    // by design (the module docs of `core::scheduler` spell the
-    // tradeoff: the webview's remaining load is light and covered by
+    // T 4.6 (FR-SH-09 ACT-04): the scheduler exists only while
+    // activation is in force. TSK-06's 启动完成 instant is the setup
+    // callback's end, announced by the start itself when it happens.
+    // Backend-only by design (the module docs of `core::scheduler` spell
+    // the tradeoff: the webview's remaining load is light and covered by
     // the 30s grace, while coupling the scheduler to a frontend signal
     // would break it whenever the webview failed to load).
-    scheduler.mark_startup_complete();
+    let activated = app
+        .try_state::<Arc<crate::app::activation::ActivationService>>()
+        .is_some_and(|service| service.is_activated());
+    if activated {
+        tauri::async_runtime::block_on(scheduler_lifecycle::ensure_started(app.handle()));
+    } else {
+        tracing::info!(
+            "the scheduler is not started: activation is not in force (FR-SH-09 ACT-04)"
+        );
+    }
     Ok(())
 }
 
@@ -287,9 +310,10 @@ impl crate::account::RunSessionSource for SharedSessionSource {
 
 /// The T 1.8 engine wiring: assembles the acquisition engine (the
 /// single-work pipeline's collaborators) and injects it as managed
-/// state for the IPC commands; returns the T 3.7 scheduler handle so
-/// [`init_app_state`] can mark startup complete at the setup
-/// sequence's end.
+/// state for the IPC commands; returns the task-model store for the
+/// account wiring (and manages it as state, for the scheduler start).
+/// The scheduler itself is started by [`init_app_state`] through
+/// `scheduler_lifecycle`, only while activation is in force (T 4.6).
 ///
 /// * the **adapter registry** registers the douyin adapter — its first
 ///   real registration (the "the first real adapter adds its `register`
@@ -321,13 +345,7 @@ impl crate::account::RunSessionSource for SharedSessionSource {
 fn init_engine_state(
     app: &mut tauri::App,
     session_slot: Arc<std::sync::OnceLock<Arc<crate::account::AccountService>>>,
-) -> Result<
-    (
-        crate::core::scheduler::SchedulerHandle,
-        Arc<crate::core::acquisition::TaskModelStore>,
-    ),
-    Box<dyn std::error::Error>,
-> {
+) -> Result<Arc<crate::core::acquisition::TaskModelStore>, Box<dyn std::error::Error>> {
     let handle = app.handle();
     let data_dir = resolve_data_dir(handle)?;
     let db_path = data_dir.join(ENGINE_DB_FILE_NAME);
@@ -371,6 +389,10 @@ fn init_engine_state(
     // T 4.2 (FB-06): the task table is managed state as well — the
     // notification module reads a run's account binding from it when a
     // run fails on an expired sign-in. The engine keeps its own clone.
+    // T 4.6 (FR-SH-09 ACT-04): the scheduler lifecycle reads the same
+    // managed store, so a later activation can rebuild the scheduler
+    // without re-opening the database — one registration, two
+    // Shell-lane readers.
     app.manage(Arc::clone(&tasks));
 
     let mut registry = crate::platform::AdapterRegistry::new();
@@ -496,16 +518,15 @@ fn init_engine_state(
 
     // T 2.7: the seed lane's handle on the task store — cloned before
     // the engine assembly moves the original (the seed call below sits
-    // after the crash sweep). T 3.6: the scheduler's handle, cloned the
-    // same way (the scheduler reads the task table and writes only the
-    // `next_run_at` projection; every run it starts goes through the
-    // engine's `spawn_run`).
+    // after the crash sweep). T 4.6: the scheduler reads the task
+    // table through the managed state registered above — no clone here
+    // (its `next_run_at` projection writes and every run it starts
+    // through the engine's `spawn_run` are unchanged).
     //
     // `tasks_for_seed` is only used inside the debug-only fixture seed
     // block below; prefix with underscore so release builds do not warn.
     #[allow(unused_variables)]
     let tasks_for_seed = Arc::clone(&tasks);
-    let tasks_for_scheduler = Arc::clone(&tasks);
     // T 3.4: the binding source's share — cloned before the engine
     // assembly moves the original.
     let tasks_for_bindings = Arc::clone(&tasks);
@@ -597,7 +618,6 @@ fn init_engine_state(
     spawn_progress_forwarder(handle.clone(), Arc::clone(&engine));
     spawn_entry_forwarder(handle.clone(), Arc::clone(&engine));
     spawn_run_finished_forwarder(handle.clone(), Arc::clone(&engine));
-    let engine_for_scheduler = Arc::clone(&engine);
     app.manage(engine);
 
     // T 3.6 (FR-SC-02/03/05) + T 3.7 (FR-SC-06): the scheduler loop —
@@ -622,24 +642,18 @@ fn init_engine_state(
     // there). One `block_on` wrap enters the runtime for both spawns
     // and returns immediately after (T 3.6's bare `tokio::spawn` here
     // would have panicked at app start — the same wrap fixes it).
-    let scheduler = tauri::async_runtime::block_on(async move {
-        let idle = crate::core::scheduler::IdleJudge::start(Arc::new(
-            crate::core::scheduler::OsIdleSource::new(),
-        ));
-        let scheduler = crate::core::scheduler::Scheduler::new(
-            Arc::clone(&engine_for_scheduler),
-            tasks_for_scheduler,
-            Arc::new(crate::core::scheduler::TokioScheduleClock::new()),
-            idle,
-            Some(Arc::clone(engine_for_scheduler.breakers())),
-            crate::core::scheduler::SchedulerConfig::default(),
-        );
-        crate::core::scheduler::Scheduler::start(scheduler)
-    });
-    app.manage(scheduler.clone());
+    // T 4.6 (FR-SH-09 ACT-04): the scheduler is no longer built here.
+    // Its construction and start moved to `scheduler_lifecycle`, which
+    // the composition root calls only while activation is in force; the
+    // start reads the task store from the managed state registered
+    // above (the same registration T 4.2's notification reader uses —
+    // one registration, two Shell-lane readers), so a later activation
+    // can rebuild the scheduler without re-opening the database. The
+    // start needs an ambient runtime handle for its spawns, hence the
+    // caller's `block_on` wrap.
     // T 3.4: the task store hands back to the account wiring — the
     // real TaskAccountBindings swap needs it.
-    Ok((scheduler, tasks_for_bindings))
+    Ok(tasks_for_bindings)
 }
 
 /// The T 1.9 account-login wiring: opens the account service (the
@@ -932,6 +946,40 @@ pub fn spawn_session_expired_forwarder<R: Runtime>(
             }
         }
     });
+}
+
+/// T 4.6 (FR-SH-09): the activation state as managed state.
+///
+/// The service is managed **unconditionally**: a data directory that
+/// does not resolve or a device identifier that cannot be read still
+/// yields a service (in its degraded state — the gate stays closed and
+/// the settings entry says why), never an app without one. The one file
+/// read goes through `tokio::fs` on the async runtime (the crash sweep's
+/// `block_on` wrap pattern); the setup callback waits for it so no
+/// command can observe an unloaded state. Activation can never take the
+/// app down — an unreadable record reads as "not activated".
+fn init_activation_state<R: Runtime>(app: &tauri::AppHandle<R>) {
+    let (data_dir, device) = match resolve_data_dir(app) {
+        Ok(data_dir) => (data_dir, machine_fingerprint()),
+        Err(error) => {
+            tracing::error!(
+                %error,
+                "the activation surface is degraded: the data directory did not resolve"
+            );
+            (
+                std::path::PathBuf::new(),
+                Err(FingerprintError::ReadFailed(error)),
+            )
+        }
+    };
+    if let Err(error) = device.as_ref() {
+        tracing::warn!(%error, "this device's fingerprint is unavailable; activation is not possible");
+    }
+    let service = tauri::async_runtime::block_on(
+        ActivationService::new(data_dir, build_trust_anchors(), build_scope(), device).load(),
+    );
+    tracing::info!(state = ?service.status().state, "activation state loaded");
+    app.manage(Arc::new(service));
 }
 
 /// The engine's SQLite database file — the same file the startup

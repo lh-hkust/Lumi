@@ -1,28 +1,25 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-import { APP_VERSION, BUILD_CHANNEL, isAppVersion, isBuildChannel } from "@/app-info";
+import { APP_VERSION, buildScopeKey, isAppVersion } from "@/app-info";
 
 /** The version `vite.config.ts` inlines — read from package.json on disk. */
 const packageJson = JSON.parse(
-  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+  readFileSync(new URL("../package.json", import.meta.url), "utf-8"),
 ) as { version: string };
 
-// The about section's build-time identity (T U.15): the version is the
-// one `vite.config.ts` inlines from `package.json` (the field the release
+// The about section's build-time identity (T U.15) + the build-scope
+// label (T 4.6 / FR-SH-09 ACT-02): the version is the one
+// `vite.config.ts` inlines from `package.json` (the field the release
 // process keeps in step with the Tauri and Cargo manifests), and the
-// channel follows the bundle's DEV flag. An unknown value is reported as
+// scope label follows the activation status API's build scope — a dev
+// bundle is always a debug build. An unknown value is reported as
 // unknown by the section — never replaced by a made-up one.
 
 describe("the build-time app identity", () => {
   it("the version is package.json's, inlined by the Vite define", () => {
     expect(APP_VERSION).toBe(packageJson.version);
     expect(isAppVersion(APP_VERSION)).toBe(true);
-  });
-
-  it("vitest runs the DEV lane of the bundle", () => {
-    expect(BUILD_CHANNEL).toBe("dev");
-    expect(isBuildChannel(BUILD_CHANNEL)).toBe(true);
   });
 
   it("the version guard accepts semver shapes and refuses anything else", () => {
@@ -33,11 +30,21 @@ describe("the build-time app identity", () => {
       expect(isAppVersion(malformed)).toBe(false);
     }
   });
+});
 
-  it("the channel guard accepts the two channels only", () => {
-    expect(isBuildChannel("release")).toBe(true);
-    expect(isBuildChannel("dev")).toBe(true);
-    expect(isBuildChannel("beta")).toBe(false);
-    expect(isBuildChannel(undefined)).toBe(false);
+describe("the build-scope label (T 4.6 / FR-SH-09 ACT-02)", () => {
+  it("a dev bundle states the dev label whatever the status says — it is always a debug build", () => {
+    expect(buildScopeKey(true, null)).toBe("settings.about.build_scope.dev");
+    expect(buildScopeKey(true, "stable")).toBe("settings.about.build_scope.dev");
+  });
+
+  it("a bundled build states the activation status's own scope", () => {
+    expect(buildScopeKey(false, "preview")).toBe("settings.about.build_scope.preview");
+    expect(buildScopeKey(false, "beta")).toBe("settings.about.build_scope.beta");
+    expect(buildScopeKey(false, "stable")).toBe("settings.about.build_scope.stable");
+  });
+
+  it("a scope that could not be read is unknown, never guessed", () => {
+    expect(buildScopeKey(false, null)).toBe("settings.about.version_unknown");
   });
 });

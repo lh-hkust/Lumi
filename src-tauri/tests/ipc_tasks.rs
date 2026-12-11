@@ -307,6 +307,10 @@ async fn harness(label: &str) -> Harness {
     ));
     let app = tauri::test::mock_app();
     app.manage(engine);
+    // T 4.6 (FR-SH-09, the matrix's retry row): the retry gate reads the
+    // item's own task through the store — the store is managed state for
+    // it (the same registration the app wiring performs).
+    app.manage(Arc::clone(&store));
     Harness {
         app,
         store,

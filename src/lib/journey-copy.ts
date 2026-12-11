@@ -35,8 +35,42 @@ export const ERROR_KEYS = {
   unknown: "errors.network",
 } as const;
 
+/**
+ * The Shell's own command refusals → locale keys (T 4.6 / FR-SH-09).
+ * These are not pipeline failure codes — the closed set above mirrors
+ * the Rust `ALL_CODES` — they are answered by the command layer before
+ * any run exists (the activation gate, whose refusal follows the
+ * activation state's own stable code: never activated, expired, or
+ * an unreadable device identifier).
+ */
+export const SHELL_ERROR_KEYS = {
+  activation_required: "errors.activation_required",
+  activation_gate_expired: "errors.activation_gate_expired",
+  activation_gate_fingerprint_unavailable: "errors.activation_gate_fingerprint_unavailable",
+} as const;
+
+/** The gate's stable refusal codes (the go-activate action rides on the prompt, not the key). */
+export const ACTIVATION_GATE_CODES = [
+  "activation_required",
+  "activation_gate_expired",
+  "activation_gate_fingerprint_unavailable",
+] as const;
+
+/** True when a stable code is one of the activation gate's refusals. */
+export function isActivationGateCode(code: string): boolean {
+  return (ACTIVATION_GATE_CODES as readonly string[]).includes(code);
+}
+
+/** Every error-code → locale-key mapping the journey surfaces read through. */
+export type ErrorKey =
+  | (typeof ERROR_KEYS)[keyof typeof ERROR_KEYS]
+  | (typeof SHELL_ERROR_KEYS)[keyof typeof SHELL_ERROR_KEYS];
+
 /** The locale key of a stable error code. */
-export function errorKey(code: string): (typeof ERROR_KEYS)[keyof typeof ERROR_KEYS] {
+export function errorKey(code: string): ErrorKey {
+  if (code in SHELL_ERROR_KEYS) {
+    return SHELL_ERROR_KEYS[code as keyof typeof SHELL_ERROR_KEYS];
+  }
   return ERROR_KEYS[code as keyof typeof ERROR_KEYS] ?? "errors.network";
 }
 

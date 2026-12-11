@@ -235,6 +235,16 @@ sysinfo = { version = "~0.32", default-features = false, features = [
     "system",
 ] }
 
+# T 4.6 activation codes (FR-SH-09): Ed25519 signatures over the offline
+# activation code (device fingerprint + expiry). `ring` is the crypto
+# primitive the tree already compiles for rustls (the `ring` feature of
+# the `rustls` pin above) and for minisign-verify under the updater
+# plugin, so declaring it directly adds ZERO new crates — the lock gains
+# only the lumicatch→ring edge. Verification and the issuer-side signing
+# helper (dev/test tooling) both use this one crate. The minor is locked
+# (~) per repo policy; 0.17.14 is the version already resolved.
+ring = "~0.17"
+
 tauri-plugin-autostart = "~2.5"
 tauri-plugin-updater = "~2.12"
 tauri-plugin-notification = "~2.4"

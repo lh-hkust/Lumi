@@ -141,8 +141,40 @@ tests/fixtures/
 ├── mock_error_not_found.json
 ├── mock_error_login.json
 ├── mock_error_not_public.json
+├── hostile_activation_codes.txt            ← activation: malformed code
+├── hostile_activation_record_missing_code.json      samples + one forged; record
+├── hostile_activation_record_wrong_types.json       payloads with fields missing
+├── activation_dev_issued_code.txt            ← activation: a code the development
 └── golden/
     ├── README.md                      ← the golden-side notes below
     └── (Phase 1) sign_request_basic.txt   ← expected output for
                                              fixtures/sign_request_basic.txt
 ```
+
+## The hostile activation samples (T 4.6 / FR-SH-09)
+
+The activation suite keeps its **hostile** inputs apart from the seed
+states, under the `hostile-` prefix (contributing.zh-CN.md 测试规范):
+`hostile_activation_codes.txt` (one sample per line — a bare prefix, a
+truncated code, a padded or over-long one, another version tag, and one
+wire-shaped code whose signature is all zeros) and the two
+`hostile_activation_record_*.json` on-disk record payloads (one without
+its `code`, one with fields of the wrong type — what a damaged or
+hand-edited `activation.json` looks like). The suite embeds them with
+`include_str!` (`tests/activation.rs`). The samples that depend on a
+key or a clock — a code signed by another issuer, a code bound to another
+device, an expired one — are built in the test code from the test-only
+issuer key pair, so no fixture carries key material.
+
+## The activation golden sample (T 4.6 / FR-SH-09)
+
+`activation_dev_issued_code.txt` holds one activation code that the
+development issuer tool printed for the sample device
+`5a5a5a5a-5a5a5a5a-5a5a5a5a-5a5a5a5a` (no expiry).
+`tests/activation.rs` verifies it against the trust anchor the app
+ships (`ACTIVATION_DEV_PUBLIC_KEY`), which pins the tool-to-app chain.
+When the trust anchor is replaced, re-issue the sample in the same
+change: `cargo run --offline --example issue_activation -- --device 5a5a5a5a-5a5a5a5a-5a5a5a5a-5a5a5a5a --scope stable --forever`
+(the test asserts the sample's scope is stable and its validity
+endless — a stable code without an explicit validity is refused at
+issue time, ACT-03).

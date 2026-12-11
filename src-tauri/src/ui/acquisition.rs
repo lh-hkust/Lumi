@@ -166,6 +166,12 @@ pub async fn create_list_task<R: tauri::Runtime>(
     options: Option<DownloadOptions>,
     display_name: Option<String>,
 ) -> Result<ListTaskStart, CommandError> {
+    // T 4.6 (FR-SH-09): a listing target needs activation — see
+    // `ui::activation` (FR-SH-09's gating matrix).
+    crate::ui::activation::require_capability(
+        &app,
+        crate::ui::activation::ActivationCapability::Listing,
+    )?;
     let kind =
         crate::platform::contract::TargetKind::from_code(&mode).ok_or_else(|| CommandError {
             code: "unsupported_link".to_owned(),
@@ -197,6 +203,12 @@ pub async fn create_account_task<R: tauri::Runtime>(
     options: Option<DownloadOptions>,
     display_name: Option<String>,
 ) -> Result<ListTaskStart, CommandError> {
+    // T 4.6 (FR-SH-09): a listing target needs activation — see
+    // `ui::activation` (FR-SH-09's gating matrix).
+    crate::ui::activation::require_capability(
+        &app,
+        crate::ui::activation::ActivationCapability::Listing,
+    )?;
     let kind =
         crate::platform::contract::TargetKind::from_code(&kind).ok_or_else(|| CommandError {
             code: "unsupported_link".to_owned(),
@@ -264,6 +276,12 @@ pub async fn create_following_tasks<R: tauri::Runtime>(
     authors: Vec<FollowingAuthorSelectionDto>,
     options: Option<DownloadOptions>,
 ) -> Result<Vec<ListTaskStart>, CommandError> {
+    // T 4.6 (FR-SH-09): a listing target needs activation — see
+    // `ui::activation` (FR-SH-09's gating matrix).
+    crate::ui::activation::require_capability(
+        &app,
+        crate::ui::activation::ActivationCapability::Listing,
+    )?;
     let selections = authors
         .into_iter()
         .map(|author| FollowingAuthorSelection {

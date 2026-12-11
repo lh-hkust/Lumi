@@ -1,10 +1,8 @@
 // Build-time application identity (T U.15 — the settings page's about
-// section). The two facts the section states are the ones the bundle can
-// know without a backend round trip; nothing here guesses: an unknown
-// value is reported as unknown, never replaced by a made-up one.
-
-/** The build channel a bundle belongs to. */
-export type BuildChannel = "dev" | "release";
+// section) + the build-scope label the about section states (T 4.6 /
+// FR-SH-09 ACT-02). The facts the section states come from the bundle
+// and the activation status API; nothing here guesses: an unknown value
+// is reported as unknown, never replaced by a made-up one.
 
 /**
  * The app version, inlined at build time from `package.json` by
@@ -15,15 +13,37 @@ export type BuildChannel = "dev" | "release";
  */
 export const APP_VERSION: string = __APP_VERSION__;
 
-/**
- * The build channel: `dev` for `tauri dev` and the Vite dev server,
- * `release` for bundled builds (Vite replaces `import.meta.env.DEV` with
- * a constant, so the other branch is tree-shaken away).
- */
-export const BUILD_CHANNEL: BuildChannel = import.meta.env.DEV ? "dev" : "release";
+/** The activation scopes a build can belong to (ACT-02's three, as the status API serializes them). */
+export type BuildScopeName = "preview" | "beta" | "stable";
 
-export function isBuildChannel(value: unknown): value is BuildChannel {
-  return value === "dev" || value === "release";
+/**
+ * The about section's build-scope locale key (T 4.6 / FR-SH-09 ACT-02):
+ * the data comes from the activation status API — a dev bundle (the Vite
+ * dev server, always a debug build) states the dev label; a bundled build
+ * states its own scope (pre-release / beta / stable); a scope that could
+ * not be read is unknown, never guessed. Pure — table-tested in
+ * app-info.test.
+ */
+export function buildScopeKey(
+  isDev: boolean,
+  scope: BuildScopeName | null,
+):
+  | "settings.about.build_scope.dev"
+  | "settings.about.build_scope.preview"
+  | "settings.about.build_scope.beta"
+  | "settings.about.build_scope.stable"
+  | "settings.about.version_unknown" {
+  if (isDev) return "settings.about.build_scope.dev";
+  switch (scope) {
+    case "preview":
+      return "settings.about.build_scope.preview";
+    case "beta":
+      return "settings.about.build_scope.beta";
+    case "stable":
+      return "settings.about.build_scope.stable";
+    default:
+      return "settings.about.version_unknown";
+  }
 }
 
 /** True when the version string is present and well-formed (`major.minor.patch`). */

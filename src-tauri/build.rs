@@ -70,9 +70,59 @@ fn main() {
         std::process::exit(1);
     }
     mirror_webview2_loader_into_deps();
+    activation_build_config();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_test_manifest();
     }
+}
+
+/// The activation build decision, shared verbatim with the crate
+/// (T 4.6 / FR-SH-09 ACT-05). The file is the crate's own module source,
+/// so the rule that fails a build here and the rule the crate's unit
+/// tests pin are one and the same.
+///
+/// The include is wrapped in a module because the inner documentation at
+/// the top of the file is only legal at a module's head.
+mod activation_build_config {
+    include!("src/app/activation/build_config.rs");
+}
+
+/// Resolves what this build embeds for activation and hands it to the
+/// crate through `cargo:rustc-env`.
+///
+/// cargo's `PROFILE` is `release` for the release profile; every other
+/// profile is treated as a debug build — the least privileged reading
+/// (the pre-release scope, the development key only, the environment
+/// ignored). A release build with an unusable configuration fails the
+/// build with the name of the variable to fix.
+fn activation_build_config() {
+    use activation_build_config::{
+        debug_build, release_build, RELEASE_CHANNEL_ENV, RELEASE_PUBLIC_KEY_ENV,
+    };
+
+    println!("cargo:rerun-if-env-changed={RELEASE_CHANNEL_ENV}");
+    println!("cargo:rerun-if-env-changed={RELEASE_PUBLIC_KEY_ENV}");
+    let release = std::env::var("PROFILE").as_deref() == Ok("release");
+    let config = if release {
+        release_build(
+            std::env::var(RELEASE_CHANNEL_ENV).ok().as_deref(),
+            std::env::var(RELEASE_PUBLIC_KEY_ENV).ok().as_deref(),
+        )
+        .unwrap_or_else(|message| {
+            panic!("the activation build configuration is invalid: {message}");
+        })
+    } else {
+        debug_build()
+    };
+    println!(
+        "cargo:rustc-env=LUMICATCH_ACTIVATION_BUILD_SCOPE={}",
+        config.scope
+    );
+    let key: String = config
+        .release_public_key
+        .map(|key| key.iter().map(|byte| format!("{byte:02x}")).collect())
+        .unwrap_or_default();
+    println!("cargo:rustc-env=LUMICATCH_ACTIVATION_RELEASE_PUBLIC_KEY={key}");
 }
 
 /// `tauri_build::build()` places `WebView2Loader.dll` next to the main

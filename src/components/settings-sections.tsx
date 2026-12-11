@@ -6,7 +6,9 @@ import { AppButton, appButtonVariants } from "@/components/app/app-button";
 import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import { AppSwitch } from "@/components/app/app-switch";
-import { APP_VERSION, BUILD_CHANNEL, isAppVersion, isBuildChannel } from "@/app-info";
+import { APP_VERSION, buildScopeKey, isAppVersion } from "@/app-info";
+import { ActivationPanel } from "@/components/activation-panel";
+import { useActivationStatus } from "@/components/activation-gate";
 import { SWITCH_ROWS } from "@/lib/journey-copy";
 import { DEFAULT_QUALITY, type ContentSwitchKey } from "@/lib/download-defaults";
 import {
@@ -574,13 +576,16 @@ export function NotificationsSection() {
 // The about section: the build's identity (static)
 // ---------------------------------------------------------------------------
 
-/** The about section: the app's name, what it is, and the build's version and channel. */
+/** The about section: the app's name, what it is, and the build's version and scope. */
 export function AboutSection() {
   const { t } = useTranslation();
   const version = isAppVersion(APP_VERSION) ? APP_VERSION : t("settings.about.version_unknown");
-  const channel = isBuildChannel(BUILD_CHANNEL)
-    ? t(`settings.about.build_channel.${BUILD_CHANNEL}`)
-    : BUILD_CHANNEL;
+  // T 4.6 (FR-SH-09 ACT-02): the build line states the build's scope —
+  // the data comes from the activation status API (a dev bundle is
+  // always a debug build, preview scope on the Rust side), no longer
+  // from a frontend-only two-value channel guess.
+  const status = useActivationStatus();
+  const channel = t(buildScopeKey(import.meta.env.DEV, status?.buildScope ?? null));
 
   return (
     <SectionCard section="about">
@@ -593,6 +598,9 @@ export function AboutSection() {
         <dt className="text-muted-foreground">{t("settings.about.build")}</dt>
         <dd data-settings-about="build">{channel}</dd>
       </dl>
+      {/* T 4.6 (FR-SH-09): the activation entry — a block inside "about"
+          (FR-SH-11 fixes the page at eight sections). */}
+      <ActivationPanel />
     </SectionCard>
   );
 }

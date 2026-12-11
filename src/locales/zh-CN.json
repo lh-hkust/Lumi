@@ -168,11 +168,45 @@
       "description": "桌面端社交平台作品收藏器——粘贴链接，跨平台采集并归档到本地收藏库。",
       "version": "版本",
       "build": "构建",
-      "build_channel": {
+      "version_unknown": "未知",
+      "build_scope": {
         "dev": "开发版",
-        "release": "正式版"
+        "preview": "预构建版",
+        "beta": "内测版",
+        "stable": "正式版"
+      }
+    },
+    "activation": {
+      "title": "激活",
+      "description": "未激活时为标准版：可以收藏单个链接，已下载的收藏库完全可用。输入激活码后可以使用批量收藏与定时收藏。激活在本机离线完成。",
+      "loading": "正在读取激活状态…",
+      "done": "激活成功",
+      "device_code": "设备码",
+      "device_code_hint": "将设备码发送给内测发放者，换取与本机绑定的激活码。",
+      "copy": "复制",
+      "copied": "已复制",
+      "copy_failed": "复制失败，请手动选中设备码复制。",
+      "code_label": "激活码",
+      "code_hint": "粘贴内测发放者提供的激活码。",
+      "code_placeholder": "粘贴激活码",
+      "activate": "激活",
+      "activating": "正在激活…",
+      "code_required": "请先输入激活码",
+      "failed": "激活未能完成，请稍后重试",
+      "activated_at": "激活时间",
+      "expires_at": "有效期至",
+      "no_expiry": "长期有效",
+      "state": {
+        "unactivated": "标准版（未激活）",
+        "activated": "已激活",
+        "expired": "激活已过期，已回到标准版。请获取新的激活码",
+        "device_mismatch": "本机的激活记录绑定在其他设备上，请提供本机设备码重新获取",
+        "scope_mismatch": "当前激活码不能用于本版本，已回到标准版。请获取适用于当前版本的激活码",
+        "invalid": "本机的激活记录无效，请重新输入激活码",
+        "fingerprint_unavailable": "无法读取本机设备标识，暂时无法激活",
+        "unavailable": "暂时无法读取激活状态"
       },
-      "version_unknown": "未知"
+      "code_scope": "激活码范围"
     },
     "logs": {
       "description": "日志保留与位置。",
@@ -693,7 +727,19 @@
     "interrupted": "上次运行因应用中断未完成，可重新执行该任务",
     "task_state_changed": "作业状态已变化，操作未执行",
     "invalid_interval": "定时间隔不能小于 1 小时，请调整后重试",
-    "account_unavailable": "账号服务暂时不可用，请稍后重试"
+    "account_unavailable": "账号服务暂时不可用，请稍后重试",
+    "activation_required": "此功能需要激活。请到「设置 → 关于」输入激活码；收藏单个链接无需激活",
+    "activation_invalid_code": "激活码格式有误，请核对后重新粘贴",
+    "activation_bad_signature": "激活码无效，不是官方签发的激活码",
+    "activation_device_mismatch": "该激活码已绑定其他设备，请用本机设备码重新获取",
+    "activation_expired": "激活码已过期，请获取新的激活码",
+    "activation_fingerprint_unavailable": "无法读取本机设备标识，暂时无法激活",
+    "activation_storage_unavailable": "激活状态保存失败，请检查数据目录是否可写",
+    "activation_unavailable": "激活服务暂时不可用，请稍后重试",
+    "activation_gate_expired": "激活已过期，请到「设置 → 关于」输入新的激活码",
+    "activation_gate_fingerprint_unavailable": "本机暂时无法读取设备标识，批量收藏与定时收藏暂不可用；收藏单个链接不受影响",
+    "activation_scope_mismatch": "该激活码仅适用于{{edition}}，不能用于当前版本，请获取适用于当前版本的激活码",
+    "activation_dev_signed": "该激活码不是正式版激活码，不能用于正式版，请获取正式版的激活码"
   },
   "tasks": {
     "section_active": "进行中",
@@ -813,6 +859,16 @@
       "title": "编辑定时任务",
       "description": "调整“{{title}}”的调度模式与间隔，保存后下次运行时间立即重算。",
       "save": "保存"
+    },
+    "next_run_paused": "已暂停",
+    "banner": {
+      "required": "定时收藏需要激活",
+      "expired": "定时收藏已暂停：激活已过期",
+      "fingerprint_unavailable": "定时收藏暂不可用"
     }
+  },
+  "activation": {
+    "needs_activation": "需要激活",
+    "go_activate": "去激活"
   }
 }

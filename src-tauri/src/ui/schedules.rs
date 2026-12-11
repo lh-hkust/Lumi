@@ -12,13 +12,14 @@
 //! transitions and TSK-01 validation as the authority.
 //!
 //! **The kick is the immediacy mechanism** (FR-SC-07-A1's 立即重算 and
-//! 启停即时生效): every schedule-mutating command ends with
-//! [`SchedulerHandle::kick`] — the managed handle the T 3.7 wiring
-//! already publishes — so the scheduler's next evaluation (milliseconds,
-//! not the 30s rescan bound) re-derives the touched task's projection,
-//! drops a disabled task's bookkeeping (TSK-04), and fires a newly-due
-//! trigger. The scheduler stays the sole writer of `next_run_at`; this
-//! module never computes a schedule.
+//! 启停即时生效): every schedule-mutating command ends with the
+//! scheduler's kick (through `app::scheduler_lifecycle`'s
+//! [`kick_scheduler`](crate::app::scheduler_lifecycle::kick_scheduler),
+//! the handle the running scheduler owns) so the scheduler's next
+//! evaluation (milliseconds, not the 30s rescan bound) re-derives the
+//! touched task's projection, drops a disabled task's bookkeeping
+//! (TSK-04), and fires a newly-due trigger. The scheduler stays the
+//! sole writer of `next_run_at`; this module never computes a schedule.
 //!
 //! Error codes: TSK-01's floor answers the readable `invalid_interval`
 //! (the dialog's own floor normally prevented the value — this is the
@@ -35,7 +36,6 @@ use crate::core::acquisition::task::{
     validate_interval, TaskId, TaskModelError, TaskRecord, TriggerKind,
 };
 use crate::core::acquisition::{DownloadOptions, WorkEngine};
-use crate::core::scheduler::SchedulerHandle;
 use crate::platform::contract::TargetKind;
 
 use super::acquisition::CommandError;
@@ -229,11 +229,10 @@ fn schedule_action_error(error: TaskModelError) -> CommandError {
 /// schedule-mutating command ends with this — the loop's next pass
 /// (milliseconds, not the 30s rescan bound) re-derives the touched
 /// task's `next_run_at`, drops a disabled task's bookkeeping, and
-/// fires a newly-due trigger.
+/// fires a newly-due trigger. A no-op while no scheduler runs
+/// (T 4.6: the scheduler exists only while activation is in force).
 fn kick_scheduler<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    if let Some(handle) = app.try_state::<SchedulerHandle>() {
-        handle.kick();
-    }
+    crate::app::scheduler_lifecycle::kick_scheduler(app);
 }
 
 /// Parses the trigger input (the stable kind code plus its parameter).
@@ -327,6 +326,15 @@ pub async fn set_schedule_enabled<R: tauri::Runtime>(
     task_id: TaskId,
     enabled: bool,
 ) -> Result<(), CommandError> {
+    // T 4.6 (FR-SH-09): enabling a schedule is a scheduled trigger —
+    // it needs activation (see `ui::activation`); disabling creates no
+    // work and stays open.
+    if enabled {
+        crate::ui::activation::require_capability(
+            &app,
+            crate::ui::activation::ActivationCapability::Scheduled,
+        )?;
+    }
     let engine = Arc::clone(app.state::<Arc<WorkEngine>>().inner());
     engine
         .set_task_enabled(task_id, enabled)
@@ -377,6 +385,12 @@ pub async fn create_scheduled_task<R: tauri::Runtime>(
     trigger_kind: String,
     trigger_secs: u64,
 ) -> Result<TaskId, CommandError> {
+    // T 4.6 (FR-SH-09): a scheduled trigger needs activation — see
+    // `ui::activation`.
+    crate::ui::activation::require_capability(
+        &app,
+        crate::ui::activation::ActivationCapability::Scheduled,
+    )?;
     let kind = TargetKind::from_code(&mode).ok_or_else(|| CommandError {
         code: "unsupported_link".to_owned(),
         message: format!("unknown listing mode code: {mode}"),

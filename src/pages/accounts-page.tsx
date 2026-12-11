@@ -15,8 +15,10 @@ import {
 } from "@/components/app/app-dialog";
 import { AppInput } from "@/components/app/app-input";
 import { AppTextarea } from "@/components/app/app-textarea";
+import { ActivationGatePrompt, NeedsActivationMark } from "@/components/activation-gate";
 import { FollowingSelectDialog } from "@/components/following-select-dialog";
 import { CookiesTxtImportDialog } from "@/components/cookies-txt-import-dialog";
+import { isActivationGateCode } from "@/lib/journey-copy";
 import {
   deleteAccount,
   importCookiesTxt,
@@ -91,6 +93,21 @@ function accountErrorKey(code: string): AccountErrorKey {
   }
 }
 
+/**
+ * The page-level error text for one raw stable code (T 4.6 / FR-SH-09):
+ * the activation gate's refusals render their own prompt — with the
+ * go-activate action where that path is open — the login expiry renders
+ * the re-login prompt, and everything else renders the page's own copy.
+ */
+function AccountPageError({ code }: { code: string }) {
+  const { t } = useTranslation();
+  if (isActivationGateCode(code)) return <ActivationGatePrompt code={code} />;
+  if (code === "login_expired") return t("accounts.my.login_required");
+  if (code === "account_unavailable") return t("accounts.errors.unavailable");
+  if (code === "window_open_failed") return t("accounts.errors.window_failed");
+  return t(accountErrorKey(code));
+}
+
 /** The paste dialog's inline-error i18n keys — every refusal reason
  * its own copy (FR-AC-02: a specific failure reason). */
 type PasteErrorKey =
@@ -147,12 +164,15 @@ export function AccountsPage() {
   );
   // Page-level failures (list/preview/add) — the card flows keep
   // their refusals inline in the reducer's edit/delete states.
+  // The page error as the raw stable code — rendered through
+  // `AccountPageError` (the gate codes carry their own prompt with the
+  // go-activate action, T 4.6 / FR-SH-09).
   const [pageError, setPageError] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     listAccounts()
       .then((accounts) => dispatch({ type: "accounts_loaded", accounts }))
-      .catch((error: AccountCommandError) => setPageError(t(accountErrorKey(error.code))));
+      .catch((error: AccountCommandError) => setPageError(error.code));
   }, [t]);
 
   useEffect(() => {
@@ -191,7 +211,7 @@ export function AccountsPage() {
     dispatch({ type: "login_window_opened" });
     openLoginWindow().catch(() => {
       dispatch({ type: "login_window_open_failed" });
-      setPageError(t("accounts.errors.window_failed"));
+      setPageError("window_open_failed");
     });
   }, [t]);
 
@@ -203,7 +223,7 @@ export function AccountsPage() {
       dispatch({ type: "relogin_started", account_id: account.account_id });
       reloginAccount(account.account_id).catch((error: AccountCommandError) => {
         dispatch({ type: "relogin_window_failed" });
-        setPageError(t(accountErrorKey(error.code)));
+        setPageError(error.code);
       });
     },
     [t],
@@ -280,14 +300,12 @@ export function AccountsPage() {
       createAccountTask(account.account_id, kind, `${t(nameKey)} · ${account.label}`)
         .then(() => navigate("/tasks"))
         .catch((error: AccountCommandError) => {
-          // J3-E: the login refusal renders the re-login prompt; the
-          // supply's infra fault (account_unavailable) renders the
-          // service copy instead — two different recoveries.
-          const key =
-            error.code === "login_expired"
-              ? "accounts.my.login_required"
-              : "accounts.errors.unavailable";
-          setPageError(t(key));
+          // J3-E + T 4.6 (FR-SH-09): the login refusal renders the
+          // re-login prompt; the activation gate's refusal renders its
+          // own prompt (with the go-activate action where that path is
+          // open); the supply's infra fault (account_unavailable) renders
+          // the service copy instead — three different recoveries.
+          setPageError(error.code);
           refresh();
         });
     },
@@ -385,7 +403,7 @@ export function AccountsPage() {
     reloginAccount(accountId).catch(() => {
       // The window failed to open — the account page's own copy is the
       // recovery note; the banner stays.
-      setPageError(t("accounts.errors.window_failed"));
+      setPageError("window_open_failed");
     });
   }, [followingState.accountId, t]);
 
@@ -415,7 +433,7 @@ export function AccountsPage() {
       previewDeleteAccount(account.account_id)
         .then((preview) => dispatch({ type: "delete_preview_loaded", preview }))
         .catch((error: AccountCommandError) => {
-          setPageError(t(accountErrorKey(error.code)));
+          setPageError(error.code);
         });
     },
     [t],
@@ -456,8 +474,8 @@ export function AccountsPage() {
       <p className="text-muted-foreground text-sm">{t("accounts.multi_note")}</p>
 
       {pageError ? (
-        <p className="text-destructive text-sm" role="alert">
-          {pageError}
+        <p className="text-destructive text-sm" role="alert" data-account-page-error={pageError}>
+          <AccountPageError code={pageError} />
         </p>
       ) : null}
 
@@ -972,8 +990,11 @@ export function AccountCard({
       {/* — the J3 entries (T 3.4 / FR-DL-05/06): archive-my buttons —
               active card: enabled (the hard rule runs inside the
               creation command); other states: disabled + the J3-E
-              hint (the card's re-login entry is the recovery). — */}
+              hint (the card's re-login entry is the recovery). The
+              marker (T 4.6 / FR-SH-09, A5): these entries create
+              listing work — it shows while the gate is closed. */}
       <div className="flex flex-wrap items-center gap-2">
+        <NeedsActivationMark dataAttr="account-entries" />
         <AppButton
           size="sm"
           variant="secondary"

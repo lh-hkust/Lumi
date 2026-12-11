@@ -1,0 +1,245 @@
+//! The scheduler's lifecycle as the Shell drives it (T 4.6 / FR-SH-09
+//! ACT-04).
+//!
+//! The scheduler is started only while activation is in force. "Not in
+//! force" is every state but activated: never activated, expired, a code
+//! for another edition, another device's record, an invalid record, an
+//! unreadable device identifier. Nothing here rewrites task data — the
+//! tasks' enabled flags and next-run projections stay exactly as they
+//! are, and resume on their own plans once the device is activated.
+//!
+//! * **Startup** — the app wiring calls [`ensure_started`] only when the
+//!   loaded activation is in force; otherwise no scheduler, and no idle
+//!   sampler, exists in the process.
+//! * **Activation while running** — the activation command calls
+//!   [`ensure_started`] again: idempotent, a second scheduler is never
+//!   started (a new code entered while already activated changes nothing).
+//! * **Expiry while running** — the monitor re-checks activation against
+//!   the wall clock every [`ACTIVATION_RECHECK_INTERVAL`] (ACT-04 — a
+//!   fixed re-check, not one long sleep, so it survives clock changes and
+//!   any validity length). When activation is no longer in force it
+//!   stops the scheduler, clears the cooldown overrides the scheduler
+//!   published (so a tripped breaker rests the default ten minutes again,
+//!   not one scheduling period), and tells the UI. Runs that already
+//!   started finish; no new scheduled run is produced.
+//!
+//! This is Shell wiring: it composes the engine, the task store and the
+//! scheduler the composition root already assembles, and changes nothing
+//! in `core/`.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tauri::{Emitter, Manager, Runtime};
+
+use crate::app::activation::{ActivationService, ActivationStatus};
+use crate::core::acquisition::task::TaskModelStore;
+use crate::core::acquisition::WorkEngine;
+use crate::core::scheduler::{
+    IdleJudge, OsIdleSource, Scheduler, SchedulerConfig, SchedulerHandle, TokioScheduleClock,
+};
+
+/// How often the running scheduler's activation is re-checked against
+/// the wall clock. After an expiry the scheduler may fire a due task for
+/// at most one more re-check interval (ACT-04's accepted window).
+pub const ACTIVATION_RECHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
+
+/// The event the UI listens for: the activation state changed while the
+/// app was running (the payload is the new [`ActivationStatus`]).
+pub const ACTIVATION_CHANGED_EVENT: &str = "activation_changed";
+
+/// The Shell's hold on the running scheduler and its activation monitor.
+/// Managed as Tauri state; empty while no scheduler runs.
+#[derive(Default)]
+pub struct SchedulerSlot {
+    running: Mutex<Running>,
+}
+
+/// What the slot holds while a scheduler runs.
+#[derive(Default)]
+struct Running {
+    scheduler: Option<SchedulerHandle>,
+    monitor: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl SchedulerSlot {
+    /// Runs one update under the slot's lock. The slot is managed by the
+    /// app wiring before any command runs; a harness that did not
+    /// manage one gets it here.
+    fn update<R: Runtime, T>(
+        app: &tauri::AppHandle<R>,
+        update: impl FnOnce(&mut Running) -> T,
+    ) -> T {
+        if app.try_state::<SchedulerSlot>().is_none() {
+            app.manage(SchedulerSlot::default());
+        }
+        let slot = app.state::<SchedulerSlot>();
+        let mut running = slot.running.lock().expect("the scheduler slot lock");
+        update(&mut running)
+    }
+}
+
+/// Whether a scheduler is running in this process.
+pub fn scheduler_running<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    if app.try_state::<SchedulerSlot>().is_none() {
+        return false;
+    }
+    SchedulerSlot::update(app, |running| running.scheduler.is_some())
+}
+
+/// Wakes the running scheduler for an immediate re-evaluation (the
+/// schedule-mutating commands' kick): the loop's next pass re-derives
+/// the touched task's `next_run_at` at once. A no-op while no scheduler
+/// runs — unactivated, the projections stay as the store wrote them.
+pub fn kick_scheduler<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if app.try_state::<SchedulerSlot>().is_none() {
+        return;
+    }
+    SchedulerSlot::update(app, |running| {
+        if let Some(scheduler) = running.scheduler.as_ref() {
+            scheduler.kick();
+        }
+    });
+}
+
+/// Starts the scheduler unless one is already running, and announces
+/// startup complete (TSK-06's catch-up grace). Answers whether a
+/// scheduler was started.
+///
+/// Idempotent: with a scheduler already running this does nothing, so an
+/// activation entered while the device is already activated never starts
+/// a second one. Must be awaited inside the async runtime (the scheduler
+/// and the idle sampler spawn their tasks there) — the startup wiring
+/// enters it with `tauri::async_runtime::block_on`, the activation
+/// command is already inside it.
+pub async fn ensure_started<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    ensure_started_with(app, ACTIVATION_RECHECK_INTERVAL).await
+}
+
+/// [`ensure_started`] with the monitor's re-check interval as a
+/// parameter — the test seam for the expiry path.
+pub async fn ensure_started_with<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    recheck_interval: Duration,
+) -> bool {
+    if scheduler_running(app) {
+        return false;
+    }
+    let (Some(engine), Some(tasks)) = (
+        app.try_state::<Arc<WorkEngine>>(),
+        app.try_state::<Arc<TaskModelStore>>(),
+    ) else {
+        tracing::error!("the scheduler cannot start: the engine or the task store is not managed");
+        return false;
+    };
+    let engine = Arc::clone(engine.inner());
+    let breakers = Arc::clone(engine.breakers());
+    let idle = IdleJudge::start(Arc::new(OsIdleSource::new()));
+    let handle = Scheduler::new(
+        engine,
+        Arc::clone(tasks.inner()),
+        Arc::new(TokioScheduleClock::new()),
+        idle,
+        Some(breakers),
+        SchedulerConfig::default(),
+    )
+    .start();
+    handle.mark_startup_complete();
+    let monitor = spawn_monitor(app.clone(), recheck_interval);
+    // A second starter that raced past the check above finds the slot
+    // taken here and its own scheduler is stopped again.
+    let started = SchedulerSlot::update(app, |running| {
+        if running.scheduler.is_some() {
+            return false;
+        }
+        if let Some(previous) = running.monitor.take() {
+            previous.abort();
+        }
+        running.scheduler = Some(handle.clone());
+        running.monitor = Some(monitor);
+        true
+    });
+    if !started {
+        handle.stop();
+        return false;
+    }
+    tracing::info!("the scheduler started: activation is in force");
+    true
+}
+
+/// Stops the running scheduler and clears the cooldown overrides it
+/// published. Answers whether a scheduler was running.
+///
+/// In-flight evaluations finish and runs that already started run to
+/// their terminals — the scheduler never aborts work; only new scheduled
+/// triggers cease.
+pub fn stop_scheduler<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    if app.try_state::<SchedulerSlot>().is_none() {
+        return false;
+    }
+    let stopped = SchedulerSlot::update(app, |running| {
+        let handle = running.scheduler.take()?;
+        handle.stop();
+        if let Some(monitor) = running.monitor.take() {
+            monitor.abort();
+        }
+        Some(())
+    });
+    if stopped.is_none() {
+        return false;
+    }
+    // The scheduler published one scheduling period as the cooldown of
+    // every platform with a scheduled task. Left in place, a user back
+    // on the standard edition would wait a whole period after one trip
+    // instead of the default ten minutes.
+    if let Some(engine) = app.try_state::<Arc<WorkEngine>>() {
+        engine.breakers().set_cooldown_overrides(HashMap::new());
+    }
+    tracing::info!("the scheduler stopped: activation is no longer in force");
+    true
+}
+
+/// One re-check of the activation state: when it is no longer in force
+/// and a scheduler is running, stops it and tells the UI. Answers
+/// whether the scheduler was stopped.
+pub fn recheck_activation<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    let Some(service) = app.try_state::<Arc<ActivationService>>() else {
+        return false;
+    };
+    if service.is_activated() || !scheduler_running(app) {
+        return false;
+    }
+    if !stop_scheduler(app) {
+        return false;
+    }
+    announce(app, &service.status());
+    true
+}
+
+/// Tells the UI the activation state changed.
+pub fn announce<R: Runtime>(app: &tauri::AppHandle<R>, status: &ActivationStatus) {
+    let _ = app.emit(ACTIVATION_CHANGED_EVENT, status);
+}
+
+/// The periodic re-check: every `interval`, judge the activation against
+/// the wall clock; stop the scheduler on the first re-check that finds it
+/// no longer in force, then end.
+fn spawn_monitor<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    interval: Duration,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // The first tick completes immediately; the scheduler was just
+        // started on an in-force activation, so it carries no information.
+        tick.tick().await;
+        loop {
+            tick.tick().await;
+            if recheck_activation(&app) {
+                break;
+            }
+        }
+    })
+}

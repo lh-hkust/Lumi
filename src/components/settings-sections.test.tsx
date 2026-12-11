@@ -329,9 +329,11 @@ describe("the about section (rendered)", () => {
     expect(html).toContain(zhCN.app.title);
     expect(html).toContain(zhCN.settings.about.description);
     expect(html).toContain(`data-settings-about="version">${packageJson.version}</dd>`);
-    // Vitest runs the DEV lane of the bundle.
+    // Vitest runs the DEV lane of the bundle — the build line states
+    // the build scope (T 4.6 / FR-SH-09 ACT-02), and a dev bundle is
+    // always a debug build.
     expect(html).toContain(
-      `data-settings-about="build">${zhCN.settings.about.build_channel.dev}</dd>`,
+      `data-settings-about="build">${zhCN.settings.about.build_scope.dev}</dd>`,
     );
     expect(html).not.toContain(zhCN.settings.about.version_unknown);
   });

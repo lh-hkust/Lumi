@@ -168,11 +168,45 @@
       "description": "A desktop collector for social platform works — paste a link and the work is captured and archived to your local library.",
       "version": "Version",
       "build": "Build",
-      "build_channel": {
-        "dev": "Development",
-        "release": "Release"
+      "version_unknown": "Unknown",
+      "build_scope": {
+        "dev": "Dev build",
+        "preview": "Pre-release build",
+        "beta": "Beta build",
+        "stable": "Stable build"
+      }
+    },
+    "activation": {
+      "title": "Activation",
+      "description": "Without activation this is the standard edition: collecting a single link works, and the downloaded library stays fully available. Enter an activation code to use batch and scheduled collecting. Activation is verified offline on this device.",
+      "loading": "Reading the activation state…",
+      "done": "Activated",
+      "device_code": "Device code",
+      "device_code_hint": "Send this device code to the beta issuer to receive an activation code bound to this device.",
+      "copy": "Copy",
+      "copied": "Copied",
+      "copy_failed": "Copy failed — select the device code and copy it manually.",
+      "code_label": "Activation code",
+      "code_hint": "Paste the activation code the beta issuer provided.",
+      "code_placeholder": "Paste the activation code",
+      "activate": "Activate",
+      "activating": "Activating…",
+      "code_required": "Enter an activation code first",
+      "failed": "Activation could not be completed; try again later",
+      "activated_at": "Activated on",
+      "expires_at": "Valid until",
+      "no_expiry": "No expiry",
+      "state": {
+        "unactivated": "Standard edition (not activated)",
+        "activated": "Activated",
+        "expired": "Your activation has expired and this is the standard edition again; get a new activation code",
+        "device_mismatch": "This device's activation record belongs to another device; get a new code with this device's code",
+        "scope_mismatch": "The current activation code can't be used on this build, so this is the standard edition again; get a code for the current edition",
+        "invalid": "This device's activation record is invalid; enter an activation code again",
+        "fingerprint_unavailable": "This device's identifier could not be read; activation is unavailable",
+        "unavailable": "The activation state is unavailable right now"
       },
-      "version_unknown": "Unknown"
+      "code_scope": "Code edition"
     },
     "logs": {
       "description": "Log retention and location.",
@@ -693,7 +727,19 @@
     "interrupted": "The last run was interrupted before it finished (the app exited or crashed). You can run the task again.",
     "task_state_changed": "The run's state changed; the action was not applied",
     "invalid_interval": "The schedule interval cannot be under 1 hour. Adjust it and retry.",
-    "account_unavailable": "The account service is temporarily unavailable; try again shortly"
+    "account_unavailable": "The account service is temporarily unavailable; try again shortly",
+    "activation_required": "This feature needs activation. Enter an activation code under Settings → About; collecting a single link works without one",
+    "activation_invalid_code": "This is not a well-formed activation code; check it and paste it again",
+    "activation_bad_signature": "Invalid activation code: it was not issued by us",
+    "activation_device_mismatch": "This activation code is bound to another device; get a new one with this device's code",
+    "activation_expired": "This activation code has expired; get a new one",
+    "activation_fingerprint_unavailable": "This device's identifier could not be read; activation is unavailable",
+    "activation_storage_unavailable": "The activation state could not be saved; check that the data directory is writable",
+    "activation_unavailable": "Activation is unavailable right now; try again later",
+    "activation_gate_expired": "Your activation has expired. Enter a new activation code under Settings → About",
+    "activation_gate_fingerprint_unavailable": "This device's identifier can't be read right now, so batch and scheduled collecting are unavailable; collecting a single link still works",
+    "activation_scope_mismatch": "This activation code is only for the {{edition}} and can't be used on this build; get a code for the current edition",
+    "activation_dev_signed": "This activation code was not issued for the stable edition and can't be used on it; get a stable-edition code"
   },
   "tasks": {
     "section_active": "In progress",
@@ -813,6 +859,16 @@
       "title": "Edit schedule",
       "description": "Adjust “{{title}}”'s mode and interval; the next run recomputes the moment you save.",
       "save": "Save"
+    },
+    "next_run_paused": "Paused",
+    "banner": {
+      "required": "Scheduled collecting needs activation",
+      "expired": "Scheduled collecting is paused: your activation has expired",
+      "fingerprint_unavailable": "Scheduled collecting is unavailable right now"
     }
+  },
+  "activation": {
+    "needs_activation": "Activation required",
+    "go_activate": "Activate"
   }
 }
