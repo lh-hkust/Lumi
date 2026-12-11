@@ -1737,7 +1737,9 @@ impl EntryRow {
 }
 
 /// Reads one entry by the INV-LIB-01 key; `None` when absent.
-fn read_entry(
+/// Crate-visible: the cleanup module (`storage::cleanup`) reads the
+/// entries a removal targets inside its own transaction.
+pub(crate) fn read_entry(
     conn: &Connection,
     platform: &str,
     work_id: &str,

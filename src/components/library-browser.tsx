@@ -27,6 +27,7 @@ import { AppButton } from "@/components/app/app-button";
 import { AppCombobox } from "@/components/app/app-combobox";
 import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
+import { LibraryCleanupDialog } from "@/components/library-cleanup-dialog";
 import { LibraryGroupSidebar } from "@/components/library-group-sidebar";
 import { LibraryDetailPanel } from "@/components/library-detail-panel";
 import { LibraryOrganizeBar } from "@/components/library-organize-bar";
@@ -38,6 +39,7 @@ import {
 import { OrganizeDeleteDialog, OrganizeNameDialog } from "@/components/library-organize-prompts";
 import { LibraryTagFilter } from "@/components/library-tag-filter";
 import { RestoreDialog } from "@/components/restore-dialog";
+import { cleanupErrorCode, deleteLibraryOrphan, removeLibraryEntries } from "@/lib/library-cleanup";
 import { VerifyDialog } from "@/components/verify-dialog";
 import { VirtualScroller } from "@/components/virtual-scroller";
 import { revealPath } from "@/lib/acquisition";
@@ -106,6 +108,13 @@ import {
   type LibraryGroupDto,
   type LibraryTagDto,
 } from "@/lib/library-organize";
+import {
+  cleanupReducer,
+  initialCleanupState,
+  orphanNotice,
+  removalNotice,
+  type CleanupNotice,
+} from "@/lib/library-cleanup-state";
 import {
   initialOrganizeState,
   keyId,
@@ -206,6 +215,11 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
   const [groupsPane, setGroupsPane] = useState<"auto" | "open" | "closed">("auto");
   const [organize, dispatchOrganize] = useReducer(organizeReducer, undefined, initialOrganizeState);
   const [membership, setMembership] = useState<SelectionMembership | null>(null);
+  // The cleanup pane (T 4.8 / FR-LB-09): the IA-05 confirmation that
+  // precedes a removal or an orphan deletion, and the notice a completed
+  // one leaves. The behavior lives in the pure reducer
+  // (src/lib/library-cleanup-state.ts).
+  const [cleanup, dispatchCleanup] = useReducer(cleanupReducer, undefined, initialCleanupState);
   const sidebarVisible = groupsPane === "open" || (groupsPane === "auto" && !isEmptyLibrary(state));
   const selectedIds = useMemo(() => new Set(organize.selected.map(keyId)), [organize.selected]);
 
@@ -565,6 +579,22 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
     })();
   }, []);
 
+  // — the cleanup actions (T 4.8 / FR-LB-09). The organize bar's Remove
+  // opens the IA-05 confirmation for the current selection; the verify
+  // report's remove-missing and orphan Delete open it for their own
+  // targets. The confirm is the only path to the cleanup commands; a
+  // refusal keeps the dialog open with its copy, a success closes it,
+  // leaves the notice, and refreshes the loaded rows and the two
+  // listings — plus a fresh reconcile when the cleanup came from the
+  // verify report, whose marks must not survive the cleanup.
+  const requestRemoveSelection = useCallback(() => {
+    dispatchCleanup({
+      type: "entries-remove-requested",
+      keys: organize.selected,
+      source: "selection",
+    });
+  }, [organize.selected]);
+
   // — the toolbar's options —
   const platformOptions = useMemo<AppSelectOption[]>(() => {
     const options: AppSelectOption[] = [{ value: "all", label: t("library.browse.filter_all") }];
@@ -731,6 +761,32 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
   // refusal (the directory moved or deleted) rejects, and the panel
   // shows its own notice.
   const openWorkFolder = useCallback((directory: string) => revealPath(directory), []);
+
+  const confirmCleanup = useCallback(async () => {
+    const dialog = cleanup.dialog;
+    if (dialog === null || cleanup.busy) return;
+    dispatchCleanup({ type: "confirm-started" });
+    try {
+      let notice: CleanupNotice;
+      if (dialog.type === "entries") {
+        const outcome = await removeLibraryEntries(dialog.keys, dialog.deleteFiles);
+        notice = removalNotice(outcome, dialog.keys.length);
+      } else {
+        const outcome = await deleteLibraryOrphan(dialog.directory);
+        notice = orphanNotice(outcome, dialog.directory);
+      }
+      dispatchCleanup({ type: "confirm-succeeded", notice });
+      // The removed works leave the selection with the library.
+      if (dialog.type === "entries" && dialog.source === "selection") {
+        dispatchOrganize({ type: "selection-cleared" });
+      }
+      await refreshAfterOrganize();
+      const fromVerify = dialog.type === "orphan" || dialog.source === "missing";
+      if (fromVerify) openVerify();
+    } catch (error) {
+      dispatchCleanup({ type: "confirm-failed", code: cleanupErrorCode(error) });
+    }
+  }, [cleanup.dialog, cleanup.busy, refreshAfterOrganize, openVerify]);
 
   // The stable per-card callbacks (the cards are memoized rows).
   const toggleEntry = useCallback(
@@ -1009,6 +1065,36 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
         </span>
       </div>
 
+      {/* — the last cleanup's one-line notice (T 4.8): what was removed
+          and, when chosen, how many files went with it — dismissible. — */}
+      {cleanup.notice ? (
+        <p
+          className="text-muted-foreground flex items-center gap-2 text-xs"
+          role="status"
+          data-cleanup-notice={cleanup.notice.type}
+        >
+          <span>
+            {cleanup.notice.type === "removed"
+              ? cleanup.notice.files > 0
+                ? t("library.cleanup.notice.removed_with_files", {
+                    count: cleanup.notice.count,
+                    files: cleanup.notice.files,
+                  })
+                : t("library.cleanup.notice.removed", { count: cleanup.notice.count })
+              : t("library.cleanup.notice.orphan_deleted", { count: cleanup.notice.count })}
+          </span>
+          <AppButton
+            variant="ghost"
+            size="sm"
+            className="h-6 text-xs"
+            onClick={() => dispatchCleanup({ type: "notice-dismissed" })}
+            data-cleanup-notice-dismiss="true"
+          >
+            {t("actions.close")}
+          </AppButton>
+        </p>
+      ) : null}
+
       {/* — the tag filter row (FR-LB-10, the J8 tag view): every tag as a
           toggle chip; absent on the first-run empty library — */}
       {isEmptyLibrary(state) ? null : (
@@ -1138,6 +1224,7 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
               onClear={() => dispatchOrganize({ type: "selection-cleared" })}
               onTag={() => dispatchOrganize({ type: "dialog-opened", dialog: { type: "tag" } })}
               onGroup={() => dispatchOrganize({ type: "dialog-opened", dialog: { type: "group" } })}
+              onRemove={requestRemoveSelection}
             />
           ) : null}
         </div>
@@ -1220,12 +1307,33 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
         onRedownloadToggle={toggleRedownload}
         onClose={closeRestore}
       />
+      {/* — the cleanup confirmation (T 4.8 / FR-LB-09, IA-05): the second
+          step before a removal or an orphan deletion — */}
+      <LibraryCleanupDialog
+        state={cleanup}
+        onToggleDeleteFiles={(value) => dispatchCleanup({ type: "delete-files-toggled", value })}
+        onConfirm={() => void confirmCleanup()}
+        onClose={() => dispatchCleanup({ type: "dialog-closed" })}
+      />
       <VerifyDialog
         state={verify}
         onVerify={openVerify}
         onRedownload={runRedownload}
         onRegisterOrphan={registerOneOrphan}
         onRegisterAll={registerAllOrphans}
+        onRemoveMissing={() =>
+          dispatchCleanup({
+            type: "entries-remove-requested",
+            keys: (verify.report?.missing ?? []).map((entry) => ({
+              platform: entry.platform,
+              work_id: entry.work_id,
+            })),
+            source: "missing",
+          })
+        }
+        onDeleteOrphan={(directory, fileCount) =>
+          dispatchCleanup({ type: "orphan-delete-requested", directory, fileCount })
+        }
         onClose={() => dispatchVerify({ type: "closed" })}
       />
       {/* — the detail panel (T U.17b / FR-LB-12, J8 step 2b): the side sheet

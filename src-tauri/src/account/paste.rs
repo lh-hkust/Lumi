@@ -222,22 +222,73 @@ pub async fn paste_login(
             "paste parse ignored bad lines"
         );
     }
-    // 2. Validate (probe) — 验证失败不入库.
-    match probe.probe(&parsed.cookies).await {
-        Ok(ProbeOutcome::Valid) => {}
-        Ok(ProbeOutcome::LoginRequired) => {
-            tracing::info!("paste validation refused: the session is invalid");
-            return Err(PasteLoginError::InvalidSession);
-        }
-        Err(error) => {
-            tracing::warn!("paste validation could not verify: {error}");
-            return Err(PasteLoginError::Unverifiable(error));
+    // 2 + 3. Validate (probe), then land — the tail both manual
+    //    login variants share (验证失败不入库).
+    let skipped = parsed.skipped_lines.len();
+    let account = validate_and_land(store, cipher, probe, &parsed.cookies, "paste").await?;
+    Ok(PasteLoginOutcome {
+        account,
+        skipped_lines: skipped,
+    })
+}
+
+/// Why the shared validate-and-land tail refused.
+#[derive(Debug)]
+pub(crate) enum LandingRefusal {
+    /// The probe answered "login required": the cookie set does not
+    /// authenticate. Nothing was stored.
+    InvalidSession,
+    /// The probe could not verify (network or an uninterpretable
+    /// answer). Nothing was stored.
+    Unverifiable(ProbeError),
+    /// The landing (seal + store) failed after a passing validation.
+    Landing(LoginError),
+    /// The blocking landing task did not complete.
+    Task(String),
+}
+
+impl From<LandingRefusal> for PasteLoginError {
+    fn from(refusal: LandingRefusal) -> Self {
+        match refusal {
+            LandingRefusal::InvalidSession => Self::InvalidSession,
+            LandingRefusal::Unverifiable(error) => Self::Unverifiable(error),
+            LandingRefusal::Landing(error) => Self::Landing(error),
+            LandingRefusal::Task(message) => Self::Landing(LoginError::Task(message)),
         }
     }
-    // 3. Land: seal + insert through the login flow's own path (the
-    //    read-back record rides the same blocking task).
-    let skipped = parsed.skipped_lines.len();
-    let cookies = parsed.cookies;
+}
+
+/// The validate-then-land tail of the manual login variants (J4 变体:
+/// 解析 + 验证后入库): run the [`SessionProbe`] — an invalid session
+/// refuses with the specific reason and an unverifiable probe refuses
+/// too, both with nothing stored — then land a `Valid` verdict through
+/// the login flow's own sealing path (`complete_login`: the same
+/// encrypted, `active` materialization the WebView variant produces).
+/// `lane` names the caller in the two log lines.
+///
+/// Blocking SQLite work runs on a blocking task (the IPC layer's
+/// convention); the probe runs on the async worker.
+pub(crate) async fn validate_and_land(
+    store: std::sync::Arc<AccountStore>,
+    cipher: std::sync::Arc<AccountCipher>,
+    probe: std::sync::Arc<dyn SessionProbe>,
+    cookies: &KeyCookies,
+    lane: &'static str,
+) -> Result<crate::account::store::AccountRecord, LandingRefusal> {
+    match probe.probe(cookies).await {
+        Ok(ProbeOutcome::Valid) => {}
+        Ok(ProbeOutcome::LoginRequired) => {
+            tracing::info!(lane, "session validation refused: the session is invalid");
+            return Err(LandingRefusal::InvalidSession);
+        }
+        Err(error) => {
+            tracing::warn!(lane, %error, "session validation could not verify");
+            return Err(LandingRefusal::Unverifiable(error));
+        }
+    }
+    // Land: seal + insert through the login flow's own path (the
+    // read-back record rides the same blocking task).
+    let cookies = cookies.clone();
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let account_id = complete_login(&store, &cipher, "douyin", "douyin", &cookies)?;
         // Read the row back for the page's card — a just-landed row
@@ -248,12 +299,8 @@ pub async fn paste_login(
             .ok_or_else(|| LoginError::Task("the just-landed account row is missing".to_owned()))
     })
     .await
-    .map_err(|error| PasteLoginError::Landing(LoginError::Task(error.to_string())))?;
-    let account = joined?;
-    Ok(PasteLoginOutcome {
-        account,
-        skipped_lines: skipped,
-    })
+    .map_err(|error| LandingRefusal::Task(error.to_string()))?;
+    joined.map_err(LandingRefusal::Landing)
 }
 
 #[cfg(test)]

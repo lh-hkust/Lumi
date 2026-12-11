@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { FolderPlusIcon, TagsIcon } from "lucide-react";
+import { FolderPlusIcon, TagsIcon, Trash2Icon } from "lucide-react";
 
 import { AppButton } from "@/components/app/app-button";
 
@@ -7,8 +7,9 @@ import { AppButton } from "@/components/app/app-button";
  * The organize mode's floating bar (T U.17a, J8 step 3): the bottom bar
  * of the browse while the multi-select mode is on. It answers the three
  * questions of the mode: what is selected (the counter), how to select
- * everything the filters match (select all), and what organizing can be
- * done with it (tag / add to group).
+ * everything the filters match (select all), and what can be done with
+ * it (tag / add to group — and, T 4.8, remove the selected works from
+ * the library, which opens the IA-05 confirmation rather than acting).
  *
  * With nothing selected the counter reads as the mode's hint (click
  * cards to select works) and the two organize actions wait — there is
@@ -32,6 +33,8 @@ export interface LibraryOrganizeBarProps {
   onTag: () => void;
   /** The group editor opened for the selection. */
   onGroup: () => void;
+  /** The removal confirmation opened for the selection (T 4.8). */
+  onRemove: () => void;
 }
 
 export function LibraryOrganizeBar({
@@ -42,6 +45,7 @@ export function LibraryOrganizeBar({
   onClear,
   onTag,
   onGroup,
+  onRemove,
 }: LibraryOrganizeBarProps) {
   const { t } = useTranslation();
   const none = selectedCount === 0;
@@ -87,6 +91,19 @@ export function LibraryOrganizeBar({
         <AppButton size="sm" disabled={busy || none} onClick={onGroup} data-organize-group="true">
           <FolderPlusIcon className="size-3.5" aria-hidden="true" />
           {t("library.organize.bar_group")}
+        </AppButton>
+        {/* The destructive action stays a quiet entry (the T U.7
+            demotion): the IA-05 confirmation carries the danger weight. */}
+        <AppButton
+          variant="ghost"
+          size="sm"
+          className="text-muted-foreground"
+          disabled={busy || none}
+          onClick={onRemove}
+          data-organize-remove="true"
+        >
+          <Trash2Icon className="size-3.5" aria-hidden="true" />
+          {t("library.organize.bar_remove")}
         </AppButton>
       </div>
     </div>

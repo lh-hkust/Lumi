@@ -213,6 +213,7 @@ describe("the multi-select bar (J8 step 3)", () => {
         onClear: NOOP,
         onTag: NOOP,
         onGroup: NOOP,
+        onRemove: NOOP,
       }),
     );
   }

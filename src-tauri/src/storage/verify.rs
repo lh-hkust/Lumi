@@ -25,9 +25,11 @@
 //! {work}/` plus the Manifest — so a full-root walk is exactly "the
 //! library's files", at the cost of one directory traversal. Two
 //! kinds of files are exempt from orphan marking: the root's
-//! `manifest.jsonl` (the projection, not a work file) and any `*.part`
+//! `manifest.jsonl` (the projection, not a work file), any `*.part`
 //! file anywhere (in-flight downloads — the T 2.4 crash sweep owns
-//! those, never the reconcile).
+//! those, never the reconcile), and the cleanup staging directory
+//! (`storage::cleanup::STAGING_DIR_NAME` — a torn removal's holding
+//! area, which the sweep below settles before the scan classifies).
 //!
 //! External entries (`external: true`, imported from a manifest whose
 //! files live elsewhere) verify against the current root like any
@@ -59,6 +61,22 @@
 //!   directory's tail (LIB-DIR-02: the id is always preserved there —
 //!   可反查).
 //! * **忽略** — a UI-only no-op: the report closes, nothing changes.
+//! * **移除** (T 4.8, FR-LB-09) — a missing entry's *record* leaves the
+//!   library through [`crate::storage::cleanup::remove_entries`] (one
+//!   transaction, the files optional). The work was already gone from
+//!   disk; this clears the row that still names it, so a re-verify
+//!   reports nothing missing.
+//! * **删除孤儿** (T 4.8) — an orphan group's unregistered files leave
+//!   the disk through [`crate::storage::cleanup::delete_orphan`] (the
+//!   group's unregistered files only, staged so a locked file is a full
+//!   rollback); a re-verify reports nothing orphaned there.
+//!
+//! The two latter disposals are the report's destructive ones: the UI
+//! gates both behind the IA-05 confirmation (interaction spec §5).
+//!
+//! Every verify run first sweeps a cleanup staging a crash may have left
+//! behind ([`crate::storage::cleanup::sweep_staging`]) — the report then
+//! classifies the library as it really is.
 //!
 //! All methods are blocking I/O — callers keep storage work off the
 //! render thread (AGENTS.md).
@@ -153,6 +171,9 @@ impl VerifyReport {
 /// Runs one reconcile pass (see the module docs). All SQLite and file
 /// work is blocking — the IPC command wraps this in `spawn_blocking`.
 pub fn verify_library(store: &LibraryStore) -> Result<VerifyReport, LibraryError> {
+    // A removal a crash tore leaves its files staged; settle that first
+    // so the report below classifies the library as it really is.
+    crate::storage::cleanup::sweep_staging(store);
     let root = store.library_root();
     let entries = store.list_entries()?;
 
@@ -208,12 +229,14 @@ pub fn verify_library(store: &LibraryStore) -> Result<VerifyReport, LibraryError
 
 /// Walks the library root collecting unregistered files, grouped by
 /// their containing directory (ascending). Exemptions: the root's
-/// Manifest and any `*.part` file (see the module docs).
+/// Manifest, any `*.part` file, and the cleanup staging directory (see
+/// the module docs).
 fn scan_orphans(root: &Path, recorded: &[String]) -> Result<Vec<OrphanWorkDto>, LibraryError> {
     let recorded_set: std::collections::BTreeSet<&str> =
         recorded.iter().map(String::as_str).collect();
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    walk_files(root, root, &mut |relative| {
+    let staging = root.join(crate::storage::cleanup::STAGING_DIR_NAME);
+    walk_files(root, root, &staging, &mut |relative| {
         if recorded_set.contains(relative.as_str()) {
             return;
         }
@@ -235,6 +258,7 @@ fn scan_orphans(root: &Path, recorded: &[String]) -> Result<Vec<OrphanWorkDto>, 
 fn walk_files(
     dir: &Path,
     scan_root: &Path,
+    skip_dir: &Path,
     report: &mut dyn FnMut(String),
 ) -> Result<(), LibraryError> {
     let entries = fs::read_dir(dir).map_err(|source| LibraryError::FileStat {
@@ -248,7 +272,13 @@ fn walk_files(
         })?;
         let path = entry.path();
         match entry.file_type() {
-            Ok(file_type) if file_type.is_dir() => walk_files(&path, scan_root, report)?,
+            Ok(file_type) if file_type.is_dir() => {
+                // The cleanup staging is a torn operation's holding area,
+                // never library content (its own sweep settles it).
+                if path != skip_dir {
+                    walk_files(&path, scan_root, skip_dir, report)?;
+                }
+            }
             Ok(file_type) if file_type.is_file() => {
                 if path.extension().and_then(|e| e.to_str()) == Some("part") {
                     continue;

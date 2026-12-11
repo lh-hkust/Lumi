@@ -3,7 +3,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 /**
  * Account bindings (T 1.9 / FR-AC-01 / J4; T 3.1 / FR-AC-04; T 3.2 /
- * FR-AC-02): the login window entry, the paste-Cookie entry, the
+ * FR-AC-02; T 4.8 / FR-AC-03): the login window entry, the paste-Cookie
+ * entry, the cookies.txt import entry, the
  * account card list, and the management trio (label rename, delete
  * preview, delete), plus the `account_state_changed` event the login
  * flow reports through (state transitions are events, never modals).
@@ -67,6 +68,19 @@ export interface PasteLoginResult {
   skipped_lines: number;
 }
 
+/** The cookies.txt import's outcome (FR-AC-03): the landed card plus
+ * the parse's notes — counts and line numbers only, never cookie
+ * content. */
+export interface CookiesTxtImportResult {
+  account: AccountRecord;
+  /** Cookies stored for the platform domain. */
+  imported: number;
+  /** Cookies ignored because they belong to other domains. */
+  other_domain: number;
+  /** 1-based line numbers that did not parse (skipped). */
+  bad_lines: number[];
+}
+
 /** One task bound to an account — the delete dialog's list entry. */
 export interface BoundTaskRef {
   task_id: number;
@@ -89,6 +103,9 @@ export interface DeleteOutcome {
 export interface AccountCommandError {
   code: string;
   message: string;
+  /** The 1-based line numbers a cookies.txt format refusal names
+   * (FR-AC-03's specific reason); absent for every other refusal. */
+  lines?: number[];
 }
 
 /** The label rule (mirror of the Rust `LABEL_MAX_CHARS`), in chars. */
@@ -197,6 +214,41 @@ export async function pasteCookie(text: string): Promise<PasteLoginResult> {
     return { ...result, account: normalizeAccountRecord(result.account) };
   } catch (error) {
     throw commandError(error, "account_paste_unverifiable");
+  }
+}
+
+/** A non-negative count; anything else reads as 0. */
+function count(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/** Normalizes a raw cookies.txt import outcome — a payload without its
+ * notes reads as "nothing to report", never throws. */
+export function normalizeCookiesTxtResult(value: unknown): CookiesTxtImportResult {
+  const result = (value ?? {}) as Partial<CookiesTxtImportResult>;
+  return {
+    account: normalizeAccountRecord(result.account),
+    imported: count(result.imported),
+    other_domain: count(result.other_domain),
+    bad_lines: Array.isArray(result.bad_lines)
+      ? result.bad_lines.filter((line): line is number => typeof line === "number")
+      : [],
+  };
+}
+
+/**
+ * The J4 cookies.txt variant (FR-AC-03): parse the browser-exported
+ * Netscape cookies.txt text, keep the platform domain's cookies,
+ * validate them, and land the account — or refuse with the specific
+ * reason (the `account_cookies_txt_*` code family; a format refusal
+ * additionally carries its line numbers). The file's text never echoes
+ * back.
+ */
+export async function importCookiesTxt(text: string): Promise<CookiesTxtImportResult> {
+  try {
+    return normalizeCookiesTxtResult(await invoke<unknown>("import_cookies_txt", { text }));
+  } catch (error) {
+    throw commandError(error, "account_cookies_txt_failed");
   }
 }
 

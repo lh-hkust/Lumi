@@ -339,6 +339,8 @@
       "orphan_register_all": "Register all ({{count}})",
       "orphan_registered": "Registered",
       "redownload": "Redownload missing",
+      "orphan_delete": "Delete",
+      "remove_missing": "Remove missing records",
       "redownload_done": "Redownload is on: {{count}} work(s) will be re-collected at the next task run (redownload_missing).",
       "ignore": "Ignore",
       "rerun": "Re-verify",
@@ -357,6 +359,7 @@
       "selected": "{{count}} selected",
       "bar_tag": "Add tags",
       "bar_group": "Add to group",
+      "bar_remove": "Remove",
       "bar_hint": "Click cards to select works",
       "groups_title": "Groups",
       "groups_create": "New group",
@@ -461,6 +464,34 @@
       "not_found_title": "This work is no longer in the library",
       "not_found_body": "Its record was removed. Close this panel to see the refreshed list.",
       "failed": "The details could not be read. Please try again."
+    },
+    "cleanup": {
+      "dialog": {
+        "title": "Remove works",
+        "description_keep": "This removes {{count}} work(s) from the library. Their files stay on disk as they are — register or delete them later from Verify.",
+        "description_delete": "This removes {{count}} work(s) from the library and deletes all their files on disk. Deleted files cannot be recovered.",
+        "missing_title": "Remove missing records",
+        "missing_description_keep": "This removes the library records of {{count}} work(s) whose files are missing. Files still on disk stay where they are.",
+        "missing_description_delete": "This removes the library records of {{count}} work(s) whose files are missing and deletes whatever is still on disk. Deleted files cannot be recovered.",
+        "delete_files": "Also delete the files on disk",
+        "delete_files_hint": "Off by default: only the records are removed and the files stay in place. Turn on to delete the files too.",
+        "confirm": "Remove",
+        "orphan_title": "Delete unregistered files",
+        "orphan_description": "This deletes the {{count}} unregistered file(s) under {{directory}}. This cannot be undone.",
+        "orphan_confirm": "Delete files"
+      },
+      "notice": {
+        "removed": "Removed {{count}} work(s).",
+        "removed_with_files": "Removed {{count}} work(s) and deleted {{files}} file(s).",
+        "orphan_deleted": "Deleted {{count}} unregistered file(s)."
+      },
+      "errors": {
+        "entry_not_found": "Some of the selected works are no longer in the library, so nothing was removed. Refresh the list and select again.",
+        "empty_selection": "Select the works to remove first.",
+        "file_locked": "A file is in use by another program, so nothing was removed and everything stays as it was. Close the program using these files and try again.",
+        "orphan_invalid": "This folder no longer exists or is outside the library. Run Verify again and retry.",
+        "failed": "The removal did not complete. Please try again."
+      }
     }
   },
   "accounts": {
@@ -549,6 +580,36 @@
         "invalid": "Cookie validation failed: the login state is invalid or expired.",
         "unverifiable": "Could not verify yet (network failure). Try again later.",
         "task_failed": "The add did not complete. Try again."
+      }
+    },
+    "cookies_txt": {
+      "entry_note": "Have a cookies.txt exported by your browser?",
+      "entry_link": "Log in by importing cookies.txt",
+      "title": "Log in by importing cookies.txt",
+      "description": "Choose a Netscape-format cookies.txt exported by a browser extension; the account is added after validation passes.",
+      "guidance": {
+        "title": "When to use / how to get it / security note",
+        "when": "When to use: after moving to a new machine or reinstalling, when you already have an exported login file.",
+        "how": "How to get it: in a browser signed in to douyin, use a cookie-export extension to save the cookies of www.douyin.com as a cookies.txt file.",
+        "security": "Security note: a cookies.txt file is equivalent to your password — never share it; after import, it is stored encrypted on this machine only."
+      },
+      "pick": "Choose a cookies.txt file",
+      "picked": "Selected: {{name}}",
+      "running": "Reading and validating…",
+      "notice": {
+        "landed": "Logged in from cookies.txt: {{imported}} cookie(s) stored encrypted; {{other}} from other sites were ignored.",
+        "bad_lines": "Line {{lines}} was malformed and skipped."
+      },
+      "errors": {
+        "empty": "The file is empty — there is nothing to import.",
+        "not_netscape": "The file is not in Netscape cookies.txt format (each line should have 7 tab-separated fields).",
+        "not_netscape_lines": "The file is not in Netscape cookies.txt format: line {{lines}} could not be parsed.",
+        "no_platform": "The file holds no valid douyin.com cookie (they may all belong to other sites, or have expired).",
+        "missing_keys": "The file is missing the key login cookie fields: sessionid / sessionid_ss.",
+        "invalid": "Cookie validation failed: the login state is invalid or expired.",
+        "unverifiable": "Could not verify yet (network failure). Try again later.",
+        "read_failed": "The file could not be read. Choose it again.",
+        "task_failed": "The import did not complete. Try again."
       }
     },
     "my": {

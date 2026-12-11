@@ -38,7 +38,23 @@
 //! operation (INV-LIB-06) decoupled from the directory layout
 //! (INV-LIB-07) — it never moves a file, appends no Manifest line, and
 //! deleting a group or a tag never touches an entry.
+//!
+//! T 4.8 lands the entry cleanup (FR-LB-09): `cleanup` removes library
+//! entries — with their tag / group assignments, in one transaction, the
+//! files optional — and deletes orphan files; a reversible staging makes
+//! a failed removal a full rollback.
+//!
+//! # A file deletion is staged before it is real
+//!
+//! `cleanup` moves the files a removal will delete into
+//! [`cleanup::STAGING_DIR_NAME`] under the library root and destroys them
+//! only after the transaction committed. [`cleanup::sweep_staging`]
+//! reconciles a staging a crash left behind against the index; every
+//! cleanup operation and the library verify run it first, so a new
+//! module that walks or mutates the root should keep that directory
+//! exempt (the verify scan does).
 
+pub mod cleanup;
 pub mod database;
 pub mod download;
 pub mod file_manager;

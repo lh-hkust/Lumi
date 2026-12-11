@@ -16,8 +16,10 @@ import {
 import { AppInput } from "@/components/app/app-input";
 import { AppTextarea } from "@/components/app/app-textarea";
 import { FollowingSelectDialog } from "@/components/following-select-dialog";
+import { CookiesTxtImportDialog } from "@/components/cookies-txt-import-dialog";
 import {
   deleteAccount,
+  importCookiesTxt,
   listAccounts,
   onAccountStateChanged,
   onSessionExpired,
@@ -52,7 +54,8 @@ import { platformKey } from "@/lib/library";
 // guidance card and the one-shot unfinished notice after an aborted
 // flow (timeout / user-close distinguished) — the paste-Cookie backup
 // method demoted under the header with its three-part guidance (when /
-// how / security) inside the dialog, the multi-account card list —
+// how / security) inside the dialog, the cookies.txt import entry beside it (T 4.8 /
+// FR-AC-03, the J4 variant), the multi-account card list —
 // platform badge, label (inline-editable, H1), status, audit times —
 // the delete flow with its IA-05 confirmation and the affected-task
 // list (A2), and the account entries: the J3 my-archive buttons and
@@ -223,6 +226,43 @@ export function AccountsPage() {
       dispatch({ type: "paste_submit_failed", code: (error as AccountCommandError).code });
     }
   }, [state.pasting]);
+
+  // -- the cookies.txt import dialog (FR-AC-03, the J4 variant) -------
+
+  const importCookiesTxtFile = useCallback(
+    async (file: File) => {
+      if (state.cookiesTxt?.busy) return;
+      dispatch({ type: "cookies_txt_file_picked", fileName: file.name });
+      try {
+        // The webview reads the chosen file's text once and hands it to
+        // the import command (parse, validate, land); the text is never
+        // kept in state and never logged.
+        const text = await file.text();
+        const result = await importCookiesTxt(text);
+        dispatch({
+          type: "cookies_txt_submit_succeeded",
+          account: result.account,
+          imported: result.imported,
+          otherDomain: result.other_domain,
+          badLines: result.bad_lines,
+        });
+      } catch (error) {
+        // A rejection without a command code is a read failure (the
+        // file could not be read); a command refusal carries its code.
+        const failure = error as { code?: unknown; lines?: unknown };
+        const code =
+          typeof failure?.code === "string" ? failure.code : "account_cookies_txt_read_failed";
+        dispatch({
+          type: "cookies_txt_submit_failed",
+          code,
+          lines: Array.isArray(failure?.lines)
+            ? failure.lines.filter((line): line is number => typeof line === "number")
+            : [],
+        });
+      }
+    },
+    [state.cookiesTxt],
+  );
 
   // -- the J3 entry (T 3.4 / FR-DL-05/06): archive-my-likes/favorites --
 
@@ -438,6 +478,21 @@ export function AccountsPage() {
         </button>
       </p>
 
+      {/* T 4.8 / FR-AC-03: the cookies.txt import entry — a second
+          backup-method link under the header (the J4 variant); the
+          guidance and the failure reasons live in its dialog. */}
+      <p className="text-muted-foreground text-xs">
+        {t("accounts.cookies_txt.entry_note")}{" "}
+        <button
+          type="button"
+          className="underline underline-offset-2 hover:text-foreground"
+          onClick={() => dispatch({ type: "cookies_txt_dialog_opened" })}
+          data-cookies-txt-entry
+        >
+          {t("accounts.cookies_txt.entry_link")}
+        </button>
+      </p>
+
       {/* T U.2 point 3 / T U.9 point 2: the last flow's one-shot
           unfinished notice — an inline feedback card (with the retry
           entry), never a modal. The outcome grain picks the reason
@@ -459,6 +514,20 @@ export function AccountsPage() {
       {state.pasteNotice ? (
         <p className="text-muted-foreground text-sm" data-paste-notice={state.pasteNotice}>
           {t("accounts.paste.notice.skipped", { count: state.pasteNotice })}
+        </p>
+      ) : null}
+
+      {state.cookiesTxtNotice ? (
+        <p className="text-muted-foreground text-sm" role="status" data-cookies-txt-notice="true">
+          {t("accounts.cookies_txt.notice.landed", {
+            imported: state.cookiesTxtNotice.imported,
+            other: state.cookiesTxtNotice.otherDomain,
+          })}
+          {state.cookiesTxtNotice.badLines.length > 0
+            ? ` ${t("accounts.cookies_txt.notice.bad_lines", {
+                lines: state.cookiesTxtNotice.badLines.join(", "),
+              })}`
+            : null}
         </p>
       ) : null}
 
@@ -556,6 +625,16 @@ export function AccountsPage() {
           </AppDialogFooter>
         </AppDialogContent>
       </AppDialog>
+
+      {/* FR-AC-03: the cookies.txt import dialog — the J4 variant's
+          surface; choosing a file starts the import. */}
+      {state.cookiesTxt ? (
+        <CookiesTxtImportDialog
+          state={state.cookiesTxt}
+          onFile={(file) => void importCookiesTxtFile(file)}
+          onClose={() => dispatch({ type: "cookies_txt_dialog_closed" })}
+        />
+      ) : null}
 
       {/* T 3.5 / FR-DL-07: the J7 following-selection dialog — the card
           entry's surface: the pure state machine renders, and this
@@ -720,12 +799,7 @@ export function LoginNoticeCard({
           {t("accounts.login_notice.retry")}
         </AppButton>
         {notice === "unreachable" ? (
-          <AppButton
-            size="sm"
-            variant="secondary"
-            onClick={onUseBackup}
-            data-login-notice-backup
-          >
+          <AppButton size="sm" variant="secondary" onClick={onUseBackup} data-login-notice-backup>
             {t("accounts.login_notice.use_backup")}
           </AppButton>
         ) : null}

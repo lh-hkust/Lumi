@@ -339,6 +339,8 @@
       "orphan_register_all": "全部登记（{{count}}）",
       "orphan_registered": "已登记",
       "redownload": "补下缺失",
+      "orphan_delete": "删除",
+      "remove_missing": "移除缺失记录",
       "redownload_done": "已开启补下：{{count}} 个作品将在下次任务执行时重新收藏（redownload_missing）。",
       "ignore": "忽略",
       "rerun": "重新对账",
@@ -357,6 +359,7 @@
       "selected": "已选 {{count}} 个作品",
       "bar_tag": "打标签",
       "bar_group": "加入分组",
+      "bar_remove": "移除",
       "bar_hint": "点击卡片选择作品",
       "groups_title": "分组",
       "groups_create": "新建分组",
@@ -461,6 +464,34 @@
       "not_found_title": "这个作品已不在收藏库中",
       "not_found_body": "它的记录已被移除。关闭此面板即可看到刷新后的列表。",
       "failed": "详情读取失败，请重试。"
+    },
+    "cleanup": {
+      "dialog": {
+        "title": "移除作品",
+        "description_keep": "将把 {{count}} 个作品从收藏库移除。磁盘上的文件会原样保留，之后可在「对账」中重新登记或删除。",
+        "description_delete": "将把 {{count}} 个作品从收藏库移除，并删除它们在磁盘上的全部文件。文件删除后无法恢复。",
+        "missing_title": "移除缺失记录",
+        "missing_description_keep": "将把 {{count}} 个文件已缺失的作品记录从收藏库移除。仍在磁盘上的文件会原样保留。",
+        "missing_description_delete": "将把 {{count}} 个文件已缺失的作品记录从收藏库移除，并删除它们仍在磁盘上的文件。文件删除后无法恢复。",
+        "delete_files": "同时删除磁盘文件",
+        "delete_files_hint": "默认只移除记录，文件保留在原位置；打开后文件会一并删除。",
+        "confirm": "移除",
+        "orphan_title": "删除未登记文件",
+        "orphan_description": "将删除 {{directory}} 下的 {{count}} 个未登记文件。此操作无法撤销。",
+        "orphan_confirm": "删除文件"
+      },
+      "notice": {
+        "removed": "已移除 {{count}} 个作品。",
+        "removed_with_files": "已移除 {{count}} 个作品，并删除了 {{files}} 个文件。",
+        "orphan_deleted": "已删除 {{count}} 个未登记文件。"
+      },
+      "errors": {
+        "entry_not_found": "有作品已不在收藏库中，这次移除没有执行。请刷新列表后重新选择。",
+        "empty_selection": "请先选择要移除的作品。",
+        "file_locked": "有文件正被其他程序占用，这次移除没有执行，所有内容都保持原样。请关闭正在使用这些文件的程序后重试。",
+        "orphan_invalid": "这个目录已不存在或不在收藏库内，请重新对账后再试。",
+        "failed": "移除没有完成，请重试。"
+      }
     }
   },
   "accounts": {
@@ -549,6 +580,36 @@
         "invalid": "Cookie 验证未通过：登录态无效或已过期。",
         "unverifiable": "暂时无法验证（网络失败），请稍后重试。",
         "task_failed": "添加未完成，请重试。"
+      }
+    },
+    "cookies_txt": {
+      "entry_note": "已有浏览器导出的 cookies.txt 文件？",
+      "entry_link": "导入 cookies.txt 登录",
+      "title": "导入 cookies.txt 登录",
+      "description": "选择浏览器扩展导出的 Netscape 格式 cookies.txt 文件，验证通过后自动添加账号。",
+      "guidance": {
+        "title": "何时使用 / 如何获取 / 安全说明",
+        "when": "适用场景：换机或重装后，手里已有导出的登录态文件时使用。",
+        "how": "如何获取：在已登录抖音的浏览器里，用 Cookie 导出扩展把 www.douyin.com 的 Cookie 保存为 cookies.txt 文件。",
+        "security": "安全提示：cookies.txt 等同于账号密码，请勿泄露给他人；导入后仅加密保存在本机。"
+      },
+      "pick": "选择 cookies.txt 文件",
+      "picked": "已选择：{{name}}",
+      "running": "正在读取并验证……",
+      "notice": {
+        "landed": "已从 cookies.txt 导入登录：{{imported}} 个 Cookie 已加密保存，忽略了其他网站的 {{other}} 个。",
+        "bad_lines": "第 {{lines}} 行格式有误，已跳过。"
+      },
+      "errors": {
+        "empty": "文件是空的，没有可以导入的内容。",
+        "not_netscape": "文件不是 Netscape cookies.txt 格式（每行应为 7 个以制表符分隔的字段）。",
+        "not_netscape_lines": "文件不是 Netscape cookies.txt 格式：第 {{lines}} 行无法解析。",
+        "no_platform": "文件里没有 douyin.com 的有效 Cookie（可能都来自其他网站，或已过期）。",
+        "missing_keys": "文件里缺少登录必需的 Cookie 字段：sessionid / sessionid_ss。",
+        "invalid": "Cookie 验证未通过：登录态无效或已过期。",
+        "unverifiable": "暂时无法验证（网络失败），请稍后重试。",
+        "read_failed": "文件读取失败，请重新选择。",
+        "task_failed": "导入未完成，请重试。"
       }
     },
     "my": {

@@ -100,6 +100,83 @@ function hasTauriBridge(): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// Normalizers (defensive against serde drift — never throw on missing fields)
+// ---------------------------------------------------------------------------
+
+/** A missing or malformed list reads as empty. */
+function list(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** A string field; anything else reads as empty. */
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/** A byte count; anything else reads as 0. */
+function bytes(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+/** Normalizes one missing-entry row. */
+function normalizeMissing(value: unknown): MissingEntryDto {
+  const entry = (value ?? {}) as Partial<MissingEntryDto>;
+  return {
+    platform: text(entry.platform),
+    work_id: text(entry.work_id),
+    author_name: text(entry.author_name),
+    files: list(entry.files).filter((file): file is string => typeof file === "string"),
+  };
+}
+
+/** Normalizes one size-mismatch row. */
+function normalizeMismatch(value: unknown): SizeMismatchDto {
+  const mismatch = (value ?? {}) as Partial<SizeMismatchDto>;
+  return {
+    platform: text(mismatch.platform),
+    work_id: text(mismatch.work_id),
+    path: text(mismatch.path),
+    listed: bytes(mismatch.listed),
+    found: bytes(mismatch.found),
+  };
+}
+
+/** Normalizes one orphan group. */
+function normalizeOrphan(value: unknown): OrphanWorkDto {
+  const orphan = (value ?? {}) as Partial<OrphanWorkDto>;
+  return {
+    directory: text(orphan.directory),
+    files: list(orphan.files).filter((file): file is string => typeof file === "string"),
+  };
+}
+
+/** Whether a missing-entry row names a work at all. */
+function identifiable(entry: { platform: string; work_id: string }): boolean {
+  return entry.platform !== "" || entry.work_id !== "";
+}
+
+/**
+ * Normalizes a raw verify report. The dialog renders the three lists
+ * directly, so a report that arrives without them (a truncated payload,
+ * a schema drift) must read as "nothing to report" for that list rather
+ * than crash the report page.
+ */
+export function normalizeVerifyReport(value: unknown): VerifyReport {
+  const report = (value ?? {}) as Partial<VerifyReport>;
+  return {
+    entries_checked: bytes(report.entries_checked),
+    files_checked: bytes(report.files_checked),
+    // A row without any identity (a null or an empty object in the
+    // list) is dropped: it names nothing the user could act on.
+    missing: list(report.missing).map(normalizeMissing).filter(identifiable),
+    size_mismatches: list(report.size_mismatches).map(normalizeMismatch),
+    orphans: list(report.orphans)
+      .map(normalizeOrphan)
+      .filter((group) => group.directory !== ""),
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Commands
 // ---------------------------------------------------------------------------
 
@@ -152,7 +229,7 @@ export async function verifyLibrary(): Promise<VerifyReport> {
     };
   }
   try {
-    return await invoke<VerifyReport>("verify_library");
+    return normalizeVerifyReport(await invoke<unknown>("verify_library"));
   } catch (error) {
     throw toCommandError(error);
   }

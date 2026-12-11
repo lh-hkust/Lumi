@@ -12,7 +12,8 @@
  * states (the signing-in placeholder converting to a live card; an
  * abandonment leaving no ghost account — and now the page's own
  * incomplete-plus-retry feedback distinguishing timeout from
- * user-close), and the edit/delete/paste transitions are pure
+ * user-close), the cookies.txt import dialog (FR-AC-03), and the
+ * edit/delete/paste transitions are pure
  * functions of events, so the scenario matrix runs headless in vitest
  * (`src/lib/accounts-state.test.ts`) while the page stays a thin
  * event-wiring shell (IPC in, events out). The reducer owns no I/O.
@@ -62,6 +63,32 @@ export interface PasteDialogState {
   error: string | null;
 }
 
+/** The cookies.txt import dialog's local state (FR-AC-03, the J4
+ * variant). The chosen file's *name* is kept for the line under the
+ * pick button; its content is read once and never held in state. */
+export interface CookiesTxtDialogState {
+  /** The chosen file's name; `null` until one is chosen. */
+  fileName: string | null;
+  /** Whether the read → parse → validate → land run is in flight (FB-03). */
+  busy: boolean;
+  /** The refusal's stable code — one of the `account_cookies_txt_*`
+   * family (each a distinct, specific reason). */
+  error: string | null;
+  /** The 1-based line numbers a format refusal names (empty for every
+   * other refusal) — FR-AC-03's specific reason. */
+  errorLines: number[];
+}
+
+/** The landed import's note under the card list. */
+export interface CookiesTxtNotice {
+  /** Cookies stored for the platform domain. */
+  imported: number;
+  /** Cookies ignored because they belong to other domains. */
+  otherDomain: number;
+  /** 1-based line numbers that did not parse (skipped). */
+  badLines: number[];
+}
+
 /** The accounts page's state. */
 export interface AccountsState {
   /** Every account card, the list command's answer. */
@@ -78,6 +105,11 @@ export interface AccountsState {
   /** How many pasted lines the last landing ignored (the muted note
    * under the list); `null` when the last paste had none. */
   pasteNotice: number | null;
+  /** The open cookies.txt import dialog, if any (the J4 variant). */
+  cookiesTxt: CookiesTxtDialogState | null;
+  /** The last cookies.txt import's note under the list (FR-AC-03);
+   * `null` until one lands. */
+  cookiesTxtNotice: CookiesTxtNotice | null;
   /** The account whose FR-AC-06-A2 re-login window is up (the expired
    * card's re-login button's busy face — cleared by the flow's
    * `login_flow_ended` or the entry's own refusal). */
@@ -112,6 +144,8 @@ export function initialAccountsState(): AccountsState {
     loginInFlight: false,
     pasting: null,
     pasteNotice: null,
+    cookiesTxt: null,
+    cookiesTxtNotice: null,
     reloginInFlight: null,
     loginNotice: null,
   };
@@ -137,6 +171,17 @@ export type AccountsEvent =
   | { type: "paste_submit_started" }
   | { type: "paste_submit_succeeded"; account: AccountRecord; skipped_lines: number }
   | { type: "paste_submit_failed"; code: string }
+  | { type: "cookies_txt_dialog_opened" }
+  | { type: "cookies_txt_dialog_closed" }
+  | { type: "cookies_txt_file_picked"; fileName: string }
+  | {
+      type: "cookies_txt_submit_succeeded";
+      account: AccountRecord;
+      imported: number;
+      otherDomain: number;
+      badLines: number[];
+    }
+  | { type: "cookies_txt_submit_failed"; code: string; lines: number[] }
   | { type: "label_edit_started"; account_id: string; label: string }
   | { type: "label_draft_changed"; value: string }
   | { type: "label_edit_canceled" }
@@ -275,6 +320,59 @@ export function accountsReducer(state: AccountsState, event: AccountsEvent): Acc
       // survives — recoverable, not discarded); each code renders its
       // own specific copy.
       return { ...state, pasting: { ...state.pasting, busy: false, error: event.code } };
+
+    // -- the cookies.txt import dialog (FR-AC-03, the J4 variant) ------
+
+    case "cookies_txt_dialog_opened":
+      // Opening the dialog clears the last import's note.
+      return {
+        ...state,
+        cookiesTxt: { fileName: null, busy: false, error: null, errorLines: [] },
+        cookiesTxtNotice: null,
+      };
+
+    case "cookies_txt_dialog_closed":
+      if (!state.cookiesTxt || state.cookiesTxt.busy) return state;
+      return { ...state, cookiesTxt: null };
+
+    case "cookies_txt_file_picked":
+      if (!state.cookiesTxt || state.cookiesTxt.busy) return state;
+      // Picking a file starts the import: the busy face shows, the
+      // previous refusal's copy goes.
+      return {
+        ...state,
+        cookiesTxt: { fileName: event.fileName, busy: true, error: null, errorLines: [] },
+      };
+
+    case "cookies_txt_submit_succeeded":
+      if (!state.cookiesTxt) return state;
+      // The landed account heads the card list (newest first, the
+      // refresh's own order); the dialog closes; the note shows what
+      // was imported and what was ignored.
+      return {
+        ...state,
+        accounts: upsertAccount(state.accounts, event.account),
+        cookiesTxt: null,
+        cookiesTxtNotice: {
+          imported: event.imported,
+          otherDomain: event.otherDomain,
+          badLines: event.badLines,
+        },
+      };
+
+    case "cookies_txt_submit_failed":
+      if (!state.cookiesTxt) return state;
+      // The dialog stays open with the refusal's copy — the pick entry
+      // stays reachable so the user can choose another file.
+      return {
+        ...state,
+        cookiesTxt: {
+          ...state.cookiesTxt,
+          busy: false,
+          error: event.code,
+          errorLines: event.lines,
+        },
+      };
 
     // -- the label inline edit (H1) ------------------------------------
 

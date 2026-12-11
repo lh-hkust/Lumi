@@ -1,11 +1,13 @@
 //! IPC commands for the account surface (T 1.9 / FR-AC-01; T 3.1 /
-//! FR-AC-04; T 3.2 / FR-AC-02).
+//! FR-AC-04; T 3.2 / FR-AC-02; T 4.8 / FR-AC-03).
 //!
 //! Thin forwarding only: [`open_login_window`] opens the independent
 //! WebView login window and runs the J4 flow (detect → seal → store →
 //! close, or abort); [`list_accounts`] reads the account rows for the
 //! accounts page's card list; [`paste_cookie`] runs the J4 paste
-//! variant (parse → validate → land, FR-AC-02); T 3.1 adds the
+//! variant (parse → validate → land, FR-AC-02); [`import_cookies_txt`]
+//! runs the J4 cookies.txt variant through the same tail (FR-AC-03);
+//! T 3.1 adds the
 //! management trio — [`rename_account_label`] (H1's inline edit),
 //! [`preview_delete_account`] (IA-05's confirmation data), and
 //! [`delete_account`] (A2's unbind-then-remove). State transitions
@@ -31,8 +33,8 @@ use serde::Serialize;
 use tauri::{Manager, Runtime};
 
 use crate::account::{
-    AccountRecord, AccountService, DeleteOutcome, DeletePreview, LoginError, ManageError,
-    PasteLoginError, PasteParseError,
+    AccountRecord, AccountService, CookiesTxtError, CookiesTxtOutcome, CookiesTxtParseError,
+    DeleteOutcome, DeletePreview, LoginError, ManageError, PasteLoginError, PasteParseError,
 };
 
 /// The account command error: a stable page-facing code plus the
@@ -50,9 +52,19 @@ pub struct AccountCommandError {
     /// `account_paste_empty` / `account_paste_unparseable` /
     /// `account_paste_missing_keys` / `account_paste_invalid` /
     /// `account_paste_unverifiable` / `account_paste_failed`.
+    /// T 4.8 adds the cookies.txt family — `account_cookies_txt_empty` /
+    /// `account_cookies_txt_not_netscape` / `account_cookies_txt_no_platform` /
+    /// `account_cookies_txt_missing_keys` / `account_cookies_txt_invalid` /
+    /// `account_cookies_txt_unverifiable` / `account_cookies_txt_failed`.
     pub code: &'static str,
     /// Log-side technical detail; user-facing copy comes from the code.
     pub message: String,
+    /// The 1-based line numbers a cookies.txt format refusal names
+    /// (FR-AC-03: the specific reason — "line N is malformed"). Absent
+    /// for every other refusal; the field is additive, so an older
+    /// renderer that ignores it loses nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<Vec<usize>>,
 }
 
 impl From<LoginError> for AccountCommandError {
@@ -60,6 +72,7 @@ impl From<LoginError> for AccountCommandError {
         Self {
             code: "account_window_failed",
             message: error.to_string(),
+            lines: None,
         }
     }
 }
@@ -70,18 +83,22 @@ impl From<ManageError> for AccountCommandError {
             ManageError::NotFound { account_id } => Self {
                 code: "account_not_found",
                 message: format!("no account with id {account_id}"),
+                lines: None,
             },
             ManageError::InvalidLabel { reason } => Self {
                 code: "account_label_invalid",
                 message: format!("the label is invalid: {reason}"),
+                lines: None,
             },
             ManageError::Store(source) => Self {
                 code: "account_delete_failed",
                 message: source.to_string(),
+                lines: None,
             },
             ManageError::Binding(source) => Self {
                 code: "account_delete_failed",
                 message: source.to_string(),
+                lines: None,
             },
         }
     }
@@ -95,28 +112,34 @@ impl From<PasteLoginError> for AccountCommandError {
             PasteLoginError::Parse(PasteParseError::Empty) => Self {
                 code: "account_paste_empty",
                 message: "nothing was pasted".to_owned(),
+                lines: None,
             },
             PasteLoginError::Parse(PasteParseError::NoPairs) => Self {
                 code: "account_paste_unparseable",
                 message: "no parseable cookie pair found".to_owned(),
+                lines: None,
             },
             PasteLoginError::Parse(PasteParseError::MissingLoginKeys { missing }) => Self {
                 code: "account_paste_missing_keys",
                 // Field names only (the whitelist fixes them) — never
                 // values (INV-ACC-01).
                 message: format!("missing key cookie fields: {missing:?}"),
+                lines: None,
             },
             PasteLoginError::InvalidSession => Self {
                 code: "account_paste_invalid",
                 message: "the pasted cookies failed validation".to_owned(),
+                lines: None,
             },
             PasteLoginError::Unverifiable(source) => Self {
                 code: "account_paste_unverifiable",
                 message: source.to_string(),
+                lines: None,
             },
             PasteLoginError::Landing(source) => Self {
                 code: "account_paste_failed",
                 message: source.to_string(),
+                lines: None,
             },
         }
     }
@@ -129,6 +152,7 @@ impl AccountCommandError {
         Self {
             code: "account_unavailable",
             message: "the account service did not start (vault or store unavailable)".to_owned(),
+            lines: None,
         }
     }
 }
@@ -161,6 +185,7 @@ where
         .map_err(|error| AccountCommandError {
             code: "account_task_failed",
             message: error.to_string(),
+            lines: None,
         })?
         .map_err(AccountCommandError::from)
 }
@@ -265,6 +290,90 @@ pub struct PasteLoginResult {
     pub skipped_lines: usize,
 }
 
+/// The J4 cookies.txt variant (FR-AC-03): parse the browser-exported
+/// Netscape cookies.txt text, keep the platform domain's cookies,
+/// validate them against the platform, and land the session (encrypted,
+/// active) — or refuse with the specific reason and leave the store
+/// untouched. The outcome carries the new card and the parse's notes
+/// (counts and bad line numbers); the file's text never echoes back.
+#[tauri::command]
+pub async fn import_cookies_txt<R: Runtime>(
+    app: tauri::AppHandle<R>,
+    text: String,
+) -> Result<CookiesTxtOutcome, AccountCommandError> {
+    let service = app.state::<Option<Arc<AccountService>>>().inner().clone();
+    let Some(service) = service else {
+        return Err(AccountCommandError::unavailable());
+    };
+    crate::account::cookies_txt::import_cookies_txt(
+        Arc::clone(&service.store),
+        Arc::clone(&service.cipher),
+        Arc::clone(&service.probe),
+        &text,
+    )
+    .await
+    .map_err(AccountCommandError::from)
+}
+
+impl From<CookiesTxtError> for AccountCommandError {
+    fn from(error: CookiesTxtError) -> Self {
+        // FR-AC-03's distinct refusals — the page renders a copy per
+        // code; a format refusal additionally names its first bad line
+        // numbers. Field names, line numbers, and counts only — never a
+        // cookie value (INV-ACC-01).
+        match error {
+            CookiesTxtError::Parse(CookiesTxtParseError::Empty) => Self {
+                code: "account_cookies_txt_empty",
+                message: "the cookies.txt file is empty".to_owned(),
+                lines: None,
+            },
+            CookiesTxtError::Parse(CookiesTxtParseError::NotNetscape {
+                first_bad,
+                bad_lines,
+            }) => Self {
+                code: "account_cookies_txt_not_netscape",
+                message: format!("no cookie line parsed; {bad_lines} line(s) were malformed"),
+                lines: Some(first_bad),
+            },
+            CookiesTxtError::Parse(CookiesTxtParseError::NoPlatformCookies {
+                other_domain,
+                expired,
+            }) => Self {
+                code: "account_cookies_txt_no_platform",
+                message: format!(
+                    "no valid cookie for the platform domain ({other_domain} other-domain, {expired} expired)"
+                ),
+                lines: None,
+            },
+            CookiesTxtError::Parse(CookiesTxtParseError::MissingLoginKeys { missing }) => Self {
+                code: "account_cookies_txt_missing_keys",
+                message: format!("missing key cookie fields: {missing:?}"),
+                lines: None,
+            },
+            CookiesTxtError::InvalidSession => Self {
+                code: "account_cookies_txt_invalid",
+                message: "the imported cookies failed validation".to_owned(),
+                lines: None,
+            },
+            CookiesTxtError::Unverifiable(source) => Self {
+                code: "account_cookies_txt_unverifiable",
+                message: source.to_string(),
+                lines: None,
+            },
+            CookiesTxtError::Landing(source) => Self {
+                code: "account_cookies_txt_failed",
+                message: source.to_string(),
+                lines: None,
+            },
+            CookiesTxtError::Task(message) => Self {
+                code: "account_cookies_txt_failed",
+                message,
+                lines: None,
+            },
+        }
+    }
+}
+
 /// Renames one account's label (H1's inline edit): the use case trims
 /// and validates (non-empty, ≤64 characters) before the row write;
 /// the returned record is the page's updated card.
@@ -336,6 +445,7 @@ pub async fn relogin_account<R: Runtime>(
     .map_err(|error| AccountCommandError {
         code: "account_task_failed",
         message: error.to_string(),
+        lines: None,
     })?;
     let status = match joined {
         Ok(status) => status,
@@ -343,6 +453,7 @@ pub async fn relogin_account<R: Runtime>(
             return Err(AccountCommandError {
                 code: "account_task_failed",
                 message: error.to_string(),
+                lines: None,
             });
         }
     };
@@ -357,12 +468,14 @@ pub async fn relogin_account<R: Runtime>(
             return Err(AccountCommandError {
                 code: "account_relogin_invalid",
                 message: format!("the account is {other}, not expired"),
+                lines: None,
             });
         }
         None => {
             return Err(AccountCommandError {
                 code: "account_not_found",
                 message: format!("no account with id {account_id}"),
+                lines: None,
             });
         }
     }

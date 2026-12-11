@@ -7,6 +7,10 @@
 //! * [`cookies`] — the key-cookie vocabulary (which douyin cookies mark
 //!   a login, which set a login session retains) and the redacted-Debug
 //!   value type;
+//! * [`cookies_txt`] — the cookies.txt import use case (T 4.8 / FR-AC-03,
+//!   the J4 variant): the Netscape parse with its domain filter, the
+//!   specific refusals, and the validate-and-land flow the paste lane
+//!   shares;
 //! * [`crypto`] — the KeyProvider seam (the OS-credential-vault master
 //!   key, injectable for the platform-difference tests) and the
 //!   per-record HKDF + AES-256-GCM sealing (INV-ACC-01/02);
@@ -48,6 +52,7 @@
 pub mod bridge_poc;
 pub mod bridge_window;
 pub mod cookies;
+pub mod cookies_txt;
 pub mod crypto;
 pub mod login;
 pub mod maintenance;
@@ -69,6 +74,7 @@ use std::sync::Arc;
 use crate::account::cookies::KeyCookies;
 
 pub use bridge_window::{BridgeProfileBook, BridgeWatch, BridgeWindowClient, BRIDGE_WINDOW_LABEL};
+pub use cookies_txt::{CookiesTxtError, CookiesTxtOutcome, CookiesTxtParseError};
 pub use crypto::{
     AccountCipher, CryptoError, KeyProvider, KeyringKeyProvider, MasterKeyError, SealedCookies,
     StaticKeyProvider,

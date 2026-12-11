@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { LoaderCircleIcon } from "lucide-react";
+import { LoaderCircleIcon, Trash2Icon } from "lucide-react";
 
 import { AppBadge } from "@/components/app/app-badge";
 import { AppButton } from "@/components/app/app-button";
@@ -12,6 +12,7 @@ import {
   AppDialogTitle,
 } from "@/components/app/app-dialog";
 import { formatBytes } from "@/lib/journey-state";
+import { normalizeVerifyReport } from "@/lib/recovery";
 import { pendingOrphans, type VerifyState } from "@/lib/recovery-state";
 
 /**
@@ -20,9 +21,12 @@ import { pendingOrphans, type VerifyState } from "@/lib/recovery-state";
  * (recorded, no file), the size differences (reportable), the orphan groups
  * (file present, no record) — and the disposal actions: redownload-missing (the T 2.5 switch
  * write — the works re-collect at the next task execution, by design),
- * register-orphan (per-row and batch), and ignore (close). State lives in the
- * parent (`LibraryBrowser`); this component is the presentation, the
- * `EditScheduleDialog` pattern.
+ * register-orphan (per-row and batch), and ignore (close) — plus, since
+ * T 4.8 (FR-LB-09), the two destructive disposals: remove the missing
+ * records and delete an orphan group's files. Both only *request* the
+ * IA-05 confirmation (the parent owns it); neither deletes anything from
+ * here. State lives in the parent (`LibraryBrowser`); this component is
+ * the presentation, the `EditScheduleDialog` pattern.
  */
 
 export function VerifyDialog({
@@ -31,6 +35,8 @@ export function VerifyDialog({
   onRedownload,
   onRegisterOrphan,
   onRegisterAll,
+  onRemoveMissing,
+  onDeleteOrphan,
   onClose,
 }: {
   /** The verify flow's state (the parent's reducer). */
@@ -43,13 +49,24 @@ export function VerifyDialog({
   onRegisterOrphan: (directory: string) => void;
   /** Register all: the batch over the pending rows. */
   onRegisterAll: (directories: string[]) => void;
+  /** Request the removal of the report's missing records (opens the
+   * IA-05 confirmation — T 4.8). */
+  onRemoveMissing: () => void;
+  /** Request the deletion of one orphan group's files (opens the IA-05
+   * confirmation — T 4.8). */
+  onDeleteOrphan: (directory: string, fileCount: number) => void;
   /** Ignore / close. */
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   if (state.phase === "hidden") return null;
-  const report = state.report;
-  const pending = report ? pendingOrphans(state) : [];
+  // The report is normalized here too: the wiring already normalizes the
+  // command's answer, and a state object that reaches this component by
+  // another path (a hostile payload) must still render as "nothing to
+  // report" rather than crash the page.
+  const report = state.report ? normalizeVerifyReport(state.report) : null;
+  // The pending groups read off the normalized report, never the raw one.
+  const pending = report ? pendingOrphans({ ...state, report }) : [];
   const clean =
     report !== null &&
     report.missing.length === 0 &&
@@ -140,6 +157,20 @@ export function VerifyDialog({
                       </li>
                     ))}
                   </ul>
+                  {/* T 4.8: the missing records' disposal — remove them
+                      (the records; the files are already gone). The click
+                      only asks for the IA-05 confirmation. */}
+                  <AppButton
+                    variant="ghost"
+                    size="sm"
+                    className="text-muted-foreground self-start"
+                    disabled={state.registerAllBusy}
+                    onClick={onRemoveMissing}
+                    data-verify-remove-missing="true"
+                  >
+                    <Trash2Icon className="size-3.5" aria-hidden="true" />
+                    {t("library.verify.remove_missing")}
+                  </AppButton>
                 </div>
               ) : null}
 
@@ -185,27 +216,48 @@ export function VerifyDialog({
                               {t("library.verify.orphan_files", { count: orphan.files.length })}
                             </p>
                           </div>
-                          {registered ? (
-                            <AppBadge tone="muted" data-verify-registered={orphan.directory}>
-                              {t("library.verify.orphan_registered")}
-                            </AppBadge>
-                          ) : (
-                            <AppButton
-                              variant="outline"
-                              size="sm"
-                              disabled={busy || state.registerAllBusy}
-                              onClick={() => onRegisterOrphan(orphan.directory)}
-                              data-verify-register={orphan.directory}
-                            >
-                              {busy ? (
-                                <LoaderCircleIcon
-                                  className="size-4 animate-spin"
-                                  aria-hidden="true"
-                                />
-                              ) : null}
-                              {t("library.verify.orphan_register")}
-                            </AppButton>
-                          )}
+                          <div className="flex shrink-0 items-center gap-1">
+                            {registered ? (
+                              <AppBadge tone="muted" data-verify-registered={orphan.directory}>
+                                {t("library.verify.orphan_registered")}
+                              </AppBadge>
+                            ) : (
+                              <AppButton
+                                variant="outline"
+                                size="sm"
+                                disabled={busy || state.registerAllBusy}
+                                onClick={() => onRegisterOrphan(orphan.directory)}
+                                data-verify-register={orphan.directory}
+                              >
+                                {busy ? (
+                                  <LoaderCircleIcon
+                                    className="size-4 animate-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                                {t("library.verify.orphan_register")}
+                              </AppButton>
+                            )}
+                            {/* T 4.8: the orphan's disposal — delete its
+                              unregistered files (the IA-05 confirmation
+                              is the parent's). A registered group has
+                              nothing left to delete. */}
+                            {registered ? null : (
+                              <AppButton
+                                variant="ghost"
+                                size="sm"
+                                className="text-muted-foreground"
+                                disabled={state.registerAllBusy}
+                                onClick={() =>
+                                  onDeleteOrphan(orphan.directory, orphan.files.length)
+                                }
+                                data-verify-delete={orphan.directory}
+                              >
+                                <Trash2Icon className="size-3.5" aria-hidden="true" />
+                                {t("library.verify.orphan_delete")}
+                              </AppButton>
+                            )}
+                          </div>
                         </li>
                       );
                     })}
