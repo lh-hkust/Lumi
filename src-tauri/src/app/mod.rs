@@ -66,6 +66,19 @@ pub(crate) use data_dir::resolve_data_dir;
 /// Idempotent: a no-op when no fixture rows exist (and silent — no log
 /// line is emitted for a zero-count purge). When rows are deleted, the
 /// per-table counts are logged via `tracing::info`.
+///
+/// Delete order is foreign-key-driven (fix/purge-fk-order, cross-review
+/// B2): the bundled SQLite is compiled with
+/// `-DSQLITE_DEFAULT_FOREIGN_KEYS=1` and the engine layer never turns
+/// the pragma off, so every connection enforces the schema's
+/// references — `run_item.run_id → run(id)`, `run.task_id → task(id)`
+/// and `incremental_cursor.task_id → task(id)`, none with CASCADE.
+/// A fixture task referenced by a leftover run therefore cannot be
+/// deleted until its child rows are gone: children first
+/// (`run_item` → `run` → `incremental_cursor`), then `task`, then the
+/// FK-free `library_entry` / `account` sweeps. Deleting `task` first
+/// failed with `FOREIGN KEY constraint failed`, which surfaced as a
+/// setup-hook panic at startup.
 pub fn purge_fixture_rows(
     db: &crate::storage::database::Database,
 ) -> Result<(), crate::storage::database::DbError> {
@@ -82,16 +95,47 @@ pub fn purge_fixture_rows(
         // (`#[cfg(debug_assertions)]`), so it cannot be referenced here in
         // release builds — the value is asserted at compile time in the
         // fixture module to prevent drift.
-        let library = conn.execute("DELETE FROM library_entry WHERE platform = 'fixture'", [])?;
+        //
+        // The `run` and `incremental_cursor` tables carry no platform
+        // column, so the fixture subtree under them is scoped by
+        // ownership: the runs and cursors of fixture tasks. `run_item`
+        // keeps the original platform sweep AND adds the ownership
+        // scope — the platform arm covers items the fixture adapter
+        // seeded under any run, the ownership arm guarantees every
+        // item of a fixture-task run is gone before the run itself is
+        // deleted (the FK-unblocking set).
+        let items = conn.execute(
+            "DELETE FROM run_item WHERE platform = 'fixture'
+                OR run_id IN (SELECT id FROM run
+                              WHERE task_id IN (SELECT id FROM task
+                                                WHERE platform = 'fixture'))",
+            [],
+        )?;
+        let runs = conn.execute(
+            "DELETE FROM run WHERE task_id IN (SELECT id FROM task
+                                               WHERE platform = 'fixture')",
+            [],
+        )?;
+        let cursors = conn.execute(
+            "DELETE FROM incremental_cursor WHERE task_id IN (SELECT id FROM task
+                                                             WHERE platform = 'fixture')",
+            [],
+        )?;
         let tasks = conn.execute("DELETE FROM task WHERE platform = 'fixture'", [])?;
-        let items = conn.execute("DELETE FROM run_item WHERE platform = 'fixture'", [])?;
+        // Neither `library_entry` nor `account` is referenced by a
+        // foreign key (the 004 schema documents task's account binding
+        // as FK-free, and library_entry carries plain columns), so the
+        // platform sweeps are order-independent.
+        let library = conn.execute("DELETE FROM library_entry WHERE platform = 'fixture'", [])?;
         let accounts = conn.execute("DELETE FROM account WHERE platform = 'fixture'", [])?;
-        let total = library + tasks + items + accounts;
+        let total = library + tasks + items + runs + cursors + accounts;
         if total > 0 {
             tracing::info!(
-                library,
-                tasks,
                 items,
+                runs,
+                cursors,
+                tasks,
+                library,
                 accounts,
                 total,
                 "fixture-platform rows purged (release startup idempotent cleanup)"
