@@ -42,7 +42,7 @@
     ],
     "resources": {
       "../sign_config.toml": "_up_/sign_config.toml",
-      "target/release/build/webview2-com-sys-*/out/x64/WebView2Loader.dll": ""
+      "target/*/build/webview2-com-sys-*/out/x64/WebView2Loader.dll": ""
     },
     "windows": {
       "webviewInstallMode": {
