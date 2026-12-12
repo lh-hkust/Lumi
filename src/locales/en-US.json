@@ -121,7 +121,9 @@
       "close_behavior_options": {
         "hide": "Minimize to tray and keep running",
         "exit": "Quit the app"
-      }
+      },
+      "clipboard_listen": "Clipboard listening",
+      "clipboard_listen_hint": "While on, copying a supported platform link in another app silently creates a collecting job; nothing is watched while the app window is in the foreground."
     },
     "common": {
       "save_failed": "The setting could not be saved; the previous value was restored."
@@ -702,6 +704,10 @@
     "session_expired": {
       "title": "Sign-in expired",
       "body": "An account has signed out and its collecting tasks will fail. Go to Accounts to sign in again."
+    },
+    "clipboard_unrecognized": {
+      "title": "Clipboard content was not collected",
+      "body": "The clipboard did not hold a supported link, so nothing was collected."
     },
     "tray_badge": "{{entries}} new archived"
   },

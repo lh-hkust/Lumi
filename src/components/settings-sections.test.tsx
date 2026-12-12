@@ -8,21 +8,26 @@ import enUS from "@/locales/en-US.json";
 import zhCN from "@/locales/zh-CN.json";
 import {
   AboutSection,
+  ClipboardListenField,
+  ClipboardListenFieldView,
   CloseBehaviorField,
   ContentSectionView,
   DownloadSectionView,
   GuideSection,
   NotificationsSectionView,
+  type ClipboardListenFieldViewProps,
   type ContentSectionViewProps,
   type DownloadSectionViewProps,
   type NotificationsSectionViewProps,
 } from "@/components/settings-sections";
 import {
+  INITIAL_CLIPBOARD_LISTEN_VALUES,
   INITIAL_CONTENT_VALUES,
   INITIAL_DOWNLOAD_VALUES,
   INITIAL_NOTIFICATION_VALUES,
   initialAppliedState,
   type AppliedState,
+  type ClipboardListenValues,
   type ContentValues,
   type DownloadValues,
   type NotificationValues,
@@ -425,6 +430,93 @@ describe("the notifications section (T 4.2, FR-SH-12)", () => {
     expect(render(createElement(SettingsPage), "/settings?section=notifications")).toContain(
       'id="settings-notifications-enabled"',
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T 4.1 — the general section's clipboard-listen switch (FR-SH-03)
+// ---------------------------------------------------------------------------
+
+/** One clipboard-listen field state over the given values and settle outcome. */
+function clipboardState(
+  values: Partial<ClipboardListenValues> | null,
+  settle: Partial<Pick<AppliedState<ClipboardListenValues>, "busy" | "loaded" | "error">> = {},
+): AppliedState<ClipboardListenValues> {
+  return {
+    values:
+      values === null
+        ? ({} as ClipboardListenValues)
+        : { ...INITIAL_CLIPBOARD_LISTEN_VALUES, ...values },
+    busy: false,
+    loaded: true,
+    error: null,
+    ...settle,
+  };
+}
+
+function clipboardView(state: AppliedState<ClipboardListenValues>): string {
+  return render(
+    createElement(ClipboardListenFieldView, {
+      state,
+      onListen: NOOP,
+    } satisfies ClipboardListenFieldViewProps),
+  );
+}
+
+describe("the general section's clipboard-listen field (T 4.1, FR-SH-03)", () => {
+  it("normal state: the switch is on by default, labelled with its hint, and interactive", () => {
+    const html = clipboardView(clipboardState({}));
+
+    expect(html).toContain(zhCN.settings.general.clipboard_listen);
+    expect(html).toContain(zhCN.settings.general.clipboard_listen_hint);
+    const control = firstTag(html, /id="settings-clipboard-listen"/);
+    expect(control).toContain('aria-checked="true"');
+    expect(isDisabled(control)).toBe(false);
+  });
+
+  it("the hint names the foreground rule in both languages (the listener never fights the smart bar)", () => {
+    // The Chinese phrase is escaped: this file stays inside the i18n gate.
+    expect(zhCN.settings.general.clipboard_listen_hint).toContain("\u524d\u53f0");
+    expect(enUS.settings.general.clipboard_listen_hint).toContain("foreground");
+  });
+
+  it("reflects the stored switch: off when the user turned listening off", () => {
+    const html = clipboardView(clipboardState({ listen: false }));
+
+    expect(firstTag(html, /id="settings-clipboard-listen"/)).toContain('aria-checked="false"');
+  });
+
+  it("an in-flight edit disables the switch until the store answers", () => {
+    const html = clipboardView(clipboardState({}, { busy: true }));
+
+    expect(isDisabled(firstTag(html, /id="settings-clipboard-listen"/))).toBe(true);
+  });
+
+  it("hostile state — a failed save reports the failure and shows the value in effect", () => {
+    const html = clipboardView(clipboardState({ listen: true }, { error: "save_failed" }));
+
+    expect(html).toContain('role="alert"');
+    expect(html).toContain(zhCN.settings.common.save_failed);
+    expect(firstTag(html, /id="settings-clipboard-listen"/)).toContain('aria-checked="true"');
+  });
+
+  it("hostile state — a state that lost its value renders a usable, unchecked control instead of crashing", () => {
+    const html = clipboardView(clipboardState(null));
+
+    expect(firstTag(html, /id="settings-clipboard-listen"/)).toContain('aria-checked="false"');
+  });
+
+  it("the page's general panel carries the switch beside the close behavior", () => {
+    const html = render(createElement(SettingsPage), "/settings?section=general");
+
+    expect(html).toContain('id="settings-clipboard-listen"');
+    expect(html).toContain('id="settings-close-behavior"');
+  });
+
+  it("the standalone field renders the documented default before any read lands (the SSR initial state)", () => {
+    const html = render(createElement(ClipboardListenField));
+
+    expect(firstTag(html, /id="settings-clipboard-listen"/)).toContain('aria-checked="true"');
   });
 });
 

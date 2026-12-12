@@ -276,3 +276,56 @@ export async function getNotificationsEnabled(): Promise<boolean> {
 export async function setNotificationsEnabled(value: boolean): Promise<void> {
   await invoke("set_setting_bool", { key: NOTIFICATIONS_ENABLED_KEY, value });
 }
+
+// ---------------------------------------------------------------------------
+// The clipboard-listen switch (T 4.1, FR-SH-03)
+// ---------------------------------------------------------------------------
+
+/**
+ * Settings-table key holding whether clipboard listening is on — read by
+ * the shell's Rust-side listener every tick (`app::clipboard` in Rust),
+ * so a plain write takes effect without a restart.
+ */
+export const CLIPBOARD_LISTEN_KEY = "clipboard.listen_enabled";
+
+/**
+ * The documented default: listening is on until the user turns it off
+ * (FR-SH-03 names the switch but not the default; the N1 scenario's
+ * given and the notification switch's precedent both point here — the
+ * Rust side keeps the same default).
+ */
+export const DEFAULT_CLIPBOARD_LISTEN = true;
+
+/** The value in effect for a stored row: anything but a boolean (a drifted row) means the default. */
+export function effectiveClipboardListen(stored: unknown): boolean {
+  return typeof stored === "boolean" ? stored : DEFAULT_CLIPBOARD_LISTEN;
+}
+
+/**
+ * Reads the switch as the value in effect. Never rejects: without the
+ * bridge, or on an unreadable row (corrupted text — the typed command
+ * rejects it loudly), the answer is the default, which is also what the
+ * shell's listener falls back to.
+ */
+export async function getClipboardListen(): Promise<boolean> {
+  if (!hasTauriBridge()) return DEFAULT_CLIPBOARD_LISTEN;
+  try {
+    return effectiveClipboardListen(
+      await invoke<unknown>("get_setting_bool", { key: CLIPBOARD_LISTEN_KEY }),
+    );
+  } catch (error) {
+    console.warn(
+      "settings: could not read the clipboard-listen switch, keeping the default",
+      error,
+    );
+    return DEFAULT_CLIPBOARD_LISTEN;
+  }
+}
+
+/**
+ * Persists the switch. Rejects when the write does not land — the
+ * general section reverts the switch and reports the failure.
+ */
+export async function setClipboardListen(value: boolean): Promise<void> {
+  await invoke("set_setting_bool", { key: CLIPBOARD_LISTEN_KEY, value });
+}

@@ -11,6 +11,7 @@
 //! consults lives in [`shutdown`].
 
 pub mod activation;
+pub mod clipboard;
 #[cfg(debug_assertions)]
 pub mod fixture;
 pub mod logging;
@@ -128,6 +129,12 @@ pub fn run() {
         // `notification::dispatch`); the frontend never calls the plugin's
         // commands, so no capability grants them.
         .plugin(tauri_plugin_notification::init())
+        // T 4.1 (FR-SH-03): the clipboard read lane. Registered for its
+        // Rust-side API only (`app::clipboard` reads through the plugin's
+        // managed state — the listener's tick and the tray's
+        // paste-and-collect); the frontend never calls the plugin's
+        // commands, so no capability grants them.
+        .plugin(tauri_plugin_clipboard_manager::init())
         // Fixed init order inside setup: logging → config → tray (see
         // startup.rs), then settings-driven logging tuning, then the
         // acquisition engine (T 1.8), then the account login surface
@@ -271,6 +278,12 @@ fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
             "the scheduler is not started: activation is not in force (FR-SH-09 ACT-04)"
         );
     }
+    // T 4.1 (FR-SH-03): the clipboard listener — started last, once every
+    // managed service it reads (the settings store, the engine, the
+    // notification channel, the clipboard plugin's state) exists. The
+    // first tick only establishes the baseline, so nothing in the
+    // clipboard at startup is ever collected.
+    clipboard::start_listener(app.handle().clone());
     Ok(())
 }
 

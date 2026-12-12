@@ -13,10 +13,12 @@ import { SWITCH_ROWS } from "@/lib/journey-copy";
 import { DEFAULT_QUALITY, type ContentSwitchKey } from "@/lib/download-defaults";
 import {
   INITIAL_CLOSE_BEHAVIOR_VALUES,
+  INITIAL_CLIPBOARD_LISTEN_VALUES,
   INITIAL_CONTENT_VALUES,
   INITIAL_DOWNLOAD_VALUES,
   INITIAL_NOTIFICATION_VALUES,
   appliedReducer,
+  applyClipboardListen,
   applyCloseBehavior,
   applyConcurrency,
   applyContentSwitch,
@@ -26,6 +28,7 @@ import {
   applyRedownloadMissing,
   canTurnOffSwitch,
   initialAppliedState,
+  loadClipboardListenValues,
   loadCloseBehaviorValues,
   loadContentValues,
   loadDownloadValues,
@@ -33,6 +36,7 @@ import {
   qualityOptions,
   type AppliedState,
   type ApplyOutcome,
+  type ClipboardListenValues,
   type CloseBehaviorValues,
   type ContentValues,
   type DownloadValues,
@@ -518,6 +522,54 @@ export function CloseBehaviorField() {
       />
       <ApplyError error={state.error} />
     </SettingField>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The general section's clipboard-listen field (FR-SH-03)
+// ---------------------------------------------------------------------------
+
+export interface ClipboardListenFieldViewProps {
+  state: AppliedState<ClipboardListenValues>;
+  onListen: (value: boolean) => void;
+}
+
+/** The clipboard-listen field's rendered contract (presentational — the tests render it directly). */
+export function ClipboardListenFieldView({ state, onListen }: ClipboardListenFieldViewProps) {
+  const { t } = useTranslation();
+  const { values, busy, error } = state;
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <SwitchField
+        id="settings-clipboard-listen"
+        label={t("settings.general.clipboard_listen")}
+        hint={t("settings.general.clipboard_listen_hint")}
+        // Strict on purpose: a state that lost its value (a drifted
+        // object) renders as off, never as a half-initialized control.
+        checked={values.listen === true}
+        disabled={busy}
+        onCheckedChange={onListen}
+      />
+      <ApplyError error={error} />
+    </div>
+  );
+}
+
+/** Whether the Rust-side listener watches the clipboard — the switch read on mount, every edit applied through the controller. */
+export function ClipboardListenField() {
+  const [state, commit] = useAppliedSection(
+    loadClipboardListenValues,
+    INITIAL_CLIPBOARD_LISTEN_VALUES,
+  );
+  const values = state.values;
+  return (
+    <ClipboardListenFieldView
+      state={state}
+      onListen={(value) =>
+        void commit({ ...values, listen: value }, applyClipboardListen(values, value))
+      }
+    />
   );
 }
 

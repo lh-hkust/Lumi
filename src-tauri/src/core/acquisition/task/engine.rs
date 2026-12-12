@@ -687,6 +687,28 @@ impl WorkEngine {
         }
     }
 
+    /// Parses one link and answers its target — nothing else (T 4.1, the
+    /// clipboard lanes' routing read).
+    ///
+    /// The registry's own parse (the same recognition `preview_single_work`
+    /// and `start_list_task` run): the shell-facing clipboard lanes call
+    /// this to decide **which creation command a pasted link belongs to**
+    /// before anything is created — a `single_work` target goes to
+    /// [`Self::start_single_work`], a listing target to
+    /// [`Self::start_list_task`], a refused parse to the lane's own
+    /// no-create handling. No metadata is fetched, no row is written;
+    /// the create commands re-parse with their own authority (the same
+    /// double-parse `start_list_task`'s doc already records).
+    pub async fn parse_link(
+        &self,
+        url: &str,
+    ) -> Result<crate::platform::contract::ParsedTarget, PipelineError> {
+        self.registry
+            .parse_url(url)
+            .await
+            .map_err(PipelineError::from)
+    }
+
     /// Starts one **account-bound listing** task (T 3.4, J3 step 2 /
     /// FR-AC-07-A1 / FR-DL-05/06): the J3 entry's creation moment.
     ///

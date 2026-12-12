@@ -294,8 +294,11 @@ pub(crate) fn set_tray_icon_state<R: Runtime>(app: &AppHandle<R>, state: TrayIco
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayMenuAction {
     OpenMain,
+    /// 粘贴并收藏 (IA §4 / T 4.1): read the clipboard, silently create —
+    /// the `app::clipboard` lane (no window raised).
+    PasteCollect,
     Quit,
-    /// Placeholder items (disabled) and unknown ids.
+    /// The remaining placeholder (disabled) and unknown ids.
     Ignored,
 }
 
@@ -303,6 +306,7 @@ enum TrayMenuAction {
 fn menu_action(menu_id: &str) -> TrayMenuAction {
     match menu_id {
         MENU_ID_OPEN_MAIN => TrayMenuAction::OpenMain,
+        MENU_ID_PASTE_COLLECT => TrayMenuAction::PasteCollect,
         MENU_ID_QUIT => TrayMenuAction::Quit,
         _ => TrayMenuAction::Ignored,
     }
@@ -321,10 +325,11 @@ pub(crate) fn open_main_window<R: Runtime>(app: &AppHandle<R>) {
 
 /// Builds the four-item tray menu (IA §4) in the given language.
 ///
-/// 暂停/恢复全部 and 粘贴并收藏 are placeholder items, **disabled** until
-/// Phase 2 (global pause gate) and Phase 4 (clipboard collect) enable
-/// them — disabled items stay visible so the menu shape ships whole
-/// (FR-SH-01-A1 菜单项齐全) while the behaviors land with their phases.
+/// 暂停/恢复全部 is the remaining placeholder item, **disabled** until
+/// Phase 2's global pause gate enables it — disabled items stay visible
+/// so the menu shape ships whole (FR-SH-01-A1 菜单项齐全) while the
+/// behavior lands with its phase. 粘贴并收藏 went live with T 4.1 (the
+/// clipboard collect lane in `app::clipboard`).
 fn build_menu<R: Runtime>(app: &AppHandle<R>, texts: &TrayTexts) -> tauri::Result<Menu<R>> {
     let open_main =
         MenuItem::with_id(app, MENU_ID_OPEN_MAIN, &texts.open_main, true, None::<&str>)?;
@@ -339,7 +344,7 @@ fn build_menu<R: Runtime>(app: &AppHandle<R>, texts: &TrayTexts) -> tauri::Resul
         app,
         MENU_ID_PASTE_COLLECT,
         &texts.paste_and_collect,
-        false,
+        true,
         None::<&str>,
     )?;
     let quit = MenuItem::with_id(app, MENU_ID_QUIT, &texts.quit, true, None::<&str>)?;
@@ -390,6 +395,9 @@ fn create_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         .tooltip(&texts.app_title)
         .on_menu_event(|app, event| match menu_action(event.id().as_ref()) {
             TrayMenuAction::OpenMain => open_main_window(app),
+            // IA §4: read the clipboard → silently create (no window
+            // raised); the whole lane lives in `app::clipboard`.
+            TrayMenuAction::PasteCollect => crate::app::clipboard::paste_and_collect(app),
             TrayMenuAction::Quit => shutdown::request_exit(app),
             TrayMenuAction::Ignored => {}
         })
@@ -706,11 +714,12 @@ mod tests {
     // Menu structure (FR-SH-01-A1 four items, placeholders disabled)
     // ------------------------------------------------------------------
 
-    /// The menu carries the four IA items in order, with open-main and
-    /// quit enabled and the Phase 2/4 placeholders disabled, in both
-    /// languages — direct-called against the mock runtime.
+    /// The menu carries the four IA items in order, with open-main,
+    /// paste-and-collect (live since T 4.1) and quit enabled and the
+    /// Phase 2 pause placeholder disabled, in both languages —
+    /// direct-called against the mock runtime.
     #[test]
-    fn menu_has_four_ia_items_with_placeholders_disabled() {
+    fn menu_has_four_ia_items_with_the_pause_placeholder_disabled() {
         let app = tauri::test::mock_app();
         for language in ["zh-CN", "en-US"] {
             let texts = tray_texts_for(language).expect("locale parses");
@@ -749,8 +758,8 @@ mod tests {
                 .collect();
             assert_eq!(
                 enabled,
-                [true, false, false, true],
-                "{language}: placeholders disabled, actions enabled"
+                [true, false, true, true],
+                "{language}: the pause placeholder disabled, the live actions enabled"
             );
         }
     }
@@ -762,10 +771,11 @@ mod tests {
     #[test]
     fn menu_ids_map_to_actions() {
         assert_eq!(menu_action("open-main"), TrayMenuAction::OpenMain);
+        assert_eq!(menu_action("paste-collect"), TrayMenuAction::PasteCollect);
         assert_eq!(menu_action("quit"), TrayMenuAction::Quit);
-        // Placeholder items are disabled, and unknown ids must not act.
+        // The remaining placeholder item is disabled, and unknown ids
+        // must not act.
         assert_eq!(menu_action("pause-resume"), TrayMenuAction::Ignored);
-        assert_eq!(menu_action("paste-collect"), TrayMenuAction::Ignored);
         assert_eq!(menu_action("anything-else"), TrayMenuAction::Ignored);
     }
 

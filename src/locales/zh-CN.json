@@ -121,7 +121,9 @@
       "close_behavior_options": {
         "hide": "最小化到托盘，后台继续",
         "exit": "退出应用"
-      }
+      },
+      "clipboard_listen": "剪贴板监听",
+      "clipboard_listen_hint": "开启后，在别的应用里复制支持的平台链接会自动创建收藏作业；应用窗口处于前台时不监听。"
     },
     "common": {
       "save_failed": "设置未能保存，已恢复为之前的值。"
@@ -702,6 +704,10 @@
     "session_expired": {
       "title": "登录已失效",
       "body": "有账号已退出登录，使用它的收藏任务会失败。请前往账号页重新登录。"
+    },
+    "clipboard_unrecognized": {
+      "title": "未能收藏剪贴板内容",
+      "body": "剪贴板里不是支持的链接，本次没有创建收藏。"
     },
     "tray_badge": "{{entries}} 条新归档"
   },

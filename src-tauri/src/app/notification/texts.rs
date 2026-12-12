@@ -118,6 +118,17 @@ pub(crate) fn session_expired(language: Option<&str>) -> Result<NotificationText
     ))
 }
 
+/// The clipboard-unrecognized notification's copy (T 4.1, the tray
+/// "paste & collect" lane): the clipboard held a link-shaped text the
+/// parse refused, so the click collected nothing.
+pub(crate) fn clipboard_unrecognized(language: Option<&str>) -> Result<NotificationText, String> {
+    let document = document_for(language)?;
+    Ok(NotificationText::new(
+        text_from(&document, "notifications.clipboard_unrecognized.title")?,
+        text_from(&document, "notifications.clipboard_unrecognized.body")?,
+    ))
+}
+
 /// The tray badge's tooltip text for `entries` unseen new entries.
 pub(crate) fn tray_badge_text(entries: i64, language: Option<&str>) -> Result<String, String> {
     let document = document_for(language)?;
@@ -227,6 +238,26 @@ mod tests {
         assert_eq!(
             tray_badge_text(3, Some("en-US")).expect("en"),
             "3 new archived"
+        );
+    }
+
+    /// The clipboard-unrecognized copy (T 4.1) says what was not collected
+    /// and why, in both languages — the tray lane's one notification.
+    #[test]
+    fn the_clipboard_unrecognized_copy_names_the_refusal() {
+        let zh = clipboard_unrecognized(Some("zh-CN")).expect("zh");
+        assert_eq!(zh.title, "未能收藏剪贴板内容");
+        assert_eq!(zh.body, "剪贴板里不是支持的链接，本次没有创建收藏。");
+        let en = clipboard_unrecognized(Some("en-US")).expect("en");
+        assert_eq!(en.title, "Clipboard content was not collected");
+        assert_eq!(
+            en.body,
+            "The clipboard did not hold a supported link, so nothing was collected."
+        );
+        // The fallback language degrades like every other notification copy.
+        assert_eq!(
+            clipboard_unrecognized(Some("fr-FR")).expect("fallback"),
+            clipboard_unrecognized(Some("zh-CN")).expect("zh")
         );
     }
 

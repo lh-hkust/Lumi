@@ -191,7 +191,7 @@ impl Moment {
     async fn now<R: Runtime>(app: &AppHandle<R>) -> Self {
         Self {
             quiet: is_quiet(app),
-            watching: is_watched(app).await,
+            watching: main_window_focused(app).await,
         }
     }
 }
@@ -232,7 +232,12 @@ fn is_quiet<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// notification would only repeat what is on screen, for every single-work
 /// collect too. So a focused main window holds system notifications back;
 /// a hidden, minimized or unfocused one does not.
-async fn is_watched<R: Runtime>(app: &AppHandle<R>) -> bool {
+///
+/// T 4.1 reuses the same fact for the clipboard listener's no-fight rule
+/// (IA-02): while the main window is focused the user is pasting into the
+/// app — the smart bar's own paste lane owns the moment — so the listener
+/// holds back instead of racing it.
+pub(crate) async fn main_window_focused<R: Runtime>(app: &AppHandle<R>) -> bool {
     let Some(window) = app.get_webview_window(crate::app::single_instance::MAIN_WINDOW_LABEL)
     else {
         return false;

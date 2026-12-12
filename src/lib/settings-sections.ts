@@ -39,13 +39,16 @@ import {
 } from "@/lib/download-defaults";
 import { getRedownloadMissing, setRedownloadMissing } from "@/lib/recovery";
 import {
+  DEFAULT_CLIPBOARD_LISTEN,
   DEFAULT_CLOSE_BEHAVIOR,
   DEFAULT_CONCURRENCY,
+  getClipboardListen,
   getCloseBehavior,
   getConcurrencyLimit,
   getLibraryDirectory,
   getNotificationsEnabled,
   isValidConcurrency,
+  setClipboardListen,
   setCloseBehavior,
   setConcurrencyLimit,
   setNotificationsEnabled,
@@ -110,6 +113,11 @@ export interface NotificationValues {
   enabled: boolean;
 }
 
+/** The general section's clipboard-listen value (FR-SH-03): whether the listener watches. */
+export interface ClipboardListenValues {
+  listen: boolean;
+}
+
 /** The download section's values before anything was read (controls stay disabled until loaded). */
 export const INITIAL_DOWNLOAD_VALUES: DownloadValues = {
   concurrency: DEFAULT_CONCURRENCY,
@@ -135,6 +143,11 @@ export const INITIAL_CLOSE_BEHAVIOR_VALUES: CloseBehaviorValues = {
 /** The notifications section's value before anything was read. */
 export const INITIAL_NOTIFICATION_VALUES: NotificationValues = {
   enabled: true,
+};
+
+/** The general section's clipboard-listen value before anything was read. */
+export const INITIAL_CLIPBOARD_LISTEN_VALUES: ClipboardListenValues = {
+  listen: DEFAULT_CLIPBOARD_LISTEN,
 };
 
 // ---------------------------------------------------------------------------
@@ -184,6 +197,11 @@ export async function loadCloseBehaviorValues(): Promise<CloseBehaviorValues> {
 /** Reads the notifications section's switch as the value in effect (never rejects). */
 export async function loadNotificationValues(): Promise<NotificationValues> {
   return { enabled: await getNotificationsEnabled() };
+}
+
+/** Reads the general section's clipboard-listen switch as the value in effect (never rejects). */
+export async function loadClipboardListenValues(): Promise<ClipboardListenValues> {
+  return { listen: await getClipboardListen() };
 }
 
 // ---------------------------------------------------------------------------
@@ -395,6 +413,27 @@ export async function applyNotificationsEnabled(
   return inEffect === value
     ? { ok: true, values: { enabled: inEffect } }
     : { ok: false, values: { ...current, enabled: inEffect }, error: "save_failed" };
+}
+
+/**
+ * Flips the clipboard-listen switch (FR-SH-03). The shell's Rust-side
+ * listener reads the row every tick, so the stored value is the
+ * behavior; it is read back and must equal the request.
+ */
+export async function applyClipboardListen(
+  current: ClipboardListenValues,
+  value: boolean,
+): Promise<ApplyOutcome<ClipboardListenValues>> {
+  try {
+    await setClipboardListen(value);
+  } catch (error) {
+    console.warn("settings-sections: the clipboard-listen switch could not be saved", error);
+    return { ok: false, values: current, error: "save_failed" };
+  }
+  const inEffect = await getClipboardListen();
+  return inEffect === value
+    ? { ok: true, values: { listen: inEffect } }
+    : { ok: false, values: { ...current, listen: inEffect }, error: "save_failed" };
 }
 
 // ---------------------------------------------------------------------------

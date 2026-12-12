@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   INITIAL_CLOSE_BEHAVIOR_VALUES,
+  INITIAL_CLIPBOARD_LISTEN_VALUES,
   INITIAL_CONTENT_VALUES,
   INITIAL_DOWNLOAD_VALUES,
   INITIAL_NOTIFICATION_VALUES,
   appliedReducer,
+  applyClipboardListen,
   applyCloseBehavior,
   applyConcurrency,
   applyContentSwitch,
@@ -16,6 +18,7 @@ import {
   applyRedownloadMissing,
   canTurnOffSwitch,
   initialAppliedState,
+  loadClipboardListenValues,
   loadCloseBehaviorValues,
   loadContentValues,
   loadDownloadValues,
@@ -211,6 +214,13 @@ describe("the sections' loads", () => {
 
     store.rows.set("shell.close_behavior", "exit");
     await expect(loadCloseBehaviorValues()).resolves.toEqual({ closeBehavior: "exit" });
+  });
+
+  it("the general section reads the stored clipboard-listen switch, defaulting to on", async () => {
+    await expect(loadClipboardListenValues()).resolves.toEqual({ listen: true });
+
+    store.rows.set("clipboard.listen_enabled", "0");
+    await expect(loadClipboardListenValues()).resolves.toEqual({ listen: false });
   });
 });
 
@@ -554,6 +564,61 @@ describe("the notifications section's switch (FR-SH-12)", () => {
 
     vi.mocked(invoke).mockResolvedValueOnce("yes" as never);
     await expect(loadNotificationValues()).resolves.toEqual({ enabled: true });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The general section's clipboard-listen switch (T 4.1, FR-SH-03)
+// ---------------------------------------------------------------------------
+
+describe("the general section's clipboard-listen switch (FR-SH-03)", () => {
+  it("reads the stored switch, and the documented default (on) while it is unset", async () => {
+    await expect(loadClipboardListenValues()).resolves.toEqual({ listen: true });
+    store.rows.set("clipboard.listen_enabled", "0");
+    await expect(loadClipboardListenValues()).resolves.toEqual({ listen: false });
+    expect(calls()).toEqual([
+      ["get_setting_bool", { key: "clipboard.listen_enabled" }],
+      ["get_setting_bool", { key: "clipboard.listen_enabled" }],
+    ]);
+  });
+
+  it("persists the switch through the same typed boolean command the shell's listener reads", async () => {
+    const outcome = await applyClipboardListen(INITIAL_CLIPBOARD_LISTEN_VALUES, false);
+
+    expect(outcome).toEqual({ ok: true, values: { listen: false } });
+    expect(calls()).toEqual([
+      ["set_setting_bool", { key: "clipboard.listen_enabled", value: false }],
+      ["get_setting_bool", { key: "clipboard.listen_enabled" }],
+    ]);
+  });
+
+  it("a rejected write keeps the switch where it was, with the failure code", async () => {
+    store.failWrites = true;
+
+    await expect(applyClipboardListen(INITIAL_CLIPBOARD_LISTEN_VALUES, false)).resolves.toEqual({
+      ok: false,
+      values: { listen: true },
+      error: "save_failed",
+    });
+  });
+
+  it("a write that did not land reverts to the stored switch", async () => {
+    store.rows.set("clipboard.listen_enabled", "0");
+    store.dropWrites = true;
+
+    await expect(applyClipboardListen({ listen: false }, true)).resolves.toEqual({
+      ok: false,
+      values: { listen: false },
+      error: "save_failed",
+    });
+  });
+
+  it("hostile answers degrade to the default: a rejected read, and a row that is not a boolean", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("the settings storage task could not run"));
+    await expect(loadClipboardListenValues()).resolves.toEqual({ listen: true });
+
+    vi.mocked(invoke).mockResolvedValueOnce("nope" as never);
+    await expect(loadClipboardListenValues()).resolves.toEqual({ listen: true });
   });
 });
 

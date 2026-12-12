@@ -7,6 +7,7 @@ import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import {
   AboutSection,
+  ClipboardListenField,
   CloseBehaviorField,
   ContentSection,
   DownloadSection,
@@ -154,6 +155,7 @@ function GeneralSection() {
           />
         </SettingField>
         <CloseBehaviorField />
+        <ClipboardListenField />
       </div>
     </SectionCard>
   );
