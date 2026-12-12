@@ -6,6 +6,7 @@ import { AppButton, appButtonVariants } from "@/components/app/app-button";
 import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import { AppSwitch } from "@/components/app/app-switch";
+import { checkForUpdates } from "@/lib/update";
 import { APP_VERSION, buildScopeKey, isAppVersion } from "@/app-info";
 import { ActivationPanel } from "@/components/activation-panel";
 import { useActivationStatus } from "@/components/activation-gate";
@@ -687,6 +688,27 @@ export function AboutSection() {
   // from a frontend-only two-value channel guess.
   const status = useActivationStatus();
   const channel = t(buildScopeKey(import.meta.env.DEV, status?.buildScope ?? null));
+  // T 4.5 (FR-SH-06): the manual update check — one inline answer line,
+  // never a modal (the banner above the routed pages carries the
+  // follow-up flow).
+  const [checkLine, setCheckLine] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const onCheckUpdates = useCallback(() => {
+    setChecking(true);
+    void checkForUpdates()
+      .then((check) => {
+        setChecking(false);
+        if (check.status === "available") {
+          setCheckLine(t("update.check.available", { version: check.version ?? "?" }));
+        } else {
+          setCheckLine(t("update.check.quiet"));
+        }
+      })
+      .catch(() => {
+        setChecking(false);
+        setCheckLine(t("update.check.quiet"));
+      });
+  }, [t]);
 
   return (
     <SectionCard section="about">
@@ -699,6 +721,22 @@ export function AboutSection() {
         <dt className="text-muted-foreground">{t("settings.about.build")}</dt>
         <dd data-settings-about="build">{channel}</dd>
       </dl>
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <AppButton
+          variant="outline"
+          size="sm"
+          data-settings-check-updates="true"
+          disabled={checking}
+          onClick={onCheckUpdates}
+        >
+          {checking ? t("update.check.checking") : t("update.check.action")}
+        </AppButton>
+        {checkLine !== null ? (
+          <span data-settings-check-updates-line="true" className="text-muted-foreground text-xs">
+            {checkLine}
+          </span>
+        ) : null}
+      </div>
       {/* T 4.6 (FR-SH-09): the activation entry — a block inside "about"
           (FR-SH-11 fixes the page at eight sections). */}
       <ActivationPanel />

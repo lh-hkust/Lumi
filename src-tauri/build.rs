@@ -71,8 +71,27 @@ fn main() {
     }
     mirror_webview2_loader_into_deps();
     activation_build_config();
+    update_build_config();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         embed_test_manifest();
+    }
+}
+
+/// The update lane's build-time variables (T 4.5 / FR-SH-06): the two
+/// channel endpoints and the updater public key. Unlike the activation
+/// configuration these never fail a build — a missing value degrades
+/// to the placeholder endpoint / no update lane inside
+/// `src/app/update`, the safe default (a check that cannot verify a
+/// signature must not download one). Declared for rebuild so a value
+/// change produces a new binary; debug builds read their own runtime
+/// variables instead (the A1 rule) and never consult these.
+fn update_build_config() {
+    for variable in [
+        "LUMICATCH_UPDATE_BETA_ENDPOINT",
+        "LUMICATCH_UPDATE_STABLE_ENDPOINT",
+        "LUMICATCH_UPDATER_PUBLIC_KEY",
+    ] {
+        println!("cargo:rerun-if-env-changed={variable}");
     }
 }
 

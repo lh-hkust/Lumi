@@ -25,6 +25,7 @@ pub mod single_instance;
 pub mod startup;
 pub mod tray;
 pub mod tray_badge;
+pub mod update;
 
 use std::sync::Arc;
 
@@ -139,6 +140,13 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![autostart::AUTOSTART_ARG]),
         ))
+        // T 4.5 (FR-SH-06): the update lane. Registered for its
+        // Rust-side API only (`UpdaterExt`, driven by the commands in
+        // `ui::update`); the frontend never calls the plugin's own
+        // commands, so no capability grants them. The bare plugin: the
+        // endpoint and the public key are per-lane decisions, applied
+        // through the updater builder on every check.
+        .plugin(crate::app::update::plugin())
         // Fixed init order inside setup: logging → config → tray (see
         // startup.rs), then settings-driven logging tuning, then the
         // acquisition engine (T 1.8), then the account login surface
@@ -225,7 +233,10 @@ pub fn run() {
             crate::ui::account::rename_account_label,
             crate::ui::account::relogin_account,
             crate::ui::account::preview_delete_account,
-            crate::ui::account::delete_account
+            crate::ui::account::delete_account,
+            crate::ui::update::check_for_updates,
+            crate::ui::update::download_update,
+            crate::ui::update::install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running the LumiCatch application");

@@ -47,6 +47,13 @@ export const SHELL_ERROR_KEYS = {
   activation_required: "errors.activation_required",
   activation_gate_expired: "errors.activation_gate_expired",
   activation_gate_fingerprint_unavailable: "errors.activation_gate_fingerprint_unavailable",
+  update_no_channel: "errors.update_no_channel",
+  update_check_failed: "errors.update_check_failed",
+  update_bad_signature: "errors.update_bad_signature",
+  update_download_failed: "errors.update_download_failed",
+  update_not_downloaded: "errors.update_not_downloaded",
+  update_debug_install: "errors.update_debug_install",
+  update_jobs_active: "errors.update_jobs_active",
 } as const;
 
 /** The gate's stable refusal codes (the go-activate action rides on the prompt, not the key). */

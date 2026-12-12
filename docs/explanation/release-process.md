@@ -113,6 +113,69 @@ Tauri bundler 的默认产物文件名即本表命名（`{productName}_{version}
 4. 询问用户是否删除程序数据（SQLite / Manifest / 下载文件 / 配置）
 5. 清理临时文件和缓存
 
+## 更新通道与 Updater 密钥保管（T 4.5 / FR-SH-06）
+
+### 通道与密钥的关系
+
+一个构建只属于一条更新通道，通道与激活适用范围取自同一个构建期变量 `LUMICATCH_RELEASE_CHANNEL`（`preview` / `beta` / `stable`）：
+
+| 构建范围 | 更新通道 | endpoint 来源 |
+|----------|----------|---------------|
+| `preview` | 无通道（不检查更新，命令安静回答 `update_no_channel`） | — |
+| `beta` | 内测通道 | `LUMICATCH_UPDATE_BETA_ENDPOINT`（构建期注入） |
+| `stable` | 稳定通道 | `LUMICATCH_UPDATE_STABLE_ENDPOINT`（构建期注入） |
+
+**每条通道一对独立密钥**：内测通道与稳定通道的 minisign 公钥不同（构建期 `LUMICATCH_UPDATER_PUBLIC_KEY` 按通道注入）。这是双通道安全模型的核心——泄露内测私钥不影响稳定通道（风险表的「泄露则换通道公钥发版」以通道隔离为前提），且内测版本先于稳定版本收到同一发布（两通道清单相互独立）。
+
+### 密钥生成与保管
+
+生成 minisign 密钥对（Tauri CLI 自带 signer）：
+
+```bash
+# 内测通道密钥对
+pnpm tauri signer generate -w src-tauri/.secrets/updater-beta.key
+# 稳定通道密钥对（正式密钥，T 4.10 发布门禁项）
+pnpm tauri signer generate -w src-tauri/.secrets/updater-stable.key
+```
+
+**保管规则**（与激活码密钥 ACT-05 同一律）：
+
+| 密钥 | 存放 | 入库 |
+|------|------|------|
+| 私钥（`.key`） | 仅本机 `src-tauri/.secrets/`（已 git-ignore），经仓库外渠道备份 | **绝不** |
+| 公钥（生成的 `.pub` 内容） | 构建期环境变量 `LUMICATCH_UPDATER_PUBLIC_KEY` 注入 | 注入值不属源码 |
+
+- **私钥备份**（正式密钥的硬性流程，发布前完成）：`updater-stable.key` 的备份至少两份离线介质（如加密移动硬盘 + 口令管理器条目），备份位置与口令分开放置；备份完成前不得发布任何 stable 构建。
+- **丢失私钥 = 换通道公钥发版**：minisign 签名无法事后补签，私钥丢失后该通道的所有后续版本必须换新密钥对。轮换流程见下节。
+- **泄露私钥 = 同样换通道**：怀疑泄露立即轮换该通道密钥对并从下一个版本起用新公钥签名。
+
+### 密钥轮换流程
+
+设当前版本为 N（旧公钥 `K_old` 在所有存量客户端里），轮换后的密钥为 `K_new`。**核心不变式：过渡版本 N+1 的包必须用旧私钥 `K_old` 签名**——存量客户端只信旧公钥，这一跳的验签才过；若过渡包用新私钥签，所有旧客户端卡死在升级桥上。正确顺序：
+
+1. 生成新密钥对（`signer generate`），新私钥进入 `.secrets/` 并完成备份；
+2. 发布**过渡版本 N+1**：包与清单仍用**旧私钥**签名（版本号正常递增，不需要跳版）——存量客户端从 N 升到 N+1 走旧公钥验签，升级桥不断；
+3. **N+1 的构建**注入新公钥 `K_new`（`LUMICATCH_UPDATER_PUBLIC_KEY`，发布工程动作，非代码提交）——从此新客户端只信新公钥；
+4. **N+2 起**的包用新私钥签名、清单与构建均走新钥——N+1 的客户端（已带新公钥）可正常升级到 N+2 及之后；
+5. 旧私钥与新私钥在过渡期各自保管（过渡完成前旧私钥不可销毁）；
+6. **丢失场景**（连旧私钥也没了）：无法完成过渡版本这一跳——只能让用户手动下载安装新版本（发布说明写明），旧通道就地废弃；
+7. 发布说明记录轮换事实（哪个版本起换钥、过渡版本号、旧通道何时废弃）。
+
+### 签名与发布制品
+
+发布时给制品签名（`.sig` 文件即更新清单 `signature` 字段的来源——插件契约要求 `.sig` 文件全文 base64 一次后填入清单，`tauri build` 的 `--bundles` 流程会自动为 updater 制品生成）：
+
+```bash
+pnpm tauri build --bundles nsis  # TAURI_SIGNING_PRIVATE_KEY 环境变量携带私钥路径或内容
+```
+
+- 制品上传后，更新清单（`latest.json`）的 `signature` 字段填 `.sig` 文件全文的 base64；`platforms` 键按 `windows-x86_64-nsis`（或目标平台键）。
+- 清单与制品同通道同密钥——用内测私钥签的包只进内测通道清单。
+- 当前仓库内为占位 endpoint（`.example` 保留域，永不解析）；真实 endpoint 值与正式密钥对是 T 4.10 的发布门禁项，本任务只完成代码支持与文档化。
+- 待 T 4.10 评估的加固：插件的 `require_signed_version`（签名 trusted comment 里的 `version:` 必须与清单宣告版本一致，防「新版本号配旧包」降级）只有 tauri.conf.json 的 `plugins.updater` 配置字段可开，`UpdaterBuilder` 无对应方法——per-lane 注入路线开不了。mock 的签名已带 `version:` 字段，将来启用只需改 `tauri.conf.json` 的 updater 节。
+
+
+
 ### 各步骤的承接（Windows NSIS）
 
 | 步骤 | 承接 |

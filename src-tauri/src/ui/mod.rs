@@ -53,4 +53,5 @@ pub mod schedules;
 pub mod settings;
 pub mod tasks;
 pub mod tray;
+pub mod update;
 pub mod window_theme;

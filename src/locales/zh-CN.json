@@ -749,7 +749,14 @@
     "activation_gate_expired": "激活已过期，请到「设置 → 关于」输入新的激活码",
     "activation_gate_fingerprint_unavailable": "本机暂时无法读取设备标识，批量收藏与定时收藏暂不可用；收藏单个链接不受影响",
     "activation_scope_mismatch": "该激活码仅适用于{{edition}}，不能用于当前版本，请获取适用于当前版本的激活码",
-    "activation_dev_signed": "该激活码不是正式版激活码，不能用于正式版，请获取正式版的激活码"
+    "activation_dev_signed": "该激活码不是正式版激活码，不能用于正式版，请获取正式版的激活码",
+    "update_no_channel": "此构建不连接更新通道，无法检查更新。",
+    "update_check_failed": "暂时无法检查更新。应用功能不受影响，可稍后重试。",
+    "update_bad_signature": "更新包签名校验未通过，已拒绝安装。请稍后重试或重新下载。",
+    "update_download_failed": "更新包下载失败，未安装任何内容。",
+    "update_not_downloaded": "还没有已下载的更新包，请先下载。",
+    "update_debug_install": "开发构建不会安装更新。请使用正式构建安装更新。",
+    "update_jobs_active": "还有收藏作业正在进行中，安装更新会结束它们。确认继续请点「仍要安装」。"
   },
   "tasks": {
     "section_active": "进行中",
@@ -880,5 +887,20 @@
   "activation": {
     "needs_activation": "需要激活",
     "go_activate": "去激活"
+  },
+  "update": {
+    "banner": {
+      "available": "新版本 {{version}} 可用。",
+      "download": "下载更新",
+      "downloading": "正在下载更新……",
+      "install": "安装更新",
+      "install_anyway": "仍要安装"
+    },
+    "check": {
+      "action": "检查更新",
+      "checking": "正在检查……",
+      "available": "发现新版本 {{version}}，已开始提示更新。",
+      "quiet": "已是最新版本。"
+    }
   }
 }

@@ -749,7 +749,14 @@
     "activation_gate_expired": "Your activation has expired. Enter a new activation code under Settings → About",
     "activation_gate_fingerprint_unavailable": "This device's identifier can't be read right now, so batch and scheduled collecting are unavailable; collecting a single link still works",
     "activation_scope_mismatch": "This activation code is only for the {{edition}} and can't be used on this build; get a code for the current edition",
-    "activation_dev_signed": "This activation code was not issued for the stable edition and can't be used on it; get a stable-edition code"
+    "activation_dev_signed": "This activation code was not issued for the stable edition and can't be used on it; get a stable-edition code",
+    "update_no_channel": "This build is not on an update channel, so updates cannot be checked.",
+    "update_check_failed": "The update check is unavailable right now. The app is unaffected; try again later.",
+    "update_bad_signature": "The update package failed signature verification and was refused. Try again or re-download later.",
+    "update_download_failed": "The update package could not be downloaded; nothing was installed.",
+    "update_not_downloaded": "No update package has been downloaded yet; download it first.",
+    "update_debug_install": "Debug builds never install updates. Use a release build to install one.",
+    "update_jobs_active": "Collecting jobs are still running; installing now would end them. Choose \"Install anyway\" to confirm."
   },
   "tasks": {
     "section_active": "In progress",
@@ -880,5 +887,20 @@
   "activation": {
     "needs_activation": "Activation required",
     "go_activate": "Activate"
+  },
+  "update": {
+    "banner": {
+      "available": "Version {{version}} is available.",
+      "download": "Download update",
+      "downloading": "Downloading the update…",
+      "install": "Install update",
+      "install_anyway": "Install anyway"
+    },
+    "check": {
+      "action": "Check for updates",
+      "checking": "Checking…",
+      "available": "Version {{version}} is available.",
+      "quiet": "You are up to date."
+    }
   }
 }
