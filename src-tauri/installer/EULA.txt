@@ -1,0 +1,17 @@
+拾光 LumiCatch 最终用户许可协议 / End-User License Agreement
+
+中文（Chinese）
+
+1. 许可。本软件按「现状」与「现有」基础授予您个人、非独家、不可转让的许可：您可以安装、运行并在设备间迁移本软件及其生成的数据。
+2. 数据归属。本软件为本地收藏工具：您的收藏库、账号登录态、日志与配置仅保存在您自己的设备上。卸载本软件默认保留这些数据；若您选择删除，卸载程序会先列出将要删除的目录。
+3. 使用边界。您承诺仅收藏您本人有权访问的公开内容；不得将本软件用于规避平台付费、数字版权保护或其他访问控制，不得用于批量抓取、转售数据或任何违反平台条款与适用法律法规的用途。检测到付费或受保护内容时，本软件将拒绝下载。
+4. 免责与责任限制。本软件不作任何明示或默示的担保，不保证持续可用或无缺陷。在适用法律允许的最大范围内，开发方不对因使用或无法使用本软件造成的间接损失承担责任。
+5. 升级与终止。本软件可随版本发布更新其功能与条款；继续使用新版本即表示接受其条款。您可随时卸载本软件并（自行决定）删除本地数据。
+
+English
+
+1. License. The software is licensed to you, on an "as is" and "as available" basis, for personal, non-exclusive, non-transferable use: you may install and run it and move it and its data between your own devices.
+2. Your data. This software is a local collection tool: your library, sign-in sessions, logs, and settings are stored only on your own devices. Uninstalling keeps this data by default; if you choose to delete it, the uninstaller lists the exact directories before removing anything.
+3. Boundaries of use. You agree to collect only publicly available content you are entitled to access; do not use the software to circumvent paywalls, digital rights management, or other access controls, nor for bulk scraping, reselling data, or any use that violates platform terms or applicable law. Paid or protected content is refused when detected.
+4. Warranty and liability. The software is provided without warranty of any kind, express or implied, and no continuous availability or defect-freedom is guaranteed. To the maximum extent permitted by law, the developers are not liable for indirect damages arising from use of, or inability to use, the software.
+5. Updates and termination. The software and these terms may be updated with each release; continuing to use a new version accepts its terms. You may uninstall at any time and delete the local data at your own discretion.

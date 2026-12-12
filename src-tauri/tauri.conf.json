@@ -30,6 +30,9 @@
     "targets": [
       "nsis"
     ],
+    "publisher": "LumiCatch",
+    "copyright": "Copyright © 2026 LumiCatch",
+    "licenseFile": "./installer/EULA.txt",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -37,12 +40,21 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": [
-      "../sign_config.toml"
-    ],
+    "resources": {
+      "../sign_config.toml": "_up_/sign_config.toml",
+      "target/release/build/webview2-com-sys-*/out/x64/WebView2Loader.dll": ""
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "SimpChinese",
+          "English"
+        ],
+        "installerHooks": "./installer/nsis-hooks.nsh"
       }
     }
   }

@@ -2,9 +2,14 @@
 # LumiCatch production build: pnpm tauri build.
 #
 # Compiles the Rust core, bundles the Vite frontend, and packages the
-# platform installer — NSIS on Windows, DMG on macOS, AppImage on Linux.
-# This is a long-running step; the script only needs to trigger it
-# correctly, not run it to completion during CI.
+# platform installer — NSIS on Windows, DMG on macOS. This is a
+# long-running step; the script only needs to trigger it correctly, not
+# run it to completion during CI.
+#
+# After the build it prints the artifact manifest and runs the release
+# gates (release-process.md): artifact naming convention, NFR-RES-01
+# installer size (< 15 MiB), and the release secret gate (no .secrets /
+# *.seed entries in the bundle tree).
 #
 # Usage:
 #   ./scripts/build.sh [--install]
@@ -161,6 +166,81 @@ fi
 
 echo "    ok"
 
-echo "==> [build] starting pnpm tauri build (NSIS / DMG / AppImage)"
+echo "==> [build] starting pnpm tauri build (NSIS on Windows / DMG on macOS)"
 cd "$ROOT_DIR"
 run_pnpm tauri build
+
+# --- T 4.3 / FR-SH-04: artifact manifest + release gates -----------------
+# release-process.md 制品命名规范 + NFR-RES-01 size gate (each installer
+# < 15 MiB) + the release secret gate (no `.secrets` entry and no `*.seed`
+# entry anywhere under the bundle tree — the dev activation seed must never
+# ship). Gates skip only when no bundle output exists at all; anything
+# built must pass every gate.
+echo "==> [build] artifact manifest + release gates"
+bundle_dir="${ROOT_DIR}/src-tauri/target/release/bundle"
+size_limit_bytes=$((15 * 1024 * 1024))
+fail=0
+
+if [ ! -d "$bundle_dir" ]; then
+  echo "    no bundle output at src-tauri/target/release/bundle - gates skipped"
+else
+  version="$(node -p "require('./package.json').version")"
+  expected_nsis="LumiCatch_${version}_x64-setup.exe"
+  expected_dmg_aarch64="LumiCatch_${version}_aarch64.dmg"
+  expected_dmg_x64="LumiCatch_${version}_x64.dmg"
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) build_platform="windows" ;;
+    Darwin) build_platform="macos" ;;
+    *) build_platform="other" ;;
+  esac
+
+  # 1) existence + naming convention (release-process.md 制品命名规范):
+  #    the current platform's installer must exist, and every installer
+  #    file in the tree must carry one of the expected names (stale
+  #    artifacts of other versions fail the gate — clean before releasing).
+  if [ "$build_platform" = "windows" ]; then
+    if [ ! -f "${bundle_dir}/nsis/${expected_nsis}" ]; then
+      echo "    FAILED: expected NSIS installer '${expected_nsis}' not found under bundle/nsis/" >&2
+      fail=1
+    fi
+  elif [ "$build_platform" = "macos" ]; then
+    dmg_found=0
+    for name in "$expected_dmg_aarch64" "$expected_dmg_x64"; do
+      if [ -f "${bundle_dir}/dmg/${name}" ]; then dmg_found=1; fi
+    done
+    if [ "$dmg_found" = "0" ]; then
+      echo "    FAILED: expected DMG '${expected_dmg_aarch64}' or '${expected_dmg_x64}' not found under bundle/dmg/" >&2
+      fail=1
+    fi
+  fi
+
+  # 2) manifest + NFR-RES-01 size gate (< 15 MiB per installer).
+  while IFS= read -r -d '' f; do
+    case "$(basename "$f")" in
+      "$expected_nsis"|"$expected_dmg_aarch64"|"$expected_dmg_x64") ;;
+      *)
+        echo "    FAILED: naming convention - unexpected artifact name '$(basename "$f")' (expected one of: ${expected_nsis} / ${expected_dmg_aarch64} / ${expected_dmg_x64})" >&2
+        fail=1
+        ;;
+    esac
+    size_bytes="$(wc -c < "$f" | tr -d '[:space:]')"
+    size_mib="$(awk -v b="$size_bytes" 'BEGIN{printf "%.2f", b/1048576}')"
+    echo "    ${f#"$ROOT_DIR"/}  ${size_mib} MiB (${size_bytes} bytes)"
+    if [ "$size_bytes" -ge "$size_limit_bytes" ]; then
+      echo "    FAILED: NFR-RES-01 - $(basename "$f") is ${size_mib} MiB, the limit is 15 MiB" >&2
+      fail=1
+    fi
+  done < <(find "$bundle_dir" -type f \( -name "*.exe" -o -name "*.dmg" \) -print0)
+
+  # 3) release secret gate: no `.secrets` entries and no `*.seed` entries.
+  while IFS= read -r -d '' s; do
+    echo "    FAILED: release secret gate - forbidden entry in the bundle tree: ${s#"$ROOT_DIR"/}" >&2
+    fail=1
+  done < <(find "$bundle_dir" \( -name ".secrets" -o -name "*.seed" \) -print0)
+fi
+
+if [ "$fail" != "0" ]; then
+  echo "==> [build] artifact gates FAILED" >&2
+  exit 1
+fi
+echo "==> [build] artifact gates passed"

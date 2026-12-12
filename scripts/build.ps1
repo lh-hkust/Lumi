@@ -6,8 +6,13 @@ LumiCatch production build: pnpm tauri build.
 .DESCRIPTION
 PowerShell twin of scripts/build.sh. Compiles the Rust core, bundles the
 Vite frontend, and packages the platform installer — NSIS on Windows,
-DMG on macOS, AppImage on Linux. This is a long-running step; the script
-only needs to trigger it correctly, not run it to completion during CI.
+DMG on macOS. This is a long-running step; the script only needs to
+trigger it correctly, not run it to completion during CI.
+
+After the build it prints the artifact manifest and runs the release
+gates (release-process.md): artifact naming convention, NFR-RES-01
+installer size (< 15 MiB), and the release secret gate (no .secrets /
+*.seed entries in the bundle tree).
 
 .USAGE
 powershell -ExecutionPolicy Bypass -File scripts/build.ps1 [-Install]
@@ -174,9 +179,84 @@ if ($NeedInstall -or $NeedToolchain -or $NeedMSwitch) {
 
 Write-Host "    ok"
 
-Write-Host "==> [build] starting pnpm tauri build (NSIS / DMG / AppImage)"
+Write-Host "==> [build] starting pnpm tauri build (NSIS on Windows / DMG on macOS)"
 Push-Location $RootDir
 Invoke-Pnpm tauri build
 $code = $LASTEXITCODE
 Pop-Location
-exit $code
+if ($code -ne 0) { exit $code }
+
+# --- T 4.3 / FR-SH-04: artifact manifest + release gates -----------------
+# release-process.md 制品命名规范 + NFR-RES-01 size gate (each installer
+# < 15 MiB) + the release secret gate (no `.secrets` entry and no `*.seed`
+# entry anywhere under the bundle tree — the dev activation seed must never
+# ship). Gates skip only when no bundle output exists at all; anything
+# built must pass every gate. PowerShell twin of the tail of build.sh.
+Write-Host "==> [build] artifact manifest + release gates"
+$bundleDir = Join-Path $RootDir 'src-tauri\target\release\bundle'
+$sizeLimitBytes = 15 * 1024 * 1024
+$fail = 0
+
+if (-not (Test-Path $bundleDir)) {
+    Write-Host "    no bundle output at src-tauri/target/release/bundle - gates skipped"
+} else {
+    $version = (Get-Content (Join-Path $RootDir 'package.json') -Raw | ConvertFrom-Json).version
+    $expectedNsis = "LumiCatch_${version}_x64-setup.exe"
+    $expectedDmgAarch64 = "LumiCatch_${version}_aarch64.dmg"
+    $expectedDmgX64 = "LumiCatch_${version}_x64.dmg"
+    $buildPlatform = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'windows' } else {
+        $uname = & uname -s 2>$null
+        if ($uname -eq 'Darwin') { 'macos' } else { 'other' }
+    }
+
+    # 1) existence + naming convention (release-process.md 制品命名规范):
+    #    the current platform's installer must exist, and every installer
+    #    file in the tree must carry one of the expected names (stale
+    #    artifacts of other versions fail the gate — clean before releasing).
+    if ($buildPlatform -eq 'windows') {
+        if (-not (Test-Path (Join-Path $bundleDir "nsis\$expectedNsis"))) {
+            Write-Host "    FAILED: expected NSIS installer '$expectedNsis' not found under bundle/nsis/"
+            $fail = 1
+        }
+    } elseif ($buildPlatform -eq 'macos') {
+        $dmgFound = 0
+        foreach ($n in @($expectedDmgAarch64, $expectedDmgX64)) {
+            if (Test-Path (Join-Path $bundleDir "dmg\$n")) { $dmgFound = 1 }
+        }
+        if ($dmgFound -eq 0) {
+            Write-Host "    FAILED: expected DMG '$expectedDmgAarch64' or '$expectedDmgX64' not found under bundle/dmg/"
+            $fail = 1
+        }
+    }
+
+    # 2) manifest + NFR-RES-01 size gate (< 15 MiB per installer).
+    $installers = @(Get-ChildItem -Path $bundleDir -Recurse -File -Include *.exe, *.dmg -ErrorAction SilentlyContinue)
+    foreach ($f in $installers) {
+        if ($f.Name -notin @($expectedNsis, $expectedDmgAarch64, $expectedDmgX64)) {
+            Write-Host "    FAILED: naming convention - unexpected artifact name '$($f.Name)' (expected one of: $expectedNsis / $expectedDmgAarch64 / $expectedDmgX64)"
+            $fail = 1
+        }
+        $sizeMib = [math]::Round($f.Length / 1MB, 2)
+        Write-Host ("    {0}  {1} MiB ({2} bytes)" -f $f.FullName.Substring($RootDir.Length + 1), $sizeMib, $f.Length)
+        if ($f.Length -ge $sizeLimitBytes) {
+            Write-Host "    FAILED: NFR-RES-01 - $($f.Name) is $sizeMib MiB, the limit is 15 MiB"
+            $fail = 1
+        }
+    }
+
+    # 3) release secret gate: no `.secrets` entries and no `*.seed` entries.
+    #    -Force is required for hidden entries such as .secrets/.
+    $secretHits = @(Get-ChildItem -Path $bundleDir -Recurse -Force |
+        Where-Object { $_.Name -eq '.secrets' -or $_.Name -like '*.seed' })
+    foreach ($s in $secretHits) {
+        Write-Host "    FAILED: release secret gate - forbidden entry in the bundle tree: $($s.FullName.Substring($RootDir.Length + 1))"
+        $fail = 1
+    }
+}
+
+if ($fail -ne 0) {
+    Write-Host "==> [build] artifact gates FAILED"
+    exit 1
+}
+Write-Host "==> [build] artifact gates passed"
+exit 0
