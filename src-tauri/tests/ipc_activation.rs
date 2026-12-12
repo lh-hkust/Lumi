@@ -34,7 +34,7 @@ use lumicatch_lib::app::activation::state::{
     ActivationService, ActivationState, ACTIVATION_FILE_NAME,
 };
 use lumicatch_lib::app::scheduler_lifecycle::{
-    ensure_started_with, recheck_activation, scheduler_running,
+    ensure_started_with, recheck_activation, scheduler_running, shrink_monitor_running,
 };
 use lumicatch_lib::core::acquisition::task::TaskModelStore;
 use lumicatch_lib::core::acquisition::{OptionsSource, WorkEngine};
@@ -728,8 +728,11 @@ fn the_scheduler_lifecycle_follows_the_activation() {
     let handle = app.handle().clone();
 
     // Nothing runs while no activation is in force (ACT-04: the startup
-    // wiring never started one).
+    // wiring never started one) — the load-shrink monitor rides the same
+    // lifecycle (T 4.7 / TSK-13: unactivated, no sampler and no shrink
+    // logic exists in the process).
     assert!(!scheduler_running(&handle));
+    assert!(!shrink_monitor_running(&handle));
 
     // The activation command starts the scheduler.
     tauri::async_runtime::block_on(activate_with_code(
@@ -744,6 +747,10 @@ fn the_scheduler_lifecycle_follows_the_activation() {
     assert!(
         scheduler_running(&handle),
         "the scheduler follows the activation"
+    );
+    assert!(
+        shrink_monitor_running(&handle),
+        "the load-shrink monitor follows the activation (T 4.7)"
     );
 
     // A second code entered while already activated starts no second
@@ -796,6 +803,10 @@ fn the_scheduler_lifecycle_follows_the_activation() {
         "the lapsed recheck stops the scheduler"
     );
     assert!(!scheduler_running(&handle));
+    assert!(
+        !shrink_monitor_running(&handle),
+        "the load-shrink monitor stops with the scheduler (T 4.7)"
+    );
     assert_eq!(
         engine.breakers().cooldown_override("douyin"),
         None,

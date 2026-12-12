@@ -63,6 +63,23 @@
 //! minutes of 1s samples (the window slides at the judge's cadence);
 //! a judge that stops sampling holds the last window (stale, never
 //! refreshed — the verdict freezes, it does not decay to idle).
+//!
+//! **One shared sampler, every consumer (T 4.7)**: the shrink monitor
+//! (TSK-13, `app/load_shrink.rs`) polls the **same** production
+//! source for its point samples ([`IdleSource::cpu_sample`]) — one
+//! sysinfo `System`, one sampling stack, never a second one. Sharing
+//! needs a sampling discipline the source did not need as the judge's
+//! only reader: a second 1s poller coalescing on the judge's tick
+//! would refresh twice within sysinfo's
+//! [`MINIMUM_CPU_UPDATE_INTERVAL`], and a zero-delta refresh is bogus
+//! on every platform — Linux's `/proc/stat` delta divides by ~0
+//! while Windows' PDH answers an invalid formatted value that the
+//! wrapper records as 0% idle = a false 100% reading (a spurious
+//! sustained-high CPU would shrink the gate for nothing). So every
+//! CPU read goes through the guarded [`CpuSampler`]: a read inside
+//! the guard answers the last computed sample (a duplicate of the
+//! other reader's measurement — a valid recent estimate), and only a
+//! read past the guard refreshes the counters.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -114,6 +131,12 @@ pub const IDLE_JUDGE_TICK: Duration = Duration::from_secs(1);
 /// * `None` means "the signal is not measurable on this platform /
 ///   right now" and always judges **not idle** (the conservative
 ///   direction — see the module docs' non-Windows placeholder note).
+///
+/// T 4.7 adds a third read for the second consumer of the same
+/// production source: [`cpu_sample`](Self::cpu_sample), the TSK-13
+/// load-shrink monitor's point sample. It rides the same trait (and
+/// the same guarded sampler) so reuse stays reuse — one source, one
+/// sampling stack, two readers.
 pub trait IdleSource: Send + Sync {
     /// How long since the last system-wide keyboard or mouse input
     /// (`None` when the platform cannot measure it).
@@ -122,6 +145,21 @@ pub trait IdleSource: Send + Sync {
     /// The average CPU load (0.0–1.0) over the recent
     /// [`IDLE_CPU_WINDOW`] (`None` until at least one sample exists).
     fn recent_cpu_load(&self) -> Option<f32>;
+
+    /// The latest **point** CPU sample (0.0–1.0): the interval delta
+    /// the shared sampler just measured — the TSK-13 load-shrink
+    /// monitor's signal, distinct from [`recent_cpu_load`]'s
+    /// 5-minute mean (a sustained-high judgment cannot ride an
+    /// average that outlives it). `None` means "not measurable right
+    /// now" and never shrinks the gate (取不到数据不收缩 — the same
+    /// conservative direction the idle verdict takes).
+    ///
+    /// Default `None`: a source that cannot measure point samples
+    /// simply never triggers a shrink (a scripted idle test source
+    /// needs no opinion about TSK-13).
+    fn cpu_sample(&self) -> Option<f32> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -214,26 +252,31 @@ impl IdlePredicate for IdleJudge {
 /// `GetLastInputInfo` (Windows only, raw FFI — zero dependencies) and
 /// CPU load via sysinfo averaged over [`IDLE_CPU_WINDOW`].
 ///
-/// CPU sampling happens on read (the judge's 1s tick is the only
-/// reader): each read refreshes sysinfo's CPU counters (the usage
-/// delta spans the interval since the previous read, ≈1s at the
-/// judge's cadence) and pushes one sample into the window. The first
-/// read after construction only primes the counters and answers
-/// `None` (sysinfo's usage is a between-refreshes delta; the very
-/// first refresh has no meaningful baseline — the judge stays
+/// CPU sampling happens on read (the judge's 1s tick and the shrink
+/// monitor's are the only readers): every read goes through the
+/// guarded [`CpuSampler`] — one shared sysinfo `System` — so the two
+/// 1s consumers coalesce safely (a read inside sysinfo's
+/// [`MINIMUM_CPU_UPDATE_INTERVAL`] answers the last computed sample
+/// instead of refreshing a zero-delta bogus reading; see the sampler's
+/// docs). [`recent_cpu_load`](IdleSource::recent_cpu_load) pushes its
+/// guarded sample into the window and answers the mean;
+/// [`cpu_sample`](IdleSource::cpu_sample) answers the guarded sample
+/// alone (the point reading, no window — the shrink monitor's signal).
+///
+/// The first read after construction only primes the counters and
+/// answers `None` (sysinfo's usage is a between-refreshes delta; the
+/// very first refresh has no meaningful baseline — the judge stays
 /// not-idle until the second tick, harmless next to the 15-minute
-/// input condition).
+/// input condition, and the shrink monitor simply has no sample yet).
 #[derive(Debug)]
 pub struct OsIdleSource {
-    /// The sysinfo counters; guarded because the reads happen on the
-    /// judge's task while `&self` is shared.
-    cpu: Mutex<System>,
+    /// The guarded sysinfo sampler; guarded because the reads happen
+    /// on the judge's and the monitor's tasks while `&self` is shared.
+    sampler: Mutex<CpuSampler>,
     /// The trailing CPU samples (timestamps on the std monotonic
     /// clock — production-side real time; the suites script
     /// [`IdleSource`] instead of this source).
     window: Mutex<CpuWindow>,
-    /// Whether a first read has primed the CPU counters.
-    primed: AtomicBool,
 }
 
 impl OsIdleSource {
@@ -241,9 +284,8 @@ impl OsIdleSource {
     /// first refresh, not here).
     pub fn new() -> Self {
         Self {
-            cpu: Mutex::new(System::new()),
+            sampler: Mutex::new(CpuSampler::default()),
             window: Mutex::new(CpuWindow::new(IDLE_CPU_WINDOW)),
-            primed: AtomicBool::new(false),
         }
     }
 }
@@ -260,30 +302,71 @@ impl IdleSource for OsIdleSource {
     }
 
     fn recent_cpu_load(&self) -> Option<f32> {
-        if !self.primed.swap(true, Ordering::Release) {
-            // The first read only primes the counters: sysinfo's
-            // usage is a delta since the previous refresh, so there
-            // is no sample yet (the verdict stays not-idle — the
-            // conservative cold start).
-            if let Ok(mut cpu) = self.cpu.lock() {
-                cpu.refresh_cpu_usage();
-            }
+        let sample = self.sampler.lock().ok()?.sample()?;
+        let now = std::time::Instant::now();
+        let mut window = self.window.lock().ok()?;
+        window.push(now, sample);
+        window.mean()
+    }
+
+    fn cpu_sample(&self) -> Option<f32> {
+        self.sampler.lock().ok()?.sample()
+    }
+}
+
+/// The shared sysinfo CPU sampler behind every production CPU read —
+/// the sampling discipline that makes a second consumer safe (T 4.7).
+///
+/// A CPU usage reading is a **delta** between two counter refreshes,
+/// so *whoever* refreshes slices the interval for every later reader:
+/// a refresh inside sysinfo's
+/// [`MINIMUM_CPU_UPDATE_INTERVAL`](sysinfo::MINIMUM_CPU_UPDATE_INTERVAL)
+/// of the previous one measures a near-zero interval, which is bogus
+/// on every platform (Linux: `/proc/stat` deltas over ~0 elapsed;
+/// Windows: PDH answers an invalid formatted value that the wrapper
+/// records as 0% idle — a false 100% reading, the exact false
+/// sustained-high a shrink monitor must never trust). The guard:
+/// a read inside the interval answers the **last computed sample**
+/// (a duplicate of the other reader's measurement — a valid recent
+/// estimate), and only a read past it refreshes the counters. The
+/// first read primes only (no baseline yet → `None`).
+#[derive(Debug, Default)]
+struct CpuSampler {
+    /// The sysinfo counters (the CPU list fills on the first refresh).
+    system: System,
+    /// When the counters last refreshed (guard anchor; `None` until
+    /// the priming read).
+    last_refresh: Option<std::time::Instant>,
+    /// The sample the last refresh computed (`None` while primed-only
+    /// — no valid baseline has been measured yet).
+    last_sample: Option<f32>,
+}
+
+impl CpuSampler {
+    /// One guarded read: the last computed sample inside the guard
+    /// window, a fresh measurement past it, `None` until primed.
+    fn sample(&mut self) -> Option<f32> {
+        if self.last_refresh.is_none() {
+            // The priming refresh: a usage reading is a delta that
+            // needs two refreshes, so the first computed value is
+            // garbage on every platform (Linux's `/proc/stat` answers
+            // 0% with no baseline; Windows' PDH answers an invalid
+            // pair that the wrapper records as a false 100%) — the
+            // first refresh primes the counters only.
+            self.system.refresh_cpu_usage();
+            self.last_refresh = Some(std::time::Instant::now());
             return None;
         }
-        let usage = {
-            // The lock pair is short and uncontended (one reader).
-            let Ok(mut cpu) = self.cpu.lock() else {
-                return None;
-            };
-            cpu.refresh_cpu_usage();
-            cpu.global_cpu_usage() / 100.0
-        };
-        let now = std::time::Instant::now();
-        let Ok(mut window) = self.window.lock() else {
-            return None;
-        };
-        window.push(now, usage);
-        window.mean()
+        if let Some(last) = self.last_refresh {
+            if last.elapsed() < sysinfo::MINIMUM_CPU_UPDATE_INTERVAL {
+                return self.last_sample;
+            }
+        }
+        self.system.refresh_cpu_usage();
+        self.last_refresh = Some(std::time::Instant::now());
+        let usage = self.system.global_cpu_usage() / 100.0;
+        self.last_sample = Some(usage);
+        self.last_sample
     }
 }
 
@@ -615,5 +698,64 @@ mod tests {
             windows_input::input_silence().is_some(),
             "GetLastInputInfo succeeds on Windows"
         );
+    }
+
+    /// The guard makes a second consumer safe (T 4.7): a read inside
+    /// [`sysinfo::MINIMUM_CPU_UPDATE_INTERVAL`] of the previous
+    /// refresh answers the **last computed sample** (the exact same
+    /// value — a duplicate of the other reader's measurement), never
+    /// a zero-delta refresh (bogus on every platform; on Windows a
+    /// false 100% reading that would shrink the gate for nothing).
+    #[test]
+    fn the_sampler_guard_answers_the_last_sample_inside_the_window() {
+        let mut sampler = CpuSampler::default();
+        // The priming read: no baseline yet.
+        assert_eq!(sampler.sample(), None);
+        std::thread::sleep(Duration::from_millis(300));
+        let measured = sampler
+            .sample()
+            .expect("a real interval has elapsed; the sample is valid");
+        // The immediate re-read is inside the guard: the exact cached
+        // value comes back (no bogus zero-delta refresh).
+        assert_eq!(sampler.sample(), Some(measured));
+    }
+
+    /// The point sample and the window mean ride one guarded sampler:
+    /// back-to-back reads inside the guard answer the same underlying
+    /// measurement, and the window read alone pushes into the window
+    /// (the judge's estimate keeps its own cadence — the monitor's
+    /// point reads never double-count into the 5-minute mean).
+    #[test]
+    fn point_samples_and_window_reads_share_one_guarded_sampler() {
+        let source = OsIdleSource::new();
+        assert_eq!(source.cpu_sample(), None, "the first point read primes");
+        std::thread::sleep(Duration::from_millis(300));
+        let point = source
+            .cpu_sample()
+            .expect("a real interval has elapsed; the point read samples");
+        // The immediate window read is inside the guard: it measures
+        // nothing new — the same value lands in the window.
+        let mean = source
+            .recent_cpu_load()
+            .expect("the guarded window read answers the mean of its one sample");
+        assert_eq!(mean, point);
+        // The point read pushed nothing: the window still holds one
+        // sample (its mean is that sample).
+        let again = source
+            .recent_cpu_load()
+            .expect("the second guarded window read answers");
+        // Both guarded reads pushed the same single measurement's
+        // value — the mean stays that value.
+        assert_eq!(again, point);
+    }
+
+    /// The trait's default point sample is `None` — a source that
+    /// cannot measure point samples never triggers a shrink (the
+    /// conservative direction; the judge's scripted test source takes
+    /// the default).
+    #[test]
+    fn the_default_point_sample_is_none() {
+        let source = ScriptedSource::new(None, None);
+        assert_eq!(source.cpu_sample(), None);
     }
 }

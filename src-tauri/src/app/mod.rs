@@ -14,6 +14,7 @@ pub mod activation;
 pub mod clipboard;
 #[cfg(debug_assertions)]
 pub mod fixture;
+pub mod load_shrink;
 pub mod logging;
 pub mod notification;
 pub mod scheduler_lifecycle;

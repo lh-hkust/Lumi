@@ -681,6 +681,8 @@
     "cancel": "取消"
   },
   "tray": {
+    "load_shrunk": "高负载，下载已减速",
+    "load_shrunk_floor": "高负载，下载已在最低并发",
     "open_main": "打开主窗口",
     "paste_and_collect": "粘贴并收藏",
     "pause_resume": "暂停/恢复全部",

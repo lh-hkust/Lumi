@@ -681,6 +681,8 @@
     "cancel": "Cancel"
   },
   "tray": {
+    "load_shrunk": "high load: downloads slowed",
+    "load_shrunk_floor": "high load: downloads already at the minimum concurrency",
     "open_main": "Open Main Window",
     "paste_and_collect": "Paste & Collect",
     "pause_resume": "Pause / Resume All",

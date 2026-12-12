@@ -13,6 +13,19 @@
 //! ([`paint_badge`]) and named in the tooltip — the two surfaces every
 //! desktop tray offers.
 //!
+//! # The marks render (T 4.7's second mark)
+//!
+//! The tray icon's appearance is **one composition**: since T 4.7 the icon
+//! can carry two marks at once — this badge (unseen archives, an opaque
+//! blue disc in the bottom-right corner) and the load-shrink episode's
+//! amber mark (a sustained-high-CPU episode, bottom-left —
+//! `app::load_shrink`'s state). Both are painted over the same base icon,
+//! so neither feature may render on its own: a solo repaint would wipe
+//! the other's pixels. [`repaint`] is the single entry — it reads every
+//! mark's current state and composes pixels and tooltip together (the
+//! marks occupy disjoint corners, so they can never overwrite each
+//! other).
+//!
 //! ASSUMPTION (T 4.2): the badge ignores the notification switch and
 //! 免打扰. The spec pairs it with the system notification but gates only
 //! that one on "新增 ≥1 条才通知"; a mark on an icon interrupts no one, so
@@ -22,6 +35,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use tauri::{AppHandle, Manager, Runtime};
 
+use crate::app::load_shrink::{MarkState, ShrinkMark};
 use crate::app::notification::texts;
 use crate::app::tray;
 use crate::core::acquisition::RunFinished;
@@ -45,37 +59,66 @@ pub(crate) fn badge_after(unseen: i64, new_entries: i64) -> i64 {
 const BADGE_RGB: [u8; 3] = [37, 99, 235];
 const RING_RGB: [u8; 3] = [255, 255, 255];
 
-/// The badge's radius for an icon of edge `edge` pixels: about a fifth of
+/// The load-shrink mark's color (T 4.7): amber, distinct from the badge's
+/// blue at a glance and readable on light and dark icon backgrounds alike
+/// (the same light ring under it).
+const SHRINK_RGB: [u8; 3] = [217, 119, 6];
+
+/// Which corner of the icon a mark's disc sits in. The two marks occupy
+/// disjoint corners so the composition can never overwrite the other's
+/// pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkCorner {
+    /// The unseen-archives badge.
+    BottomRight,
+    /// The load-shrink episode's mark (T 4.7).
+    BottomLeft,
+}
+
+impl MarkCorner {
+    /// The disc's center coordinate on one axis for an icon of `edge`
+    /// pixels (the disc hugs the corner with the same inset on both
+    /// axes).
+    fn center(self, edge: u32, radius: f64) -> f64 {
+        match self {
+            MarkCorner::BottomRight => f64::from(edge) - radius - 1.0,
+            MarkCorner::BottomLeft => radius + 1.0,
+        }
+    }
+}
+
+/// A mark's radius for an icon of edge `edge` pixels: about a fifth of
 /// the icon, never smaller than three pixels.
 fn badge_radius(edge: u32) -> f64 {
     (f64::from(edge.max(1)) * 0.2).max(3.0)
 }
 
-/// Paints the badge onto an icon's RGBA pixels (row-major): a filled disc
-/// in the bottom-right corner over a light ring, anti-aliased at both
-/// edges. Every pixel outside the disc keeps its original color; a disc
-/// pixel becomes opaque badge color, blended with what was underneath by
-/// its coverage.
-pub(crate) fn paint_badge(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+/// Paints one mark's disc onto an icon's RGBA pixels (row-major): a
+/// filled disc in the given corner over a light ring, anti-aliased at
+/// both edges. Every pixel outside the disc keeps its original color; a
+/// disc pixel becomes opaque mark color, blended with what was
+/// underneath by its coverage.
+fn paint_disc(rgba: &[u8], width: u32, height: u32, corner: MarkCorner, rgb: [u8; 3]) -> Vec<u8> {
     let mut out = rgba.to_vec();
     if width == 0 || height == 0 || rgba.len() != (width * height * 4) as usize {
         return out;
     }
     let edge = width.min(height);
     let radius = badge_radius(edge);
-    let center = f64::from(edge) - radius - 1.0;
+    let center_x = corner.center(edge, radius);
+    let center_y = f64::from(edge) - radius - 1.0;
     // The bounding box that can still contain part of the disc.
     let reach = radius + 1.5;
-    let first_x = (center - reach).max(0.0).floor() as u32;
-    let first_y = (center - reach).max(0.0).floor() as u32;
-    let last_x = (center + reach).min(f64::from(width - 1)).ceil() as u32;
-    let last_y = (center + reach).min(f64::from(height - 1)).ceil() as u32;
+    let first_x = (center_x - reach).max(0.0).floor() as u32;
+    let first_y = (center_y - reach).max(0.0).floor() as u32;
+    let last_x = (center_x + reach).min(f64::from(width - 1)).ceil() as u32;
+    let last_y = (center_y + reach).min(f64::from(height - 1)).ceil() as u32;
 
     for y in first_y..=last_y {
         for x in first_x..=last_x {
             // Pixel centers are half a pixel in.
-            let distance = ((f64::from(x) + 0.5 - center).powi(2)
-                + (f64::from(y) + 0.5 - center).powi(2))
+            let distance = ((f64::from(x) + 0.5 - center_x).powi(2)
+                + (f64::from(y) + 0.5 - center_y).powi(2))
             .sqrt();
             let ring = radius;
             let fill = ring - (f64::from(edge) * 0.06).max(1.0);
@@ -87,11 +130,24 @@ pub(crate) fn paint_badge(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
             }
             let index = ((y * width + x) * 4) as usize;
             let mut pixel = blend(&out[index..index + 4], RING_RGB, ring_coverage);
-            pixel = blend(&pixel, BADGE_RGB, fill_coverage);
+            pixel = blend(&pixel, rgb, fill_coverage);
             out[index..index + 4].copy_from_slice(&pixel);
         }
     }
     out
+}
+
+/// Paints the unseen-archives badge (an opaque blue disc in the
+/// bottom-right corner — [`MarkCorner::BottomRight`]).
+pub(crate) fn paint_badge(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    paint_disc(rgba, width, height, MarkCorner::BottomRight, BADGE_RGB)
+}
+
+/// Paints the load-shrink episode's mark (T 4.7: an opaque amber disc
+/// in the bottom-left corner, the state FR-SC-08's 对用户透明 names in
+/// the tray without interrupting anyone).
+pub(crate) fn paint_shrink_mark(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    paint_disc(rgba, width, height, MarkCorner::BottomLeft, SHRINK_RGB)
 }
 
 /// The fraction of a pixel covered by an edge at signed distance `d`
@@ -114,14 +170,32 @@ fn blend(pixel: &[u8], color: [u8; 3], coverage: f64) -> [u8; 4] {
     out
 }
 
-/// The tooltip for a badge state: the app title alone, or the title with
-/// the unseen count named after it.
-pub(crate) fn tooltip_for(app_title: &str, unseen: i64, badge_text: &str) -> String {
-    if unseen > 0 {
-        format!("{app_title} — {badge_text}")
-    } else {
+/// The tooltip for a marks state: the app title alone, or the title with
+/// each present mark's text named after it (" — "-joined, in a fixed
+/// order — the badge first, the shrink state second).
+pub(crate) fn tooltip_for(app_title: &str, parts: &[&str]) -> String {
+    if parts.is_empty() {
         app_title.to_owned()
+    } else {
+        format!("{app_title} — {}", parts.join(" — "))
     }
+}
+
+/// The load-shrink mark's tooltip text from a locale document — the
+/// copy is exact per episode state (the review's wording fix): the
+/// shrunken gate names the slowdown (`tray.load_shrunk`), an episode
+/// that found the gate already at the floor names the minimum
+/// (`tray.load_shrunk_floor`) instead of claiming a slowdown that did
+/// not happen. Both keys live in the frontend's locale files — the same
+/// source of copy the menu and the badge text read; the i18n gate
+/// keeps both languages in step.
+fn shrink_text(document: &serde_json::Value, state: MarkState) -> Result<String, String> {
+    let key = match state {
+        MarkState::Shrunk => "tray.load_shrunk",
+        MarkState::AtFloor => "tray.load_shrunk_floor",
+        MarkState::Off => "tray.load_shrunk",
+    };
+    tray::text_from(document, key)
 }
 
 /// Adds a finished run's new entries to the badge and repaints the tray. A
@@ -134,14 +208,16 @@ pub(crate) async fn record_finished<R: Runtime>(app: &AppHandle<R>, event: &RunF
     if added <= 0 {
         return;
     }
-    // `fetch_update` answers with the count before the update.
-    let previous = badge
+    // `fetch_update` answers with the count before the update; the
+    // composed repaint reads the count it produced (plus every other
+    // mark's current state — see [`repaint`]).
+    badge
         .unseen
         .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
             Some(badge_after(current, added))
         })
-        .unwrap_or_else(|current| current);
-    render(app, badge_after(previous, added)).await;
+        .ok();
+    repaint(app).await;
 }
 
 /// The unseen count the badge holds; `None` without a managed badge.
@@ -160,15 +236,27 @@ pub(crate) async fn clear<R: Runtime>(app: &AppHandle<R>) {
     if badge.unseen.swap(0, Ordering::SeqCst) == 0 {
         return;
     }
-    render(app, 0).await;
+    // The composed repaint (the cleared count plus every other mark's
+    // current state — see [`repaint`]).
+    repaint(app).await;
 }
 
-/// Applies a badge state to the tray: the tooltip names the count, the icon
-/// carries the mark while there is one. Both steps degrade with a trace
-/// record — the badge must never take the app down.
-async fn render<R: Runtime>(app: &AppHandle<R>, unseen: i64) {
+/// Applies a marks state to the tray: the tooltip names each present
+/// mark, the icon carries it while there is one. Both steps degrade
+/// with a trace record — a mark must never take the app down.
+///
+/// Deprecated shape kept internal since T 4.7: the composition entry is
+/// [`repaint`], which reads every mark's state (the badge count and
+/// the load-shrink episode) — a render from one mark's state alone
+/// would wipe the other's pixels. [`record_finished`] and [`clear`] go
+/// through [`repaint`]; this private render is the shared tail.
+async fn render<R: Runtime>(app: &AppHandle<R>, unseen: i64, mark: MarkState) {
     let Some(tray_icon) = app.tray_by_id(tray::TRAY_ID) else {
-        tracing::debug!(unseen, "no tray icon to badge (degraded mode)");
+        tracing::debug!(
+            unseen,
+            shrunk = mark != MarkState::Off,
+            "no tray icon to mark (degraded mode)"
+        );
         return;
     };
     let language = match tray::read_language(app).await {
@@ -176,14 +264,15 @@ async fn render<R: Runtime>(app: &AppHandle<R>, unseen: i64) {
         Err(error) => {
             tracing::warn!(
                 error,
-                "the badge language could not be read; the badge keeps the default"
+                "the marks language could not be read; the marks keep the default"
             );
             tray::DEFAULT_LANGUAGE
         }
     };
     let document = tray::document(language);
     let title = tray::text_from(&document, "app.title").unwrap_or_else(|_| "LumiCatch".to_owned());
-    let tooltip = if unseen > 0 {
+    let mut parts: Vec<String> = Vec::new();
+    if unseen > 0 {
         let badge = texts::tray_badge_text(unseen, Some(language)).unwrap_or_else(|error| {
             tracing::warn!(
                 error,
@@ -191,31 +280,66 @@ async fn render<R: Runtime>(app: &AppHandle<R>, unseen: i64) {
             );
             unseen.to_string()
         });
-        tooltip_for(&title, unseen, &badge)
-    } else {
-        tooltip_for(&title, 0, "")
-    };
+        parts.push(badge);
+    }
+    if mark != MarkState::Off {
+        // A missing key degrades to the mark's pixels only (the icon
+        // still shows the episode; the tooltip just does not name it).
+        match shrink_text(&document, mark) {
+            Ok(text) => parts.push(text),
+            Err(error) => tracing::warn!(
+                error,
+                "the load-shrink text is missing; the tooltip keeps the other parts"
+            ),
+        }
+    }
+    let tooltip = tooltip_for(
+        &title,
+        &parts.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
     if let Err(error) = tray_icon.set_tooltip(Some(tooltip)) {
-        tracing::warn!(error = %error, "the tray tooltip could not carry the badge");
+        tracing::warn!(error = %error, "the tray tooltip could not carry the marks");
     }
 
     match app.default_window_icon() {
         Some(icon) => {
-            let painted = if unseen > 0 {
-                tauri::image::Image::new_owned(
-                    paint_badge(icon.rgba(), icon.width(), icon.height()),
-                    icon.width(),
-                    icon.height(),
-                )
+            let mut rgba = icon.rgba().to_vec();
+            let (width, height) = (icon.width(), icon.height());
+            if mark != MarkState::Off {
+                rgba = paint_shrink_mark(&rgba, width, height);
+            }
+            if unseen > 0 {
+                rgba = paint_badge(&rgba, width, height);
+            }
+            let painted = if mark != MarkState::Off || unseen > 0 {
+                tauri::image::Image::new_owned(rgba, width, height)
             } else {
                 icon.clone()
             };
             if let Err(error) = tray_icon.set_icon(Some(painted)) {
-                tracing::warn!(error = %error, "the tray icon could not carry the badge");
+                tracing::warn!(error = %error, "the tray icon could not carry the marks");
             }
         }
-        None => tracing::debug!("no bundled icon; the badge lives in the tooltip only"),
+        None => tracing::debug!("no bundled icon; the marks live in the tooltip only"),
     }
+}
+
+/// The one tray-marks composition (since T 4.7): repaints the tray from
+/// **every** mark's current state — the badge's unseen count and the
+/// load-shrink episode's mark. The badge's own mutations
+/// ([`record_finished`], [`clear`]) and the load-shrink monitor's
+/// transitions all go through here, so no single mark's repaint can wipe
+/// another's pixels or tooltip part.
+pub(crate) async fn repaint<R: Runtime>(app: &AppHandle<R>) {
+    let unseen = app
+        .try_state::<TrayBadge>()
+        .map(|badge| badge.unseen.load(Ordering::SeqCst))
+        .unwrap_or(0);
+    let mark = app
+        .try_state::<ShrinkMark>()
+        .map(|mark| mark.state())
+        .unwrap_or(MarkState::Off);
+    render(app, unseen, mark).await;
 }
 
 #[cfg(test)]
@@ -303,14 +427,123 @@ mod tests {
         assert!(paint_badge(&[], 0, 0).is_empty());
     }
 
-    /// The tooltip names the count only while something is unseen.
+    /// The tooltip names each present mark's part; no mark, the title
+    /// alone.
     #[test]
-    fn the_tooltip_names_the_count_while_something_is_unseen() {
-        assert_eq!(tooltip_for("LumiCatch", 0, "3 条新归档"), "LumiCatch");
+    fn the_tooltip_names_each_present_mark() {
+        assert_eq!(tooltip_for("LumiCatch", &[]), "LumiCatch");
         assert_eq!(
-            tooltip_for("LumiCatch", 3, "3 条新归档"),
+            tooltip_for("LumiCatch", &["3 条新归档"]),
             "LumiCatch — 3 条新归档"
         );
+        assert_eq!(
+            tooltip_for("LumiCatch", &["3 条新归档", "高负载，下载已减速"]),
+            "LumiCatch — 3 条新归档 — 高负载，下载已减速"
+        );
+    }
+
+    /// The shrink mark (T 4.7) is an opaque amber disc in the
+    /// **bottom-left** corner — the same disc style the badge paints,
+    /// the disjoint corner so the two marks never overwrite each other.
+    #[test]
+    fn the_shrink_mark_is_an_opaque_amber_disc_in_the_bottom_left_corner() {
+        let (width, height) = (32_u32, 32_u32);
+        let icon = vec![10_u8; (width * height * 4) as usize];
+        let painted = paint_shrink_mark(&icon, width, height);
+        assert_eq!(painted.len(), icon.len());
+
+        let radius = badge_radius(width);
+        // The disc's center: hugging the left edge and the bottom edge.
+        let (cx, cy) = (radius + 1.0, f64::from(height) - radius - 1.0);
+        let pixel = |x: u32, y: u32, buffer: &[u8]| {
+            let index = ((y * width + x) * 4) as usize;
+            [
+                buffer[index],
+                buffer[index + 1],
+                buffer[index + 2],
+                buffer[index + 3],
+            ]
+        };
+        let at = |offset: f64| (cx + offset).floor() as u32;
+
+        // The disc's center: opaque shrink color.
+        let center_pixel = pixel(at(0.0), cy.floor() as u32, &painted);
+        assert_eq!(&center_pixel[..3], &SHRINK_RGB);
+        assert_eq!(center_pixel[3], 255);
+
+        // The ring just outside the fill: light, opaque.
+        let ring_pixel = pixel(at(radius * 0.85), cy.floor() as u32, &painted);
+        assert!(
+            ring_pixel[..3].iter().all(|channel| *channel >= 200),
+            "{ring_pixel:?}"
+        );
+        assert_eq!(ring_pixel[3], 255);
+
+        // The bottom-right corner the badge owns: exactly the
+        // original (the marks are disjoint).
+        let badge_center = f64::from(width) - radius - 1.0;
+        let badge_x = badge_center.floor() as u32;
+        assert_eq!(
+            pixel(badge_x, badge_x, &painted),
+            [10, 10, 10, 10],
+            "the shrink mark never touches the badge's corner"
+        );
+        // The far corner: untouched.
+        assert_eq!(pixel(31, 0, &painted), [10, 10, 10, 10]);
+    }
+
+    /// The two marks compose: painting the shrink mark and then the
+    /// badge over the same base leaves both discs intact in their own
+    /// corners — the order [`render`] paints in (and either order
+    /// agrees, the corners being disjoint).
+    #[test]
+    fn the_marks_compose_without_overwriting_each_other() {
+        let (width, height) = (32_u32, 32_u32);
+        let icon = vec![10_u8; (width * height * 4) as usize];
+        let both = paint_badge(&paint_shrink_mark(&icon, width, height), width, height);
+
+        let pixel = |x: u32, y: u32| {
+            let index = ((y * width + x) * 4) as usize;
+            [both[index], both[index + 1], both[index + 2]]
+        };
+        let radius = badge_radius(width);
+
+        // The badge's disc (bottom-right): opaque badge color.
+        let badge_center = (f64::from(width) - radius - 1.0).floor() as u32;
+        assert_eq!(pixel(badge_center, badge_center), BADGE_RGB);
+        // The shrink mark's disc (bottom-left): opaque shrink color.
+        let shrink_x = (radius + 1.0).floor() as u32;
+        let shrink_y = (f64::from(height) - radius - 1.0).floor() as u32;
+        assert_eq!(pixel(shrink_x, shrink_y), SHRINK_RGB);
+        // The reverse order composes the same two discs.
+        let reversed = paint_shrink_mark(&paint_badge(&icon, width, height), width, height);
+        assert_eq!(both, reversed, "the disjoint corners are order-free");
+    }
+
+    /// Both embedded locale documents carry the shrink mark's tooltip
+    /// key (`tray.load_shrunk`) — the compile-time-adjacent pin that
+    /// keeps the render's degrade path the never-taken one.
+    #[test]
+    fn both_languages_carry_the_shrink_mark_text() {
+        for language in ["zh-CN", "en-US"] {
+            let document = tray::document(language);
+            // Every episode state's copy exists and is non-empty: the
+            // slowdown copy (`tray.load_shrunk`, an episode that moved
+            // the gate) and the floor copy (`tray.load_shrunk_floor`,
+            // an episode that found the gate already at 1 — nothing
+            // further yielded; the tooltip must not claim a slowdown
+            // that did not happen).
+            for state in [MarkState::Shrunk, MarkState::AtFloor] {
+                let text = shrink_text(&document, state)
+                    .unwrap_or_else(|error| panic!("{language}: {error}"));
+                assert!(!text.is_empty(), "{language}: empty shrink text");
+            }
+            // The two states' copies are distinct (the floor state
+            // must not silently reuse the slowdown's copy).
+            let shrunk = shrink_text(&document, MarkState::Shrunk).expect("shrunk copy");
+            let floor = shrink_text(&document, MarkState::AtFloor).expect("floor copy");
+            assert_ne!(shrunk, floor, "{language}: the states share a copy");
+        }
     }
 
     /// A finished run with the given archived/skipped counts.

@@ -23,6 +23,17 @@
 //!   not one scheduling period), and tells the UI. Runs that already
 //!   started finish; no new scheduled run is produced.
 //!
+//! **The load-shrink monitor rides the same lifecycle (T 4.7 / TSK-13)**:
+//! [`ensure_started`] starts it together with the scheduler — sharing one
+//! Phase 3 [`OsIdleSource`] with the idle judge (one sampling stack, the
+//! point samples feeding the shrink, the window mean feeding the idle
+//! verdict) — and [`stop_scheduler`] stops it, upon which the monitor
+//! itself restores a shrunk run gate to the configured limit and clears
+//! its tray mark (the same self-cleaning stance the stop applies to the
+//! breaker overrides). Unactivated, the monitor does not exist: 取不到
+//! 数据不收缩, and with activation starting the sampler the shrink logic
+//! takes effect on its own.
+//!
 //! This is Shell wiring: it composes the engine, the task store and the
 //! scheduler the composition root already assembles, and changes nothing
 //! in `core/`.
@@ -34,10 +45,12 @@ use std::time::Duration;
 use tauri::{Emitter, Manager, Runtime};
 
 use crate::app::activation::{ActivationService, ActivationStatus};
+use crate::app::load_shrink;
 use crate::core::acquisition::task::TaskModelStore;
 use crate::core::acquisition::WorkEngine;
 use crate::core::scheduler::{
-    IdleJudge, OsIdleSource, Scheduler, SchedulerConfig, SchedulerHandle, TokioScheduleClock,
+    IdleJudge, IdleSource, OsIdleSource, Scheduler, SchedulerConfig, SchedulerHandle,
+    TokioScheduleClock,
 };
 
 /// How often the running scheduler's activation is re-checked against
@@ -61,6 +74,10 @@ pub struct SchedulerSlot {
 struct Running {
     scheduler: Option<SchedulerHandle>,
     monitor: Option<tokio::task::JoinHandle<()>>,
+    /// The load-shrink monitor (T 4.7 / TSK-13): started and stopped with
+    /// the scheduler — its handle's [`load_shrink::stop`] restores a
+    /// shrunk run gate to the configured limit on the way down.
+    shrink: Option<load_shrink::MonitorHandle>,
 }
 
 impl SchedulerSlot {
@@ -86,6 +103,16 @@ pub fn scheduler_running<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
         return false;
     }
     SchedulerSlot::update(app, |running| running.scheduler.is_some())
+}
+
+/// Whether the load-shrink monitor is running (T 4.7): it exists exactly
+/// while the scheduler does — started by [`ensure_started`], stopped by
+/// [`stop_scheduler`].
+pub fn shrink_monitor_running<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
+    if app.try_state::<SchedulerSlot>().is_none() {
+        return false;
+    }
+    SchedulerSlot::update(app, |running| running.shrink.is_some())
 }
 
 /// Wakes the running scheduler for an immediate re-evaluation (the
@@ -135,7 +162,13 @@ pub async fn ensure_started_with<R: Runtime>(
     };
     let engine = Arc::clone(engine.inner());
     let breakers = Arc::clone(engine.breakers());
-    let idle = IdleJudge::start(Arc::new(OsIdleSource::new()));
+    // T 4.7 (TSK-13): one shared Phase 3 source feeds both consumers —
+    // the idle judge (the idle triggers' window mean) and the
+    // load-shrink monitor (the run gate's point samples). One sampling
+    // stack, never a second one; both stop with the scheduler.
+    let source: Arc<dyn IdleSource> = Arc::new(OsIdleSource::new());
+    let idle = IdleJudge::start(Arc::clone(&source));
+    let shrink = load_shrink::start(app, Arc::clone(&engine.gate), source);
     let handle = Scheduler::new(
         engine,
         Arc::clone(tasks.inner()),
@@ -158,6 +191,7 @@ pub async fn ensure_started_with<R: Runtime>(
         }
         running.scheduler = Some(handle.clone());
         running.monitor = Some(monitor);
+        running.shrink = Some(shrink);
         true
     });
     if !started {
@@ -173,7 +207,10 @@ pub async fn ensure_started_with<R: Runtime>(
 ///
 /// In-flight evaluations finish and runs that already started run to
 /// their terminals — the scheduler never aborts work; only new scheduled
-/// triggers cease.
+/// triggers cease. The load-shrink monitor (T 4.7) stops with it: its
+/// own loop restores a shrunk run gate to the configured limit and
+/// clears its tray mark (the monitor owns its cleanup — the stop here
+/// only wakes it).
 pub fn stop_scheduler<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
     if app.try_state::<SchedulerSlot>().is_none() {
         return false;
@@ -181,6 +218,9 @@ pub fn stop_scheduler<R: Runtime>(app: &tauri::AppHandle<R>) -> bool {
     let stopped = SchedulerSlot::update(app, |running| {
         let handle = running.scheduler.take()?;
         handle.stop();
+        if let Some(shrink) = running.shrink.take() {
+            load_shrink::stop(shrink);
+        }
         if let Some(monitor) = running.monitor.take() {
             monitor.abort();
         }
