@@ -65,6 +65,12 @@ pub enum ActivationCapability {
 
 /// Whether the development bypass is asked for. Pure: the value is a
 /// parameter so the test never touches the process environment.
+///
+/// Debug-only, like its only compiled caller ([`development_bypass`]'s
+/// debug arm) — ungated it compiled into release builds as dead code
+/// (the same debug-only-symbol asymmetry the update lane's release
+/// build failed on).
+#[cfg(debug_assertions)]
 fn bypass_requested(value: Option<&str>) -> bool {
     value.is_some_and(|value| value.trim() == "1")
 }
@@ -215,6 +221,7 @@ pub async fn activate_with_code<R: Runtime>(
 mod tests {
     use super::*;
 
+    #[cfg(all(test, debug_assertions))]
     #[test]
     fn the_development_bypass_needs_an_explicit_one() {
         assert!(bypass_requested(Some("1")));

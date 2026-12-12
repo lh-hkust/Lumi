@@ -44,6 +44,7 @@ use tauri::{Manager, Runtime};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
+#[cfg(not(debug_assertions))]
 use crate::app::activation::build_scope;
 
 pub use channel::{channel_for, endpoint_for, is_loopback, UpdateChannel};
@@ -116,13 +117,25 @@ impl UpdateLane {
 ///   reads the build-time endpoint and public key. A missing public key
 ///   means no lane — the safe default: a check that cannot verify a
 ///   signature must not download one.
+///
+/// The split between the two is decided at compile time (`#[cfg]`),
+/// never by a runtime `cfg!` branch: `dev_lane` is a debug-only
+/// symbol, so a release build must not name it at all — a runtime
+/// branch still resolves the call and breaks the release build
+/// (E0425).
 pub fn resolve_lane() -> Option<UpdateLane> {
-    if cfg!(debug_assertions) {
-        return dev_lane();
-    }
-    release_lane()
+    #[cfg(debug_assertions)]
+    let lane = dev_lane();
+    #[cfg(not(debug_assertions))]
+    let lane = release_lane();
+    lane
 }
 
+/// The release lane: the build's channel from the build scope, the
+/// build-time endpoint, and the channel's public key. Release-only —
+/// the mirror of `dev_lane`'s gate, so neither profile compiles the
+/// other's symbol (dead code in the one, E0425 in the other).
+#[cfg(not(debug_assertions))]
 fn release_lane() -> Option<UpdateLane> {
     let channel = channel_for(build_scope())?;
     let endpoint = endpoint_for(

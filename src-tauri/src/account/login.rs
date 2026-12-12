@@ -2523,12 +2523,15 @@ mod tests {
 
     /// A counting wrapper the A3 test reads its consultation count
     /// through — the seam the landing would call if the recovery arm
-    /// ever asked.
+    /// ever asked. Gated with its only constructor (the A3 test is
+    /// debug-only), so a release test build compiles no dead seam.
+    #[cfg(debug_assertions)]
     struct CountingResolver {
         inner: ScriptedResolver,
         consultations: Arc<AtomicUsize>,
     }
 
+    #[cfg(debug_assertions)]
     #[async_trait]
     impl NicknameResolver for CountingResolver {
         async fn nickname(&self, cookies: &KeyCookies) -> Option<String> {
