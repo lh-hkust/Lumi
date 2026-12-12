@@ -11,7 +11,9 @@
 //! consults lives in [`shutdown`].
 
 pub mod activation;
+pub mod autostart;
 pub mod clipboard;
+pub mod data_dir;
 #[cfg(debug_assertions)]
 pub mod fixture;
 pub mod load_shrink;
@@ -33,37 +35,24 @@ use crate::app::activation::{
     build_scope, build_trust_anchors, machine_fingerprint, ActivationService,
 };
 
-/// Resolves the application data directory, honoring the
-/// `LUMICATCH_DATA_DIR` override.
-///
-/// When `LUMICATCH_DATA_DIR` is set, the entire data directory — logs,
-/// library, accounts — is redirected to the given path so dev fixture
-/// seeds never touch the real `app_data_dir`. This is the primary
-/// dev/prod data-isolation gate (audit r1, channel 1).
-///
-/// Without the override, falls back to Tauri's `app_data_dir()` — the
-/// canonical per-identifier path the identifier resolves to.
-pub(crate) fn resolve_data_dir<R: Runtime>(
-    app: &tauri::AppHandle<R>,
-) -> Result<std::path::PathBuf, String> {
-    if let Ok(dir) = std::env::var("LUMICATCH_DATA_DIR") {
-        let path = std::path::PathBuf::from(dir);
-        std::fs::create_dir_all(&path).map_err(|e| {
-            format!(
-                "failed to create LUMICATCH_DATA_DIR {}: {e}",
-                path.display()
-            )
-        })?;
-        tracing::info!(
-            data_dir = %path.display(),
-            "data directory redirected (LUMICATCH_DATA_DIR override)"
-        );
-        return Ok(path);
-    }
-    app.path()
-        .app_data_dir()
-        .map_err(|error| format!("failed to resolve the application data directory: {error}"))
-}
+pub(crate) use data_dir::resolve_data_dir;
+
+// Resolves the application data directory (T 4.4 moved the body to
+// `data_dir`, whose module docs hold the truth table):
+//
+// 1. the `LUMICATCH_DATA_DIR` override — the dev-fixture sandbox lane,
+//    outranking everything so a test sandbox is never misread as
+//    portable;
+// 2. the **portable marker** (`portable.marker` beside the executable)
+//    — portable mode pins the data directory to `<exe dir>/data`
+//    (FR-SH-05, the portable/installed coexistence ruling: 标记优先于
+//    appdata);
+// 3. Tauri's `app_data_dir()` — the installed layout.
+//
+// Callers are unchanged since audit r1: logging, config, the engine and
+// account wirings, and the activation state all resolve through here,
+// so the whole data story (DB / logs / config / the default library
+// root, which is data-dir-relative) follows the one decision.
 
 /// Release-startup idempotent purge: deletes fixture-platform rows from
 /// `library_entry`, `task`, `run_item`, and `account`.
@@ -136,6 +125,20 @@ pub fn run() {
         // paste-and-collect); the frontend never calls the plugin's
         // commands, so no capability grants them.
         .plugin(tauri_plugin_clipboard_manager::init())
+        // T 4.4 (FR-SH-07): the autostart registration lane. Registered
+        // for its Rust-side API only (`app::autostart` drives the manager
+        // through `ui::autostart`'s two commands, keeping the stored
+        // switch and the OS login entry in lockstep); the frontend never
+        // calls the plugin's commands, so no capability grants them (the
+        // notification and clipboard plugins' precedent). The builder
+        // carries the `--lumicatch-autostart` argument so the OS login
+        // entry's launch is recognizable: a boot launch keeps the main
+        // window hidden (FR-SH-07 自启后静默进托盘), every other launch
+        // shows it — see `init_app_state`'s window step.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![autostart::AUTOSTART_ARG]),
+        ))
         // Fixed init order inside setup: logging → config → tray (see
         // startup.rs), then settings-driven logging tuning, then the
         // acquisition engine (T 1.8), then the account login surface
@@ -153,6 +156,8 @@ pub fn run() {
             crate::ui::settings::set_setting_i64,
             crate::ui::settings::get_setting_bool,
             crate::ui::settings::set_setting_bool,
+            crate::ui::autostart::get_autostart_enabled,
+            crate::ui::autostart::set_autostart_enabled,
             crate::ui::settings::get_paste_history,
             crate::ui::settings::record_paste_history,
             crate::ui::settings::set_concurrency_limit,
@@ -244,6 +249,13 @@ pub fn run() {
 /// ([`SchedulerHandle::mark_startup_complete`], called by the start).
 fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     startup::run_startup_sequence(app.handle())?;
+    // T 4.4 (FR-SH-07 自启后静默进托盘): the window is created invisible
+    // (tauri.conf.json) and shown here unless the launch came from the
+    // OS login entry — a boot launch keeps it hidden with the tray as the
+    // resident surface, every other launch shows it. Showing this early
+    // in the setup callback keeps the previously-visible-at-creation
+    // timing (the webview loads while the rest of the init runs).
+    show_main_window_unless_autostarted(app.handle());
     // T 4.2 (FR-SH-12): the notification channel and the tray badge's
     // state — installed before the engine exists, so the very first
     // `run_finished` already finds them.
@@ -668,6 +680,32 @@ fn init_engine_state(
     // T 3.4: the task store hands back to the account wiring — the
     // real TaskAccountBindings swap needs it.
     Ok(tasks_for_bindings)
+}
+
+/// Shows the main window unless the launch came from the OS login entry
+/// (T 4.4, FR-SH-07 自启后静默进托盘, rule reference FR-SH-02 静默驻留).
+///
+/// The window is created invisible (`tauri.conf.json`'s `visible: false`)
+/// so a boot launch can stay in the tray without a flash; every other
+/// launch — a double-click, a shortcut, the dev run — shows it here, the
+/// same moment it became visible before the flag existed. A second launch
+/// of an autostarted instance still shows the window: the single-instance
+/// plugin's handler calls `show()` itself. Degrades, never fails startup:
+/// a missing window or a failed show is a trace record.
+fn show_main_window_unless_autostarted<R: Runtime>(app: &tauri::AppHandle<R>) {
+    if autostart::launched_from_autostart(std::env::args()) {
+        tracing::info!(
+            "the launch came from the autostart entry: the main window stays hidden (FR-SH-07)"
+        );
+        return;
+    }
+    let Some(window) = app.get_webview_window(single_instance::MAIN_WINDOW_LABEL) else {
+        tracing::warn!("the main window is missing: nothing to show at startup");
+        return;
+    };
+    if let Err(error) = window.show() {
+        tracing::warn!("the main window could not be shown at startup: {error}");
+    }
 }
 
 /// The T 1.9 account-login wiring: opens the account service (the

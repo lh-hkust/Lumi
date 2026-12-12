@@ -42,6 +42,7 @@
 pub mod account;
 pub mod acquisition;
 pub mod activation;
+pub mod autostart;
 pub mod cleanup;
 pub mod library;
 pub mod library_media;

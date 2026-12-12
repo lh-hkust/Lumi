@@ -186,6 +186,94 @@ $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) { exit $code }
 
+# --- T 4.4 / FR-SH-05: the portable zip artifact -------------------------
+# PowerShell twin of build.sh's portable step: the release executable,
+# the runtime DLL the exe links on a gnu host (the same OUT_DIR source
+# tauri.conf.json's resources map uses), the sign config, and the
+# portable marker that pins the data directory beside the exe
+# (coexistence ruling: 标记优先). tauri's Windows bundler has no zip
+# target (2.11.5: msi/nsis only), so the zip is assembled here from the
+# same release build.
+$fail = 0
+
+Write-Host "==> [build] assembling the portable zip (FR-SH-05)"
+function Build-PortableZip {
+    $exe = Join-Path $RootDir 'src-tauri\target\release\lumicatch.exe'
+    $outDir = Join-Path $RootDir 'src-tauri\target\release\bundle\portable'
+    $version = (Get-Content (Join-Path $RootDir 'package.json') -Raw | ConvertFrom-Json).version
+    $zipName = "LumiCatch_${version}_x64-portable.zip"
+    $zipPath = Join-Path $outDir $zipName
+    $sizeLimitBytes = 15 * 1024 * 1024
+
+    if (-not (Test-Path $exe)) {
+        Write-Host "    FAILED: portable zip - release executable not found at $($exe.Substring($RootDir.Length + 1))"
+        return 1
+    }
+    # The runtime DLL: same glob the resources map uses (webview2-com-sys
+    # build script copies it unconditionally — machine-independent).
+    $dll = Get-ChildItem -Path (Join-Path $RootDir 'src-tauri\target\release\build') `
+        -Recurse -Filter 'WebView2Loader.dll' -ErrorAction SilentlyContinue |
+        Where-Object { $_.DirectoryName -match 'webview2-com-sys-.*\\out\\x64$' } |
+        Select-Object -First 1
+    if ($null -eq $dll) {
+        Write-Host "    FAILED: portable zip - WebView2Loader.dll not found under target/release/build (webview2-com-sys out dir)"
+        return 1
+    }
+
+    if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
+    New-Item -ItemType Directory -Path (Join-Path $outDir 'portable_root') -Force | Out-Null
+    Copy-Item $exe (Join-Path $outDir 'portable_root\lumicatch.exe')
+    Copy-Item $dll.FullName (Join-Path $outDir 'portable_root\WebView2Loader.dll')
+    Copy-Item (Join-Path $RootDir 'sign_config.toml') (Join-Path $outDir 'portable_root\sign_config.toml')
+    # The portable marker: presence-only semantics (content never read by
+    # the app); the shipped copy carries a short explanation.
+    $markerText = 'LumiCatch portable marker. Keep this file beside lumicatch.exe: it pins the data directory next to the program (FR-SH-05). Deleting it turns this copy into an installed-layout copy.'
+    # The trailing newline keeps this byte-identical with build.sh's
+    # printf '...\n' marker (182 bytes) — the two entry points lay down
+    # the same file.
+    Set-Content -Path (Join-Path $outDir 'portable_root\portable.marker') -Value "$markerText`n" -NoNewline
+
+    Push-Location (Join-Path $outDir 'portable_root')
+    try {
+        Compress-Archive -Path 'lumicatch.exe', 'WebView2Loader.dll', 'sign_config.toml', 'portable.marker' `
+            -DestinationPath $zipPath -Force
+    } finally {
+        Pop-Location
+    }
+    Remove-Item -Recurse -Force (Join-Path $outDir 'portable_root')
+
+    if (-not (Test-Path $zipPath)) {
+        Write-Host "    FAILED: portable zip - the archive step failed"
+        return 1
+    }
+    $sizeBytes = (Get-Item $zipPath).Length
+    Write-Host ("    {0}  {1} bytes" -f $zipPath.Substring($RootDir.Length + 1), $sizeBytes)
+    if ($sizeBytes -ge $sizeLimitBytes) {
+        Write-Host "    FAILED: NFR-RES-01 - the portable zip is over the 15 MiB limit"
+        return 1
+    }
+    return 0
+}
+
+# The portable zip is a Windows-only artifact (the exe and the gnu-host
+# runtime DLL are Windows binaries; a macOS portable edition is not in
+# the spec — see record.md's ASSUMPTION ledger). The guard below uses
+# the same platform detection the artifact-gates section uses (line ~277
+# in this file): skip on macOS/Linux, build on Windows. Without it the
+# step would fail the whole script on a macOS release build (no
+# lumicatch.exe exists there — T 4.10's macOS gate would break).
+$portableBuildPlatform = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'windows' } else {
+    $uname = & uname -s 2>$null
+    if ($uname -eq 'Darwin') { 'macos' } else { 'other' }
+}
+$portable = 0
+if ($portableBuildPlatform -eq 'windows') {
+    $portable = Build-PortableZip
+} else {
+    Write-Host "    portable zip skipped (Windows-only artifact; this is $portableBuildPlatform)"
+}
+if ($portable -ne 0) { $fail = 1 }
+
 # --- T 4.3 / FR-SH-04: artifact manifest + release gates -----------------
 # release-process.md 制品命名规范 + NFR-RES-01 size gate (each installer
 # < 15 MiB) + the release secret gate (no `.secrets` entry and no `*.seed`
@@ -195,7 +283,6 @@ if ($code -ne 0) { exit $code }
 Write-Host "==> [build] artifact manifest + release gates"
 $bundleDir = Join-Path $RootDir 'src-tauri\target\release\bundle'
 $sizeLimitBytes = 15 * 1024 * 1024
-$fail = 0
 
 if (-not (Test-Path $bundleDir)) {
     Write-Host "    no bundle output at src-tauri/target/release/bundle - gates skipped"
@@ -204,6 +291,7 @@ if (-not (Test-Path $bundleDir)) {
     $expectedNsis = "LumiCatch_${version}_x64-setup.exe"
     $expectedDmgAarch64 = "LumiCatch_${version}_aarch64.dmg"
     $expectedDmgX64 = "LumiCatch_${version}_x64.dmg"
+    $expectedPortable = "LumiCatch_${version}_x64-portable.zip"
     $buildPlatform = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'windows' } else {
         $uname = & uname -s 2>$null
         if ($uname -eq 'Darwin') { 'macos' } else { 'other' }
@@ -218,6 +306,10 @@ if (-not (Test-Path $bundleDir)) {
             Write-Host "    FAILED: expected NSIS installer '$expectedNsis' not found under bundle/nsis/"
             $fail = 1
         }
+        if (-not (Test-Path (Join-Path $bundleDir "portable\$expectedPortable"))) {
+            Write-Host "    FAILED: expected portable zip '$expectedPortable' not found under bundle/portable/"
+            $fail = 1
+        }
     } elseif ($buildPlatform -eq 'macos') {
         $dmgFound = 0
         foreach ($n in @($expectedDmgAarch64, $expectedDmgX64)) {
@@ -230,10 +322,10 @@ if (-not (Test-Path $bundleDir)) {
     }
 
     # 2) manifest + NFR-RES-01 size gate (< 15 MiB per installer).
-    $installers = @(Get-ChildItem -Path $bundleDir -Recurse -File -Include *.exe, *.dmg -ErrorAction SilentlyContinue)
+    $installers = @(Get-ChildItem -Path $bundleDir -Recurse -File -Include *.exe, *.dmg, *-portable.zip -ErrorAction SilentlyContinue)
     foreach ($f in $installers) {
-        if ($f.Name -notin @($expectedNsis, $expectedDmgAarch64, $expectedDmgX64)) {
-            Write-Host "    FAILED: naming convention - unexpected artifact name '$($f.Name)' (expected one of: $expectedNsis / $expectedDmgAarch64 / $expectedDmgX64)"
+        if ($f.Name -notin @($expectedNsis, $expectedDmgAarch64, $expectedDmgX64, $expectedPortable)) {
+            Write-Host "    FAILED: naming convention - unexpected artifact name '$($f.Name)' (expected one of: $expectedNsis / $expectedDmgAarch64 / $expectedDmgX64 / $expectedPortable)"
             $fail = 1
         }
         $sizeMib = [math]::Round($f.Length / 1MB, 2)

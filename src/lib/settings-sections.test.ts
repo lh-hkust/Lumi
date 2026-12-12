@@ -2,12 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
+  INITIAL_AUTOSTART_VALUES,
   INITIAL_CLOSE_BEHAVIOR_VALUES,
   INITIAL_CLIPBOARD_LISTEN_VALUES,
   INITIAL_CONTENT_VALUES,
   INITIAL_DOWNLOAD_VALUES,
   INITIAL_NOTIFICATION_VALUES,
   appliedReducer,
+  applyAutostartEnabled,
   applyClipboardListen,
   applyCloseBehavior,
   applyConcurrency,
@@ -18,6 +20,7 @@ import {
   applyRedownloadMissing,
   canTurnOffSwitch,
   initialAppliedState,
+  loadAutostartValues,
   loadClipboardListenValues,
   loadCloseBehaviorValues,
   loadContentValues,
@@ -97,6 +100,19 @@ function installStore(): void {
       case "get_setting_bool": {
         const row = store.rows.get(key);
         return row === undefined ? null : row === "1";
+      }
+      case "get_autostart_enabled":
+        // The Rust command answers the row's value in effect (default
+        // off, drifted rows off) — mirror it over the same fake row.
+        return store.rows.get("autostart.enabled") === "1";
+      case "set_autostart_enabled": {
+        // The lockstep command: the OS registration moves first, the
+        // row lands only when it landed. The fake mirrors the row half;
+        // the registration-refusal lane (the command rejecting) is
+        // driven by the failWrites flag like every other write.
+        if (store.failWrites) throw new Error("the OS refused the login entry");
+        if (!store.dropWrites) store.rows.set("autostart.enabled", args?.value ? "1" : "0");
+        return undefined;
       }
       case "set_setting":
       case "set_setting_bool": {
@@ -619,6 +635,74 @@ describe("the general section's clipboard-listen switch (FR-SH-03)", () => {
 
     vi.mocked(invoke).mockResolvedValueOnce("nope" as never);
     await expect(loadClipboardListenValues()).resolves.toEqual({ listen: true });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The general section's autostart switch (T 4.4, FR-SH-07)
+// ---------------------------------------------------------------------------
+
+describe("the general section's autostart switch (FR-SH-07)", () => {
+  it("reads the stored switch, and the documented default (off) while it is unset", async () => {
+    await expect(loadAutostartValues()).resolves.toEqual({ enabled: false });
+    store.rows.set("autostart.enabled", "1");
+    await expect(loadAutostartValues()).resolves.toEqual({ enabled: true });
+    expect(calls()).toEqual([
+      ["get_autostart_enabled", {}],
+      ["get_autostart_enabled", {}],
+    ]);
+  });
+
+  it("persists the switch through the lockstep command (the registration first, the row after)", async () => {
+    const outcome = await applyAutostartEnabled(INITIAL_AUTOSTART_VALUES, true);
+
+    expect(outcome).toEqual({ ok: true, values: { enabled: true } });
+    expect(calls()).toEqual([
+      ["set_autostart_enabled", { value: true }],
+      ["get_autostart_enabled", {}],
+    ]);
+    expect(store.rows.get("autostart.enabled")).toBe("1");
+  });
+
+  it("turning it off goes through the same command and clears the row", async () => {
+    store.rows.set("autostart.enabled", "1");
+    const outcome = await applyAutostartEnabled({ enabled: true }, false);
+
+    expect(outcome).toEqual({ ok: true, values: { enabled: false } });
+    expect(store.rows.get("autostart.enabled")).toBe("0");
+  });
+
+  it("a refused registration keeps the switch where it was, with the failure code", async () => {
+    // The lockstep contract's failure half: the OS refused the login
+    // entry → the command rejects → the switch reverts, the stored row
+    // keeps the value that is really in effect.
+    store.failWrites = true;
+
+    await expect(applyAutostartEnabled(INITIAL_AUTOSTART_VALUES, true)).resolves.toEqual({
+      ok: false,
+      values: { enabled: false },
+      error: "save_failed",
+    });
+    expect(store.rows.get("autostart.enabled")).toBeUndefined();
+  });
+
+  it("a write that did not land reverts to the stored switch", async () => {
+    store.rows.set("autostart.enabled", "0");
+    store.dropWrites = true;
+
+    await expect(applyAutostartEnabled({ enabled: true }, true)).resolves.toEqual({
+      ok: false,
+      values: { enabled: false },
+      error: "save_failed",
+    });
+  });
+
+  it("hostile answers degrade to the default (off): a rejected read, and a non-boolean answer", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("the autostart task could not run"));
+    await expect(loadAutostartValues()).resolves.toEqual({ enabled: false });
+
+    vi.mocked(invoke).mockResolvedValueOnce("yes" as never);
+    await expect(loadAutostartValues()).resolves.toEqual({ enabled: false });
   });
 });
 

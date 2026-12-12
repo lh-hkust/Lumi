@@ -39,15 +39,18 @@ import {
 } from "@/lib/download-defaults";
 import { getRedownloadMissing, setRedownloadMissing } from "@/lib/recovery";
 import {
+  DEFAULT_AUTOSTART,
   DEFAULT_CLIPBOARD_LISTEN,
   DEFAULT_CLOSE_BEHAVIOR,
   DEFAULT_CONCURRENCY,
+  getAutostartEnabled,
   getClipboardListen,
   getCloseBehavior,
   getConcurrencyLimit,
   getLibraryDirectory,
   getNotificationsEnabled,
   isValidConcurrency,
+  setAutostartEnabled,
   setClipboardListen,
   setCloseBehavior,
   setConcurrencyLimit,
@@ -150,6 +153,17 @@ export const INITIAL_CLIPBOARD_LISTEN_VALUES: ClipboardListenValues = {
   listen: DEFAULT_CLIPBOARD_LISTEN,
 };
 
+/** The general section's autostart value (T 4.4, FR-SH-07): whether the app launches at login. */
+export interface AutostartValues {
+  /** Whether the OS login entry is registered (the switch's stored row, default off). */
+  enabled: boolean;
+}
+
+/** The general section's autostart value before anything was read. */
+export const INITIAL_AUTOSTART_VALUES: AutostartValues = {
+  enabled: DEFAULT_AUTOSTART,
+};
+
 // ---------------------------------------------------------------------------
 // Loads
 // ---------------------------------------------------------------------------
@@ -202,6 +216,11 @@ export async function loadNotificationValues(): Promise<NotificationValues> {
 /** Reads the general section's clipboard-listen switch as the value in effect (never rejects). */
 export async function loadClipboardListenValues(): Promise<ClipboardListenValues> {
   return { listen: await getClipboardListen() };
+}
+
+/** Reads the general section's autostart switch as the value in effect (never rejects). */
+export async function loadAutostartValues(): Promise<AutostartValues> {
+  return { enabled: await getAutostartEnabled() };
 }
 
 // ---------------------------------------------------------------------------
@@ -434,6 +453,28 @@ export async function applyClipboardListen(
   return inEffect === value
     ? { ok: true, values: { listen: inEffect } }
     : { ok: false, values: { ...current, listen: inEffect }, error: "save_failed" };
+}
+
+/**
+ * Flips the autostart switch (FR-SH-07). The write command moves the OS
+ * registration first and the stored row only when that landed, so a
+ * refused registration rejects here — the switch reverts, and the read
+ * back (the row as the value in effect) must equal the request.
+ */
+export async function applyAutostartEnabled(
+  current: AutostartValues,
+  value: boolean,
+): Promise<ApplyOutcome<AutostartValues>> {
+  try {
+    await setAutostartEnabled(value);
+  } catch (error) {
+    console.warn("settings-sections: the autostart switch could not be saved", error);
+    return { ok: false, values: current, error: "save_failed" };
+  }
+  const inEffect = await getAutostartEnabled();
+  return inEffect === value
+    ? { ok: true, values: { enabled: inEffect } }
+    : { ok: false, values: { ...current, enabled: inEffect }, error: "save_failed" };
 }
 
 // ---------------------------------------------------------------------------

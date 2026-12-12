@@ -123,7 +123,9 @@
         "exit": "Quit the app"
       },
       "clipboard_listen": "Clipboard listening",
-      "clipboard_listen_hint": "While on, copying a supported platform link in another app silently creates a collecting job; nothing is watched while the app window is in the foreground."
+      "clipboard_listen_hint": "While on, copying a supported platform link in another app silently creates a collecting job; nothing is watched while the app window is in the foreground.",
+      "autostart": "Launch at startup",
+      "autostart_hint": "When on, the app launches after sign-in and sits quietly in the tray without opening the main window; turning it off removes the system registration. Off by default."
     },
     "common": {
       "save_failed": "The setting could not be saved; the previous value was restored."

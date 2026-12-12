@@ -69,6 +69,22 @@ v{MAJOR}.{MINOR}.{PATCH}
 
 Tauri bundler 的默认产物文件名即本表命名（`{productName}_{version}_{arch}-setup.exe` / `.dmg`）；`scripts/build.sh` 与 `build.ps1` 在打包后按本表现行版本号逐一核名（多出的旧版本产物会使门禁失败），并同门禁 NFR-RES-01 体积（<15MB）与产物秘密扫描（无 `.secrets` / `*.seed`）。
 
+便携版 zip（`{version}_x64-portable.zip`）不由 bundler 产出（Tauri 2.11.5 Windows bundler 仅支持 msi/nsis）：`build.sh` / `build.ps1` 在安装包构建后从同一 release 构建组装——`lumicatch.exe`、`WebView2Loader.dll`（与 resources map 相同的 webview2-com-sys OUT_DIR 来源，落在 exe 旁即加载器查找位置）、`sign_config.toml`、`portable.marker`（便携标记，见下节）。产出落 `bundle/portable/`，与安装包同受命名/体积（NFR-RES-01 <15MB）/秘密扫描三道门禁。
+
+## 便携/安装共存探测规则（FR-SH-05）
+
+便携与安装版以「**标记优先**」探测规则统一裁决，防止数据互踩：
+
+1. **探测顺序**（应用启动时的数据目录解析，`app/data_dir.rs`）：
+   1. `LUMICATCH_DATA_DIR` 重定向（开发/测试沙箱通道，正常用户不设置；**优先于一切**——测试沙箱绝不能误判为便携模式）；
+   2. exe 同目录存在 `portable.marker` **文件**（存在性即语义，内容不读；目录同名不算）→ 便携模式，数据目录 = `<exe 目录>/data`；
+   3. 均无 → Tauri `app_data_dir()`（安装版布局，`%APPDATA%\com.lumicatch.app`）。
+2. **数据随行**：便携模式下数据库（`lumicatch.db`）、日志（`logs/`）、配置、收藏库默认根（`collections/`）全部落在 `<exe 目录>/data` 下——便携目录换位置（换盘/换机）即整体随行，无需迁移。安装版 `library.root` 显式设置过绝对路径的，按设置走（不随行，属用户显式选择）。
+3. **共存不互踩**：同一台机器安装版与便携版并存时，安装版（exe 旁无标记）走 `%APPDATA%`，便携版（exe 旁有标记）走自身目录——两者数据目录互不相交，互不污染。用户从安装目录**复制** exe 到新目录并放入标记文件，即可得到一个独立数据面的便携副本。
+4. **升级**：便携版升级 = 解压新版 zip 覆盖旧目录（`data/` 不在 zip 内，覆盖不触碰数据）。安装版与便携版各自独立升级，互不影响。
+5. **卸载**：安装版卸载（NSIS）按卸载清单走 `%APPDATA%` 询问；便携版「卸载」= 删除整个程序目录（`data/` 在其内，随目录走）。卸载器不会触碰便携目录，便携目录也不会被安装版卸载波及。
+6. **风险边界**：`portable.marker` 误删 → 该副本退回安装版布局（数据落 `%APPDATA%`，原 `data/` 目录原样保留、不迁移不删除）；`%APPDATA%` 里的旧数据不会与便携数据合并。
+
 ## Change Log 格式
 
 ```markdown

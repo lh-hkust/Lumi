@@ -329,3 +329,55 @@ export async function getClipboardListen(): Promise<boolean> {
 export async function setClipboardListen(value: boolean): Promise<void> {
   await invoke("set_setting_bool", { key: CLIPBOARD_LISTEN_KEY, value });
 }
+
+// ---------------------------------------------------------------------------
+// The autostart switch (T 4.4, FR-SH-07)
+// ---------------------------------------------------------------------------
+
+/**
+ * Settings-table key holding whether the app launches at login — the
+ * dedicated `set_autostart_enabled` command moves the OS registration
+ * and this row in lockstep (registration first, row only when it
+ * landed), so the two can never disagree.
+ */
+export const AUTOSTART_ENABLED_KEY = "autostart.enabled";
+
+/**
+ * The documented default: autostart is off until the user turns it on
+ * (FR-SH-07 names the switch but not the default; the phase pins the
+ * default to off — a fresh install never registers itself with the OS
+ * unasked; the Rust side keeps the same default).
+ */
+export const DEFAULT_AUTOSTART = false;
+
+/** The value in effect for a stored row: anything but a boolean (a drifted row) means the default. */
+export function effectiveAutostart(stored: unknown): boolean {
+  return typeof stored === "boolean" ? stored : DEFAULT_AUTOSTART;
+}
+
+/**
+ * Reads the switch as the value in effect. Never rejects: without the
+ * bridge, or on an unreadable row (corrupted text — the typed command
+ * rejects it loudly), the answer is the default, which is also what the
+ * Rust side falls back to.
+ */
+export async function getAutostartEnabled(): Promise<boolean> {
+  if (!hasTauriBridge()) return DEFAULT_AUTOSTART;
+  try {
+    return effectiveAutostart(await invoke<unknown>("get_autostart_enabled"));
+  } catch (error) {
+    console.warn("settings: could not read the autostart switch, keeping the default", error);
+    return DEFAULT_AUTOSTART;
+  }
+}
+
+/**
+ * Applies the switch — the OS registration first, the stored row only
+ * when the registration change landed. Rejects (with the readable
+ * error) when the OS refused the registration: the general section
+ * reverts the switch and reports the failure, and the stored row keeps
+ * the value that is really in effect.
+ */
+export async function setAutostartEnabled(value: boolean): Promise<void> {
+  await invoke("set_autostart_enabled", { value });
+}

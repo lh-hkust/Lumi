@@ -8,6 +8,8 @@ import enUS from "@/locales/en-US.json";
 import zhCN from "@/locales/zh-CN.json";
 import {
   AboutSection,
+  AutostartField,
+  AutostartFieldView,
   ClipboardListenField,
   ClipboardListenFieldView,
   CloseBehaviorField,
@@ -15,18 +17,21 @@ import {
   DownloadSectionView,
   GuideSection,
   NotificationsSectionView,
+  type AutostartFieldViewProps,
   type ClipboardListenFieldViewProps,
   type ContentSectionViewProps,
   type DownloadSectionViewProps,
   type NotificationsSectionViewProps,
 } from "@/components/settings-sections";
 import {
+  INITIAL_AUTOSTART_VALUES,
   INITIAL_CLIPBOARD_LISTEN_VALUES,
   INITIAL_CONTENT_VALUES,
   INITIAL_DOWNLOAD_VALUES,
   INITIAL_NOTIFICATION_VALUES,
   initialAppliedState,
   type AppliedState,
+  type AutostartValues,
   type ClipboardListenValues,
   type ContentValues,
   type DownloadValues,
@@ -517,6 +522,94 @@ describe("the general section's clipboard-listen field (T 4.1, FR-SH-03)", () =>
     const html = render(createElement(ClipboardListenField));
 
     expect(firstTag(html, /id="settings-clipboard-listen"/)).toContain('aria-checked="true"');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// T 4.4 — the general section's autostart switch (FR-SH-07)
+// ---------------------------------------------------------------------------
+
+/** One autostart field state over the given values and settle outcome. */
+function autostartState(
+  values: Partial<AutostartValues> | null,
+  settle: Partial<Pick<AppliedState<AutostartValues>, "busy" | "loaded" | "error">> = {},
+): AppliedState<AutostartValues> {
+  return {
+    values:
+      values === null ? ({} as AutostartValues) : { ...INITIAL_AUTOSTART_VALUES, ...values },
+    busy: false,
+    loaded: true,
+    error: null,
+    ...settle,
+  };
+}
+
+function autostartView(state: AppliedState<AutostartValues>): string {
+  return render(
+    createElement(AutostartFieldView, {
+      state,
+      onEnabled: NOOP,
+    } satisfies AutostartFieldViewProps),
+  );
+}
+
+describe("the general section's autostart field (T 4.4, FR-SH-07)", () => {
+  it("normal state: the switch is off by default, labelled with its hint, and interactive", () => {
+    const html = autostartView(autostartState({}));
+
+    expect(html).toContain(zhCN.settings.general.autostart);
+    expect(html).toContain(zhCN.settings.general.autostart_hint);
+    const control = firstTag(html, /id="settings-autostart"/);
+    expect(control).toContain('aria-checked="false"');
+    expect(isDisabled(control)).toBe(false);
+  });
+
+  it("the hint names the silent-tray behaviour and the default in both languages", () => {
+    // The Chinese phrases are escaped: this file stays inside the i18n gate.
+    expect(zhCN.settings.general.autostart_hint).toContain("\u6258\u76d8");
+    expect(zhCN.settings.general.autostart_hint).toContain("\u9ed8\u8ba4\u5173\u95ed");
+    expect(enUS.settings.general.autostart_hint).toContain("tray");
+    expect(enUS.settings.general.autostart_hint).toContain("Off by default");
+  });
+
+  it("reflects the stored switch: on when the user turned autostart on", () => {
+    const html = autostartView(autostartState({ enabled: true }));
+
+    expect(firstTag(html, /id="settings-autostart"/)).toContain('aria-checked="true"');
+  });
+
+  it("an in-flight edit disables the switch until the lockstep command answers", () => {
+    const html = autostartView(autostartState({}, { busy: true }));
+
+    expect(isDisabled(firstTag(html, /id="settings-autostart"/))).toBe(true);
+  });
+
+  it("hostile state — a refused registration reports the failure and shows the value in effect", () => {
+    const html = autostartView(autostartState({ enabled: false }, { error: "save_failed" }));
+
+    expect(html).toContain('role="alert"');
+    expect(html).toContain(zhCN.settings.common.save_failed);
+    expect(firstTag(html, /id="settings-autostart"/)).toContain('aria-checked="false"');
+  });
+
+  it("hostile state — a state that lost its value renders a usable, unchecked control instead of crashing", () => {
+    const html = autostartView(autostartState(null));
+
+    expect(firstTag(html, /id="settings-autostart"/)).toContain('aria-checked="false"');
+  });
+
+  it("the page's general panel carries the switch beside the clipboard-listen and close-behavior controls", () => {
+    const html = render(createElement(SettingsPage), "/settings?section=general");
+
+    expect(html).toContain('id="settings-autostart"');
+    expect(html).toContain('id="settings-clipboard-listen"');
+    expect(html).toContain('id="settings-close-behavior"');
+  });
+
+  it("the standalone field renders the documented default (off) before any read lands (the SSR initial state)", () => {
+    const html = render(createElement(AutostartField));
+
+    expect(firstTag(html, /id="settings-autostart"/)).toContain('aria-checked="false"');
   });
 });
 

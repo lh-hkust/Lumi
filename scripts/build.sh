@@ -170,6 +170,101 @@ echo "==> [build] starting pnpm tauri build (NSIS on Windows / DMG on macOS)"
 cd "$ROOT_DIR"
 run_pnpm tauri build
 
+# --- T 4.4 / FR-SH-05: the portable zip artifact -----------------------
+# The portable edition is a plain zip the user unpacks anywhere and runs:
+# the release executable, the runtime DLL the exe links on this gnu host
+# (the same OUT_DIR source tauri.conf.json's resources map uses — the
+# DLL sits beside the exe, where the loader looks), the sign config the
+# shipped file travels with, and the portable marker that pins the data
+# directory beside the exe (the coexistence ruling: 标记优先). tauri's
+# Windows bundler has no zip target (2.11.5: msi/nsis only), so the zip
+# is assembled here from the same release build.
+build_portable_zip() {
+  local exe="${ROOT_DIR}/src-tauri/target/release/lumicatch.exe"
+  local out_dir="${ROOT_DIR}/src-tauri/target/release/bundle/portable"
+  local version
+  version="$(node -p "require('./package.json').version")"
+  local zip_name="LumiCatch_${version}_x64-portable.zip"
+  local zip_path="${out_dir}/${zip_name}"
+
+  if [ ! -f "$exe" ]; then
+    echo "    FAILED: portable zip - release executable not found at ${exe#"$ROOT_DIR"/}" >&2
+    return 1
+  fi
+  # The runtime DLL: same glob the resources map uses (webview2-com-sys
+  # build script copies it unconditionally — machine-independent).
+  local dll=""
+  local hit
+  while IFS= read -r -d '' hit; do dll="$hit"; break; done < <(
+    find "${ROOT_DIR}/src-tauri/target/release/build" -path "*webview2-com-sys-*/out/x64/WebView2Loader.dll" -print0 2>/dev/null
+  )
+  if [ -z "$dll" ]; then
+    echo "    FAILED: portable zip - WebView2Loader.dll not found under target/release/build (webview2-com-sys out dir)" >&2
+    return 1
+  fi
+
+  rm -rf "$out_dir"
+  mkdir -p "$out_dir/portable_root"
+  cp "$exe" "$out_dir/portable_root/lumicatch.exe"
+  cp "$dll" "$out_dir/portable_root/WebView2Loader.dll"
+  cp "${ROOT_DIR}/sign_config.toml" "$out_dir/portable_root/sign_config.toml"
+  # The portable marker: presence-only semantics (content never read by
+  # the app); the shipped copy carries a short explanation.
+  printf 'LumiCatch portable marker. Keep this file beside lumicatch.exe: it pins the data directory next to the program (FR-SH-05). Deleting it turns this copy into an installed-layout copy.\n' \
+    > "$out_dir/portable_root/portable.marker"
+
+  # Zip the four entries flat in the archive root. The zip CLI is absent
+  # on a stock Git Bash, so the archive step falls back across the tools
+  # every entry point can rely on: zip → Windows' bsdtar (System32, zip
+  # via -a) → PowerShell's Compress-Archive.
+  local archive_ok=false
+  if command -v zip >/dev/null 2>&1; then
+    ( cd "$out_dir/portable_root" && zip -q -r "$zip_path" \
+        lumicatch.exe WebView2Loader.dll sign_config.toml portable.marker ) \
+      && archive_ok=true
+  elif [ -x "/c/windows/System32/tar.exe" ] || [ -f "/c/windows/System32/tar.exe" ]; then
+    ( cd "$out_dir/portable_root" && /c/windows/System32/tar.exe -a -cf "$zip_path" \
+        lumicatch.exe WebView2Loader.dll sign_config.toml portable.marker ) \
+      && archive_ok=true
+  elif command -v powershell >/dev/null 2>&1; then
+    powershell -NoProfile -Command \
+      "Compress-Archive -Path 'lumicatch.exe','WebView2Loader.dll','sign_config.toml','portable.marker' -DestinationPath '$(cygpath -w "$zip_path" 2>/dev/null || echo "$zip_path")' -Force" \
+      >/dev/null && archive_ok=true
+  fi
+  if [ "$archive_ok" != true ] || [ ! -f "$zip_path" ]; then
+    echo "    FAILED: portable zip - the archive step failed (no zip CLI, bsdtar, or Compress-Archive available)" >&2
+    rm -rf "$out_dir/portable_root"
+    return 1
+  fi
+  rm -rf "$out_dir/portable_root"
+
+  # NFR-RES-01 applies to the portable zip the same way it applies to the
+  # installers: the artifact stays under the 15 MiB budget.
+  local size_bytes
+  size_bytes="$(wc -c < "$zip_path" | tr -d '[:space:]')"
+  echo "    ${zip_path#"$ROOT_DIR"/}  ${size_bytes} bytes"
+  if [ "$size_bytes" -ge "$((15 * 1024 * 1024))" ]; then
+    echo "    FAILED: NFR-RES-01 - the portable zip is over the 15 MiB limit" >&2
+    return 1
+  fi
+}
+
+echo "==> [build] assembling the portable zip (FR-SH-05)"
+fail=0
+# The portable zip is a Windows-only artifact (the exe and the gnu-host
+# runtime DLL are Windows binaries; a macOS portable edition is not in
+# the spec — see record.md's ASSUMPTION ledger). The gate below is the
+# same build_platform branch the artifact-gates section uses: skip on
+# macOS/Linux, build on Windows. Without this guard the step would fail
+# the whole script on a macOS release build (no lumicatch.exe exists
+# there — T 4.10's macOS gate would break).
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) build_portable_zip || fail=1 ;;
+  *)
+    echo "    portable zip skipped (Windows-only artifact; this is $(uname -s))"
+    ;;
+esac
+
 # --- T 4.3 / FR-SH-04: artifact manifest + release gates -----------------
 # release-process.md 制品命名规范 + NFR-RES-01 size gate (each installer
 # < 15 MiB) + the release secret gate (no `.secrets` entry and no `*.seed`
@@ -179,7 +274,6 @@ run_pnpm tauri build
 echo "==> [build] artifact manifest + release gates"
 bundle_dir="${ROOT_DIR}/src-tauri/target/release/bundle"
 size_limit_bytes=$((15 * 1024 * 1024))
-fail=0
 
 if [ ! -d "$bundle_dir" ]; then
   echo "    no bundle output at src-tauri/target/release/bundle - gates skipped"
@@ -188,6 +282,7 @@ else
   expected_nsis="LumiCatch_${version}_x64-setup.exe"
   expected_dmg_aarch64="LumiCatch_${version}_aarch64.dmg"
   expected_dmg_x64="LumiCatch_${version}_x64.dmg"
+  expected_portable="LumiCatch_${version}_x64-portable.zip"
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*) build_platform="windows" ;;
     Darwin) build_platform="macos" ;;
@@ -198,9 +293,15 @@ else
   #    the current platform's installer must exist, and every installer
   #    file in the tree must carry one of the expected names (stale
   #    artifacts of other versions fail the gate — clean before releasing).
+  #    T 4.4: the portable zip is an expected Windows artifact under
+  #    bundle/portable/ (release-process.md's 命名规范 names it).
   if [ "$build_platform" = "windows" ]; then
     if [ ! -f "${bundle_dir}/nsis/${expected_nsis}" ]; then
       echo "    FAILED: expected NSIS installer '${expected_nsis}' not found under bundle/nsis/" >&2
+      fail=1
+    fi
+    if [ ! -f "${bundle_dir}/portable/${expected_portable}" ]; then
+      echo "    FAILED: expected portable zip '${expected_portable}' not found under bundle/portable/" >&2
       fail=1
     fi
   elif [ "$build_platform" = "macos" ]; then
@@ -214,12 +315,14 @@ else
     fi
   fi
 
-  # 2) manifest + NFR-RES-01 size gate (< 15 MiB per installer).
+  # 2) manifest + NFR-RES-01 size gate (< 15 MiB per artifact — the
+  #    installers and the portable zip alike; the portable step already
+  #    enforced its own budget, the manifest line is the record).
   while IFS= read -r -d '' f; do
     case "$(basename "$f")" in
-      "$expected_nsis"|"$expected_dmg_aarch64"|"$expected_dmg_x64") ;;
+      "$expected_nsis"|"$expected_dmg_aarch64"|"$expected_dmg_x64"|"$expected_portable") ;;
       *)
-        echo "    FAILED: naming convention - unexpected artifact name '$(basename "$f")' (expected one of: ${expected_nsis} / ${expected_dmg_aarch64} / ${expected_dmg_x64})" >&2
+        echo "    FAILED: naming convention - unexpected artifact name '$(basename "$f")' (expected one of: ${expected_nsis} / ${expected_dmg_aarch64} / ${expected_dmg_x64} / ${expected_portable})" >&2
         fail=1
         ;;
     esac
@@ -230,7 +333,7 @@ else
       echo "    FAILED: NFR-RES-01 - $(basename "$f") is ${size_mib} MiB, the limit is 15 MiB" >&2
       fail=1
     fi
-  done < <(find "$bundle_dir" -type f \( -name "*.exe" -o -name "*.dmg" \) -print0)
+  done < <(find "$bundle_dir" -type f \( -name "*.exe" -o -name "*.dmg" -o -name "*-portable.zip" \) -print0)
 
   # 3) release secret gate: no `.secrets` entries and no `*.seed` entries.
   while IFS= read -r -d '' s; do

@@ -12,12 +12,14 @@ import { useActivationStatus } from "@/components/activation-gate";
 import { SWITCH_ROWS } from "@/lib/journey-copy";
 import { DEFAULT_QUALITY, type ContentSwitchKey } from "@/lib/download-defaults";
 import {
+  INITIAL_AUTOSTART_VALUES,
   INITIAL_CLOSE_BEHAVIOR_VALUES,
   INITIAL_CLIPBOARD_LISTEN_VALUES,
   INITIAL_CONTENT_VALUES,
   INITIAL_DOWNLOAD_VALUES,
   INITIAL_NOTIFICATION_VALUES,
   appliedReducer,
+  applyAutostartEnabled,
   applyClipboardListen,
   applyCloseBehavior,
   applyConcurrency,
@@ -28,6 +30,7 @@ import {
   applyRedownloadMissing,
   canTurnOffSwitch,
   initialAppliedState,
+  loadAutostartValues,
   loadClipboardListenValues,
   loadCloseBehaviorValues,
   loadContentValues,
@@ -36,6 +39,7 @@ import {
   qualityOptions,
   type AppliedState,
   type ApplyOutcome,
+  type AutostartValues,
   type ClipboardListenValues,
   type CloseBehaviorValues,
   type ContentValues,
@@ -568,6 +572,51 @@ export function ClipboardListenField() {
       state={state}
       onListen={(value) =>
         void commit({ ...values, listen: value }, applyClipboardListen(values, value))
+      }
+    />
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The general section's autostart field (T 4.4, FR-SH-07)
+// ---------------------------------------------------------------------------
+
+export interface AutostartFieldViewProps {
+  state: AppliedState<AutostartValues>;
+  onEnabled: (value: boolean) => void;
+}
+
+/** The autostart field's rendered contract (presentational — the tests render it directly). */
+export function AutostartFieldView({ state, onEnabled }: AutostartFieldViewProps) {
+  const { t } = useTranslation();
+  const { values, busy, error } = state;
+
+  return (
+    <div className="flex flex-col gap-1.5">
+      <SwitchField
+        id="settings-autostart"
+        label={t("settings.general.autostart")}
+        hint={t("settings.general.autostart_hint")}
+        // Strict on purpose: a state that lost its value (a drifted
+        // object) renders as off, never as a half-initialized control.
+        checked={values.enabled === true}
+        disabled={busy}
+        onCheckedChange={onEnabled}
+      />
+      <ApplyError error={error} />
+    </div>
+  );
+}
+
+/** Whether the app launches at login — the switch read on mount, every edit applied through the controller. */
+export function AutostartField() {
+  const [state, commit] = useAppliedSection(loadAutostartValues, INITIAL_AUTOSTART_VALUES);
+  const values = state.values;
+  return (
+    <AutostartFieldView
+      state={state}
+      onEnabled={(value) =>
+        void commit({ ...values, enabled: value }, applyAutostartEnabled(values, value))
       }
     />
   );
