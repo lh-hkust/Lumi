@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
 LumiCatch installer L5 walk: silent install -> launch -> uninstall (keep
