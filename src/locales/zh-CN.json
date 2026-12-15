@@ -319,6 +319,7 @@
       "skeleton_label": "正在加载收藏库",
       "platform": {
         "douyin": "抖音",
+        "kuaishou": "快手",
         "tiktok": "TikTok",
         "wechat": "视频号"
       }

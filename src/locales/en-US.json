@@ -319,6 +319,7 @@
       "skeleton_label": "Loading the library",
       "platform": {
         "douyin": "Douyin",
+        "kuaishou": "Kuaishou",
         "tiktok": "TikTok",
         "wechat": "Channels"
       }

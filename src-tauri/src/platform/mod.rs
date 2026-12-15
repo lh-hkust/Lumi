@@ -23,6 +23,7 @@
 
 pub mod contract;
 pub mod douyin;
+pub mod kuaishou;
 pub mod tiktok;
 pub mod wechat;
 

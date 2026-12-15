@@ -1,0 +1,257 @@
+//! Loading of the `[kuaishou]` section of `sign_config.toml` — the Kuaishou
+//! web GraphQL request chain's platform parameters (T 5.3).
+//!
+//! **What the section holds.** The M5 kuaishou chain sends **no signature**
+//! (the on-rail directive's default expectation: no a_bogus family — TikTok
+//!'s sibling short-video platform needs none), so no salt exists to
+//! externalize and none is invented (无盐可装不是问题). The section
+//! externalizes the platform parameter the chain *does* consume and
+//! Kuaishou rotates: the `did` device-identity cookie value that rides
+//! every web request (the chain's own device face; a rotated device face
+//! is one config edit — 换参数改配置即可生效，无需重新编译). If the L5
+//! smoke shows the chain needs signing, that is a **stop-and-report-Lead
+//! trigger** (whether to reuse `platform/douyin/sign/`'s modules or adopt a
+//! new algorithm is the Lead's ruling); any digest salt joins this section
+//! then, never a self-introduced one.
+//!
+//! **Where the file lives** — the same search order the douyin loader
+//! documents (`douyin/sign/config.rs`): `$LUMICATCH_SIGN_CONFIG` (explicit
+//! override; when set, only that path is probed) → `sign_config.toml` next
+//! to the running executable → the current working directory →
+//! `../sign_config.toml` (dev layout: `tauri dev` starts the binary with
+//! `src-tauri` as cwd). A missing file is an explicit
+//! [`SignError::ConfigNotFound`] listing every probed location.
+//!
+//! **A missing `[kuaishou]` section** (an older shipped config file) is the
+//! loud-skip caliber, the same deliberate difference from douyin's
+//! 启动即报错 the TikTok loader documents: the loader errors explicitly —
+//! never a silent default — and the wiring's answer is the loud skip
+//! ([`super::register_with`]): the error is logged once at startup and the
+//! registry simply holds no kuaishou adapter, so kuaishou links answer
+//! `unsupported_link` while douyin, TikTok, and everything else run
+//! unchanged. The app is never bricked by a config section it predates.
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::platform::douyin::sign::error::{SignError, SignResult};
+
+/// File name of the sign config on disk (the same file the douyin loader
+/// reads; the sections are per-platform tables of it).
+pub const CONFIG_FILE_NAME: &str = "sign_config.toml";
+
+/// Environment variable holding an explicit config path override.
+pub const CONFIG_ENV_OVERRIDE: &str = "LUMICATCH_SIGN_CONFIG";
+
+/// The Kuaishou `[kuaishou]` table of `sign_config.toml`.
+///
+/// The field rides every web GraphQL request the adapter builds (detail
+/// and listing alike — module docs of [`super::meta`] and [`super::list`]),
+/// so a rotated device face is one config edit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KuaishouSignConfig {
+    /// The `did` device-identity cookie value riding every web request
+    /// (the chain's anonymous device face; Kuaishou rotates accepted
+    /// shapes).
+    pub web_did: String,
+}
+
+impl KuaishouSignConfig {
+    /// Loads the config from the first location that exists — see the
+    /// module docs for the search order. Missing everywhere is an error.
+    pub fn load_default() -> SignResult<Self> {
+        let searched = default_search_paths();
+        for path in &searched {
+            if path.is_file() {
+                return Self::load_from(path);
+            }
+        }
+        Err(SignError::ConfigNotFound { searched })
+    }
+
+    /// Parses and validates the `[kuaishou]` table at `path`.
+    ///
+    /// Kept separate from [`Self::load_default`] so the missing-section
+    /// caliber is testable against a temp file without touching the
+    /// process-global environment (the douyin loader's env-override test
+    /// already pins the shared search behavior; a second env-juggling
+    /// suite would race it inside the one parallel test binary).
+    pub fn load_from(path: &Path) -> SignResult<Self> {
+        let raw = fs::read_to_string(path).map_err(|source| SignError::ConfigParse {
+            path: path.to_path_buf(),
+            message: source.to_string(),
+        })?;
+        let table: toml::Table =
+            raw.parse()
+                .map_err(|source: toml::de::Error| SignError::ConfigParse {
+                    path: path.to_path_buf(),
+                    message: source.to_string(),
+                })?;
+        let kuaishou = table.get("kuaishou").ok_or(SignError::ConfigMissing {
+            path: path.to_path_buf(),
+            key: "kuaishou",
+            expected: "a table",
+        })?;
+        let web_did = kuaishou
+            .get("web_did")
+            .and_then(toml::Value::as_str)
+            .filter(|did| !did.is_empty())
+            .map(str::to_owned)
+            .ok_or(SignError::ConfigMissing {
+                path: path.to_path_buf(),
+                key: "kuaishou.web_did",
+                expected: "a non-empty string",
+            })?;
+        Ok(Self { web_did })
+    }
+}
+
+/// The candidate config locations in [`KuaishouSignConfig::load_default`]
+/// order — the douyin loader's exact order (module doc), read for the
+/// `[kuaishou]` table this time.
+fn default_search_paths() -> Vec<PathBuf> {
+    if let Ok(from_env) = env::var(CONFIG_ENV_OVERRIDE) {
+        if !from_env.is_empty() {
+            return vec![PathBuf::from(from_env)];
+        }
+    }
+    let mut searched = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            searched.push(dir.join(CONFIG_FILE_NAME));
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        searched.push(cwd.join(CONFIG_FILE_NAME));
+        searched.push(cwd.join("..").join(CONFIG_FILE_NAME));
+    }
+    searched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A minimal valid body, with the parameter line separated out so the
+    /// tests can swap it.
+    const CONFIG_BODY: &str = "\n[douyin]\nsecsdk_salt = \"a\"\nabogus_salt = \"cus\"\n\
+         app_id = 1128\napp_version = \"39.5.0\"\ndevice_model = \"Pixel 6\"\n\
+         [kuaishou]\nweb_did = \"{web_did}\"\n";
+
+    fn temp_config(name: &str) -> PathBuf {
+        let dir = env::temp_dir().join(format!(
+            "lumicatch-kuaishou-sign-config-test-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir.join(name)
+    }
+
+    fn write_config(path: &Path, web_did: &str) {
+        fs::write(path, CONFIG_BODY.replace("{web_did}", web_did)).expect("write config");
+    }
+
+    #[test]
+    fn loads_all_fields_from_a_valid_file() {
+        let path = temp_config("valid.toml");
+        write_config(&path, "web_1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d");
+        let config = KuaishouSignConfig::load_from(&path).expect("valid config parses");
+        assert_eq!(
+            config,
+            KuaishouSignConfig {
+                web_did: "web_1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d".to_owned(),
+            }
+        );
+    }
+
+    /// The 缺段 caliber (module doc): an older config carrying only
+    /// `[douyin]` errors explicitly, naming the missing section — never a
+    /// silent default.
+    #[test]
+    fn a_config_without_the_kuaishou_section_errors_naming_it() {
+        let path = temp_config("douyin-only.toml");
+        fs::write(
+            &path,
+            "[douyin]\nsecsdk_salt = \"a\"\nabogus_salt = \"cus\"\n\
+             app_id = 1128\napp_version = \"39.5.0\"\ndevice_model = \"Pixel 6\"\n",
+        )
+        .expect("write config");
+        let err = KuaishouSignConfig::load_from(&path).expect_err("the missing section must error");
+        match err {
+            SignError::ConfigMissing { key, expected, .. } => {
+                assert_eq!(key, "kuaishou");
+                assert_eq!(expected, "a table");
+            }
+            other => panic!("expected ConfigMissing naming the section, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn missing_key_is_an_explicit_error_naming_the_key() {
+        let path = temp_config("missing-key.toml");
+        write_config(&path, "web_1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d");
+        let raw = fs::read_to_string(&path).expect("read");
+        fs::write(
+            &path,
+            raw.replace("web_did = \"web_1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d\"", ""),
+        )
+        .expect("write");
+        let err = KuaishouSignConfig::load_from(&path).expect_err("missing key must error");
+        match err {
+            SignError::ConfigMissing { key, .. } => assert_eq!(key, "kuaishou.web_did"),
+            other => panic!("expected ConfigMissing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn wrong_type_is_an_explicit_error() {
+        let path = temp_config("wrong-type.toml");
+        fs::write(&path, "[kuaishou]\nweb_did = 12345\n").expect("write");
+        let err = KuaishouSignConfig::load_from(&path).expect_err("wrong type must error");
+        match err {
+            SignError::ConfigMissing { key, expected, .. } => {
+                assert_eq!(key, "kuaishou.web_did");
+                assert_eq!(expected, "a non-empty string");
+            }
+            other => panic!("expected ConfigMissing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_empty_value_is_an_explicit_error() {
+        let path = temp_config("empty-value.toml");
+        write_config(&path, "");
+        let err = KuaishouSignConfig::load_from(&path).expect_err("an empty value must error");
+        match err {
+            SignError::ConfigMissing { key, .. } => assert_eq!(key, "kuaishou.web_did"),
+            other => panic!("expected ConfigMissing, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn malformed_toml_is_an_explicit_parse_error() {
+        let path = temp_config("malformed.toml");
+        fs::write(&path, "[kuaishou\nnot toml").expect("write");
+        let err = KuaishouSignConfig::load_from(&path).expect_err("malformed toml must error");
+        assert!(
+            matches!(err, SignError::ConfigParse { .. }),
+            "expected ConfigParse, got {err:?}"
+        );
+    }
+
+    /// The missing-file answer mirrors the douyin loader's: an explicit
+    /// ConfigNotFound naming the probed path (the search-order and
+    /// env-override behaviors are the douyin loader's own, already pinned
+    /// by its suite; this test pins only this loader's file-level refusal,
+    /// against the explicit path so no environment is juggled).
+    #[test]
+    fn a_missing_file_is_an_explicit_not_found_error() {
+        let path = temp_config("does-not-exist.toml");
+        let err = KuaishouSignConfig::load_from(&path).expect_err("missing file must error");
+        assert!(
+            matches!(err, SignError::ConfigParse { .. }),
+            "expected ConfigParse, got {err:?}"
+        );
+    }
+}

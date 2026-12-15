@@ -1,0 +1,19 @@
+{
+  "data": {
+    "visionVideoDetail": {
+      "status": 0,
+      "type": "VIDEO",
+      "photo": {
+        "id": "3xsynthetic0004",
+        "caption": "示例受限作品（FR-DL-11-A2）",
+        "timestamp": 1730200300,
+        "drmProtected": true,
+        "photoUrl": "https://v16-webapp.example/video/tos/synthetic-restricted-0004.mp4",
+        "author": {
+          "id": "3xsyntheticuser0004",
+          "name": "受限内容示例作者"
+        }
+      }
+    }
+  }
+}

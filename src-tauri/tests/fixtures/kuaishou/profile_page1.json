@@ -1,0 +1,49 @@
+{
+  "data": {
+    "visionProfilePhotoList": {
+      "result": 1,
+      "pcursor": "1_2",
+      "photoList": [
+        {
+          "photoId": "3xsynthetic0101",
+          "caption": "作者作品列表第一页之一：干净视频",
+          "timestamp": 1730201000,
+          "coverUrl": "https://p16-sign.example/aweme/video-cover/synthetic-cover-0101.jpeg",
+          "photoUrl": "https://v16-webapp.example/video/tos/synthetic-play-0101.mp4",
+          "author": {
+            "id": "3xsyntheticuser0001",
+            "name": "拾光示例作者",
+            "qimg": "https://p16-sign.example/aweme/avatar/synthetic-avatar-0001.jpeg"
+          },
+          "manifest": {
+            "adaptationSet": [
+              {
+                "representation": [
+                  {
+                    "id": "1",
+                    "url": "https://v16-webapp.example/video/tos/synthetic-1080-0101.mp4",
+                    "backupUrl": ["https://v19-webapp.example/video/tos/synthetic-1080-mirror-0101.mp4"],
+                    "height": 1080
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "photoId": "3xsynthetic0102",
+          "caption": "作者作品列表第一页之二：付费条目（降级为占位）",
+          "timestamp": 1730200900,
+          "payInfo": {
+            "needPay": true
+          },
+          "photoUrl": "https://v16-webapp.example/video/tos/synthetic-paid-0102.mp4",
+          "author": {
+            "id": "3xsyntheticuser0001",
+            "name": "拾光示例作者"
+          }
+        }
+      ]
+    }
+  }
+}

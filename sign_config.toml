@@ -26,3 +26,14 @@ device_model = "Pixel 6"
 # src-tauri/src/platform/tiktok/sign.rs 模块注释。
 web_aid = 1988
 app_name = "tiktok_web"
+
+[kuaishou]
+# 快手 web API（GraphQL 视频详情/作品列表链路，T 5.3 使用）的平台参数。
+# 该链路默认预期无 a_bogus 家族签名——无盐可装不是问题；L5 采样若表明有
+# 签名需求，停下报 Lead 裁决（是否复用 douyin/sign/ 模块属 Lead 决定），
+# 其摘要盐届时加入本段。web_did 是链路每个请求携带的设备标识 Cookie 值
+# （平台轮换后改此值即可，换参改配置无需重编译）。
+# 缺段行为：旧配置缺本段时快手适配器不注册（启动日志响亮报错，
+# 其余平台不受影响），绝不静默使用默认参数——详见
+# src-tauri/src/platform/kuaishou/sign.rs 模块注释。
+web_did = "web_1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"

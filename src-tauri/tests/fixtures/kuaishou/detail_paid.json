@@ -1,0 +1,21 @@
+{
+  "data": {
+    "visionVideoDetail": {
+      "status": 0,
+      "type": "VIDEO",
+      "photo": {
+        "id": "3xsynthetic0003",
+        "caption": "示例付费作品（FR-DL-11-A1）",
+        "timestamp": 1730200200,
+        "payInfo": {
+          "needPay": true
+        },
+        "photoUrl": "https://v16-webapp.example/video/tos/synthetic-paid-0003.mp4",
+        "author": {
+          "id": "3xsyntheticuser0003",
+          "name": "付费内容示例作者"
+        }
+      }
+    }
+  }
+}

@@ -563,6 +563,11 @@ fn init_engine_state(
     // everything else runs unchanged (the caliber's rationale lives in
     // `platform::tiktok::register`).
     crate::platform::tiktok::register(&mut registry);
+    // T 5.3 (FR-PL-02): the Kuaishou adapter — the same loud-skip
+    // caliber over its [kuaishou] section (the missing-section
+    // rationale lives in `platform::kuaishou::register`); the chain
+    // itself sends no signature (the module's no-signing caliber).
+    crate::platform::kuaishou::register(&mut registry);
     // T 1.9's dev fixture lane (LUMICATCH_DEV_FIXTURES=1, debug builds
     // only): a second platform adapter plus a loopback media server
     // driving the real preview/download chains for the L4 screenshots —

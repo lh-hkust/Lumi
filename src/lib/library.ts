@@ -544,6 +544,7 @@ export function modeKey(mode: string | null): (typeof MODE_KEYS)[keyof typeof MO
 /** The known platform codes → display-name locale keys (production set). */
 const PLATFORM_KEYS_PROD = {
   douyin: "library.browse.platform.douyin",
+  kuaishou: "library.browse.platform.kuaishou",
   tiktok: "library.browse.platform.tiktok",
   wechat: "library.browse.platform.wechat",
 } as const;
@@ -551,6 +552,7 @@ const PLATFORM_KEYS_PROD = {
 /** The known platform codes → display-name locale keys (dev set, includes fixture). */
 const PLATFORM_KEYS_DEV = {
   douyin: "library.browse.platform.douyin",
+  kuaishou: "library.browse.platform.kuaishou",
   tiktok: "library.browse.platform.tiktok",
   wechat: "library.browse.platform.wechat",
   fixture: "library.browse.platform.fixture",

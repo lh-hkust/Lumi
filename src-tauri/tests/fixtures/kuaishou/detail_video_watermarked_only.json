@@ -1,0 +1,33 @@
+{
+  "data": {
+    "visionVideoDetail": {
+      "status": 0,
+      "type": "VIDEO",
+      "photo": {
+        "id": "3xsynthetic0002",
+        "caption": "示例视频：仅有水印流地址（FR-DL-10-A2）",
+        "timestamp": 1730200100,
+        "coverUrl": "https://p16-sign.example/aweme/video-cover/synthetic-cover-0002.jpeg",
+        "photoUrl": "https://v16-webapp.example/video/tos/watermark-synthetic-play-0002.mp4",
+        "author": {
+          "id": "3xsyntheticuser0002",
+          "name": "另一位示例作者",
+          "qimg": "https://p16-sign.example/aweme/avatar/synthetic-avatar-0002.jpeg"
+        },
+        "manifest": {
+          "adaptationSet": [
+            {
+              "representation": [
+                {
+                  "id": "1",
+                  "url": "https://v16-webapp.example/video/tos/watermark-synthetic-540-0002.mp4",
+                  "height": 540
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

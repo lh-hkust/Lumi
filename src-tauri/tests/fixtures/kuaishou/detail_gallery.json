@@ -1,0 +1,30 @@
+{
+  "data": {
+    "visionVideoDetail": {
+      "status": 0,
+      "type": "VERTICAL_SLIDESHOW",
+      "photo": {
+        "id": "3xsynthetic0005",
+        "caption": "示例图集：三张合成图片",
+        "timestamp": 1730200500,
+        "coverUrl": "https://p16-sign.example/aweme/video-cover/synthetic-cover-0005.jpeg",
+        "author": {
+          "id": "3xsyntheticuser0005",
+          "name": "示例图集作者",
+          "qimg": "https://p16-sign.example/aweme/avatar/synthetic-avatar-0005.jpeg"
+        },
+        "movieList": [
+          {
+            "imageUrl": "https://p16-sign.example/aweme/photo/synthetic-photo-1-0005.jpeg"
+          },
+          {
+            "imageUrl": "https://p16-sign.example/aweme/photo/watermark-synthetic-photo-2-0005.jpeg"
+          },
+          {
+            "imageUrl": "https://p19-sign.example/aweme/photo/synthetic-photo-3-0005.webp"
+          }
+        ]
+      }
+    }
+  }
+}

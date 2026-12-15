@@ -1,0 +1,35 @@
+{
+  "data": {
+    "visionProfilePhotoList": {
+      "result": 1,
+      "pcursor": "no_more",
+      "photoList": [
+        {
+          "photoId": "3xsynthetic0201",
+          "caption": "作者作品列表第二页：收尾视频",
+          "timestamp": 1730200800,
+          "coverUrl": "https://p16-sign.example/aweme/video-cover/synthetic-cover-0201.jpeg",
+          "photoUrl": "https://v16-webapp.example/video/tos/synthetic-play-0201.mp4",
+          "author": {
+            "id": "3xsyntheticuser0001",
+            "name": "拾光示例作者",
+            "qimg": "https://p16-sign.example/aweme/avatar/synthetic-avatar-0001.jpeg"
+          },
+          "manifest": {
+            "adaptationSet": [
+              {
+                "representation": [
+                  {
+                    "id": "1",
+                    "url": "https://v16-webapp.example/video/tos/synthetic-720-0201.mp4",
+                    "height": 720
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
