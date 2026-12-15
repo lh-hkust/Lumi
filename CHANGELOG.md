@@ -4,7 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 本项目的所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased]
+## [1.1.0] - 2026-12-15
+
+Sixth milestone, first platform release (M5 "platform expansion", v1.1.0): TikTok lands as the second real platform by walking the new-platform on-rail's four steps end to end — the new `platform/tiktok/` module, one registration line in the app wiring, the fixture-driven contract suites green, and the core four contexts byte-untouched — validating the "platform plugins are the only extension point" promise; alongside it the design-first WeChat Channels decryption chain document, the blueprint its future implementation task executes, with the external-engine routes recorded as rejections only. The per-platform minor cadence begins here: one platform, one minor.
+
+第六个里程碑首个平台版本（M5「平台扩展」，v1.1.0）：TikTok 作为第二个真实平台走完新平台接入轨四步——新增 platform/tiktok/ 模块、装配层一行注册、fixture 驱动契约套件全绿、核心四上下文字节级零改动——「平台插件是唯一扩展点」的承诺得到验证；同版本附带设计先行的视频号解密链路文档（后续实现任务的蓝图，外部引擎路线只记决策不实现）。逐平台 minor 节奏自此开始：一平台一 minor。
 
 ### Added / 新增
 
