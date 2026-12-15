@@ -1,6 +1,6 @@
 # 版本管理与发布流程
 
-**语义化版本 + 四处同步 + 发布前 DoD 清单 + 制品命名规范。**
+**语义化版本 + 三清单同步 + 发布前 DoD 清单 + 制品命名规范 + 自主发布治理（触发判据 / 发布阶梯 / 中止与回退）。**
 
 ## 语义化版本
 
@@ -14,14 +14,17 @@
 
 ## 版本号同步
 
-版本号在以下文件中必须一致，发布前统一更新：
+版本号在以下三个清单中必须一致，发布前统一更新（bump 提交同时包含随版本号再生成的 `Cargo.lock`）：
 
 | 文件 | 字段 |
 |------|------|
 | `src-tauri/Cargo.toml` | `version` |
 | `src-tauri/tauri.conf.json` | `version` |
 | `package.json` | `version` |
-| 安装脚本 | 版本变量 |
+
+构建与门禁脚本不在别处存储版本号：`scripts/build.sh` / `scripts/build.ps1` 在打包后从 `package.json` 读取版本（`node -p "require('./package.json').version"` / PowerShell `ConvertFrom-Json`——派生而非存储），用于制品命名核对与门禁；`scripts/test-installer.ps1` 按 `LumiCatch_*_x64-setup.exe` 文件名发现安装包，同样不存版本变量。因此真实同步面就是上表三清单——改版本号改三处，随后任一 cargo 命令（`cargo build` / `cargo check`）触发 `Cargo.lock` 的 `lumicatch` 版本条目再生成，与清单同提交。
+
+> 本表早期版本写作「四处同步（含安装脚本版本变量）」——经核对脚本实现，安装/构建脚本不存在存储的版本变量，已按事实修正为三清单。
 
 ## Tag 命名
 
@@ -34,12 +37,13 @@ v{MAJOR}.{MINOR}.{PATCH}
 ## 发布前检查清单（DoD）
 
 - [ ] `./scripts/check.sh` 全量通过
-- [ ] 版本号四处同步一致
+- [ ] 版本号三清单同步一致（见「版本号同步」）
 - [ ] Change Log 已更新（双语）
 - [ ] Tag 已打并推送
 - [ ] 发布制品已构建且命名规范
 - [ ] 文档已刷新（README / Roadmap / Change Log 双语）
 - [ ] 无遗漏在临时分支的代码
+- [ ] 自主发布判据与发布阶梯 L1–L6 核对通过，发布证据表已归档（见「自主发布治理」）
 
 ## 发布流程
 
@@ -55,6 +59,92 @@ v{MAJOR}.{MINOR}.{PATCH}
 9. 刷新文档（README / Roadmap 双语）
 10. 发布 Release（附制品和 Change Log）
 ```
+
+> 上列十步是人工视角的发布骨架。自主发布（AI Agent 执行）不推翻它，而是把其中第 2 步与第 8 步展开为有序全序列：判据满足才开始（下文「发布触发判据」），序列逐步留证（「发布阶梯」），任一步失败即中止（「中止与回退」）。
+
+## 自主发布治理（何时发布、如何系统化验证、何时中止）
+
+本章把发布治理固化为 AI Agent 可自主执行的规范。判据必须**可机械核对**（命令、文件、退出码，不依赖口头知识）；**默认不发布，举证责任在发布侧**——「无证据 = 未发布」，与 AGENTS.md 的 Verification evidence 同一律。
+
+### 发布触发判据（三分法）
+
+**应发布（should release）**——以下全部成立时，进入发布阶梯：
+
+1. 阶段包收尾：本阶段包全部任务已合入 `main`（「一个阶段 = 一个版本」的既有节奏，Agent 交付工作流 §6 收尾清单的「版本号同步 + Tag + 构建制品」项）；
+2. `CHANGELOG.md` 的 `[Unreleased]` 段非空（有可发布内容）；
+3. `main` 上 `./scripts/check.sh` 8/8 全绿。
+
+**可发布（may release）**——维护性 patch，以下全部成立时允许自主裁量发布：
+
+1. 已累积缺陷修复（`[Unreleased]` 的 `Fixed` 段非空）且门禁全绿；
+2. 无未决 P0 / P1 缺陷（见下文禁止项）；
+3. 变更面仅缺陷修复——SemVer 取 PATCH；一旦含新功能，回到「应发布」节奏按 MINOR 处理；
+4. CHANGELOG 双语条目已就绪。
+
+发布侧须为「修复值得立即推送」举证（例如修复了阻断级用户缺陷）并记入证据表；不举证则维持默认不发布。
+
+**禁止发布（must not release）**——以下任一命中即停，不允许进入发布阶梯（已在阶梯中的，按「中止与回退」处理）：
+
+1. 任一门禁红：`./scripts/check.sh` 任一步失败，或发布阶梯任一步失败；
+2. 存在未决 P0 或 P1 缺陷（以缺陷跟踪器状态为准；跟踪器不可达时按「未知 = 禁止」处理，除非人工确认并留证据）；
+3. T 4.10 发布硬门槛未过（首次正式发布前对 stable 发布是硬前置，三项全部机械可查）：
+   - **正式密钥对已生成并配置**：激活正式公钥（`LUMICATCH_ACTIVATION_PUBLIC_KEY` 注入路径就绪——stable 构建缺 production 公钥时 `build.rs` 直接构建失败）与 updater 各通道密钥对（`src-tauri/.secrets/`，见「密钥生成与保管」）；
+   - **macOS 与 Linux 设备标识实机验证**（FR-SH-09-H3——实机验证通过且证据归档后方算满足）；
+   - **正式构建在不含 `src-tauri/.secrets/` 的干净检出上通过**——即发布阶梯 L2；
+4. `[Unreleased]` 段为空（无内容可发）。
+
+> 三分法之外的任何状态（判据无法机械核对、证据缺失、跟踪器不可达且未人工确认）一律归入禁止发布。
+
+### 发布阶梯（L1–L6，有序全序列）
+
+发布前按序执行 L1 → L6，每步绑定具体命令与证据归档。证据一律归档到仓库外的阶段证据目录 `phases/evidence/`（外部体外目录，不进 `docs/`、不进仓库），文件名含版本号与步骤号（如 `v0.6.0-l1-check.log`）。任一步失败即中止——见「中止与回退」。
+
+| 阶梯 | 内容 | 命令 / 脚本 | 证据归档 |
+|------|------|------------|---------|
+| L1 | 门禁全链 8/8 | `./scripts/check.sh`（Windows 等价 `scripts/check.ps1`）：`cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo build` / `pnpm build` / `pnpm test` / i18n 门禁（`scripts/check-i18n.sh`）/ artifact 门禁（`scripts/check-artifact.sh`） | 完整输出日志（含 8 个步骤的 `ok` 行与总通过行） |
+| L2 | 干净检出构建 | 全新 `git clone`（或 `git worktree add`）tag 候选提交 → `pnpm install` → `./scripts/build.sh`（Windows：`scripts/build.ps1`）。全新 `target/` 与 `node_modules/`，不依赖本机缓存；干净检出天然不含 `src-tauri/.secrets/`（gitignore 排除）——构建成功即机械证明「正式构建不依赖入库外秘密」（T 4.10 第三硬门槛的直接落点）。通道参数（`LUMICATCH_RELEASE_CHANNEL` / endpoint / 公钥）为构建期环境变量注入的发布工程动作，不落源码 | 构建日志 + build 脚本打印的制品清单 |
+| L3 | 制品三道门禁 | 由 `scripts/build.sh` / `scripts/build.ps1` 在打包后自动执行：① 命名（对照「制品命名规范」表现行版本号；多出的旧版本产物使门禁失败）② 体积 NFR-RES-01（每个制品 < 15 MiB）③ 秘密扫描（bundle 树内无 `.secrets` / `*.seed` 条目） | artifact manifest 与门禁通过行 |
+| L4 | 安装器冒烟 | `./scripts/test-installer.sh`（Windows 上代理到 `scripts/test-installer.ps1`；非 Windows 打印 skip 并 exit 0）：静默安装（`/S /D=`）→ 启动（最小 PATH 干净环境 + 真实启动证据）→ 保留数据卸载 → 重装 → `/DELETEDATA` 卸载 → 系统状态净还原，全走查。通过标准：结尾 `done: N passed, 0 failed` 且退出码 0 | 走查输出日志（含每条 PASS 断言与重试记录）。macOS DMG 的安装走查须真实 macOS（T 4.10 前不可执行），发布记录如实写「未执行」 |
+| L5 | 版本同步断言 + 更新通道完整性 | ① 三清单一致：`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`package.json` 的 `version` 三值相等（机械核对：分别读取后比对；`Cargo.lock` 的 `lumicatch` 条目已随 bump 再生成）；② 通道：每个发布制品的 `.sig` 文件存在且 `latest.json` 的 `signature` 字段 = `.sig` 文件全文 base64 一次；`platforms` 键正确（Windows NSIS 为 `windows-x86_64-nsis`）；清单与制品同通道同密钥（「签名与发布制品」既有规则）；endpoint 与通道对应（stable 上线时为真实 endpoint，占位 `.example` 域 = 未上线状态） | 三清单版本读取输出 + `latest.json` ↔ `.sig` 对照记录 |
+| L6 | CHANGELOG 双语与 tag 规范核对 | ① CHANGELOG：`## [x.y.z] - YYYY-MM-DD` 版本段存在、条目中英双语齐全、`[Unreleased]` 已清空转入版本段；② tag 名 `v{MAJOR}.{MINOR}.{PATCH}`（「Tag 命名」）与三清单版本一致，bump 提交信息为 `chore: bump version to x.y.z` | 核对记录 |
+
+### 发布证据表
+
+发布动作本身产出验收证据表（Agent 交付工作流 §4 格式：场景 | 验证方式 | 结果），覆盖触发判据核对、L1–L6 各步、tag 与制品清单。**无证据 = 未发布**。模板：
+
+```markdown
+## 发布证据 vX.Y.Z
+
+| 场景 | 验证方式 | 结果 |
+|------|---------|------|
+| 触发判据（应发布 / 可发布） | 三分法逐条核对记录 | ✅ |
+| L1 门禁全链 8/8 | ./scripts/check.sh（日志 phases/evidence/…/vX.Y.Z-l1-check.log） | ✅ |
+| L2 干净检出构建 | 全新 clone 构建日志 + 制品清单 | ✅ |
+| L3 制品三道门禁 | build 脚本门禁输出 | ✅ |
+| L4 安装器冒烟 | test-installer 走查日志（N passed, 0 failed） | ✅ |
+| L5 版本同步 + 通道完整性 | 三清单读取输出 + latest.json ↔ .sig 对照 | ✅ |
+| L6 CHANGELOG 与 tag 核对 | 核对记录 | ✅ |
+| tag vX.Y.Z | git rev-parse vX.Y.Z 与三清单版本对照 | ✅ |
+```
+
+### 中止与回退
+
+- **任一阶梯失败即中止**。修复后**从失败步重跑全序列**（L1 起完整重跑），不允许「只补跑失败步」——修复动作可能改变上游步骤的通过状态（依赖、lockfile、前端产物都随修复变动），只有完整序列能重新证明整条链。
+- **tag 已打未推送**：`git tag -d vX.Y.Z` 删除，修复并全序列重跑后重打；删除动作记入证据。
+- **tag 已推送 = 不可回退边界**：禁止 force-push tag（`git push --force origin vX.Y.Z`——已发布引用不可重写）。缺陷走补丁版路径：bump `X.Y.Z+1`，完整阶梯重跑，正常发布；若坏版本已上更新通道，通道规则 = 更新清单滚动到修复版（坏包**不**触发换钥——只有私钥丢失/泄露才走「密钥轮换流程」）。
+- **发布后发现缺陷**：登记 Issue + CHANGELOG 记录（AGENTS.md Do-not：仅口头闭环被禁止），修复后走补丁版发布流程。
+- **通道上线动作停在上线前置未满足时**（见下节）：tag 与制品及既有阶梯证据保留，等待硬门槛满足后从上线动作继续；已完成并归档的阶梯步骤不作废、不重做（上线判定本身不修改仓库与制品）。
+
+### 通道现实约束（诚实性要求）
+
+stable 通道上线动作（制品 + `latest.json` 放上真实 endpoint）的前置 = **T 4.10 三硬门槛 + 真实 endpoint**：
+
+1. 正式密钥对已生成并配置（激活 production 公钥注入就绪 + updater stable 密钥对生成、私钥备份完成——「密钥生成与保管」的备份硬性流程）；
+2. macOS 与 Linux 设备标识实机验证（FR-SH-09-H3）；
+3. 正式构建在不含 `src-tauri/.secrets/` 的干净检出上通过（= L2）；
+4. 真实 endpoint 已配置（替换占位 `.example` 域——当前仓库内 endpoint 为占位，永不解析）。
+
+**未满足则停**：在此之前，自主发布最多走到 tag + 制品构建 + 证据归档；上线动作逐条判定上列门禁，任一未满足即停在归档一步。发布记录如实写「通道未上线」——占位 endpoint 状态下，任何「stable 已上线」的陈述都是不实记录，CHANGELOG 与证据表不得如此落笔。
 
 ## 制品命名规范
 
