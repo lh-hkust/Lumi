@@ -1,0 +1,38 @@
+{
+  "statusCode": 0,
+  "statusMsg": "success",
+  "itemInfo": {
+    "itemStruct": {
+      "id": "7350000000000000002",
+      "desc": "示例视频：仅有水印下载地址（FR-DL-10-A2）",
+      "createTime": 1730200100,
+      "author": {
+        "id": "7000000000000000002",
+        "secUid": "MS4wLjABAAAA_synthetic-sec-uid-0002",
+        "uniqueId": "synthetic.user.02",
+        "nickname": "另一位示例作者"
+      },
+      "video": {
+        "cover": {
+          "urlList": [
+            "https://p16-sign.example/aweme/video-cover/synthetic-cover-0002.jpeg"
+          ]
+        },
+        "downloadAddr": {
+          "urlList": [
+            "https://v16-webapp.example/video/tos/watermark-synthetic-download-0002.mp4"
+          ],
+          "width": 540,
+          "height": 960
+        }
+      },
+      "music": {
+        "playUrl": {
+          "urlList": [
+            "https://v16-webapp.example/aweme/music/synthetic-music-0002.mp3"
+          ]
+        }
+      }
+    }
+  }
+}

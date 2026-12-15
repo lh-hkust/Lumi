@@ -1,0 +1,14 @@
+{
+  "$comment": "FR-DL-01-A1 TikTok fixture: a synthetic share text carrying a vm.tiktok.com short link, plus the resolution chain the offline mock answers with. '{{port}}' is substituted with the local mock server's port by the test. Two offline accommodations, neither of which recognition sees (it is host-based): the links are http:// (the mock speaks no TLS) and carry an explicit port (reqwest's DNS override only remaps the IP — a URL's own port always wins). A real share text looks the same over https and without a port. Ids are synthetic placeholders (fixtures README: no real credentials or captured data).",
+  "share_text": "Check this out http://vm.tiktok.com:{{port}}/ZMhkr2ABCD/ 太棒了",
+  "short_host": "vm.tiktok.com",
+  "short_path": "/ZMhkr2ABCD/",
+  "redirect_chain": [
+    "http://vt.tiktok.com:{{port}}/landing-a",
+    "http://www.tiktok.com:{{port}}/@synthetic.user.01/video/7301929012345678901/?is_from_webapp=1"
+  ],
+  "expected": {
+    "kind": "single_work",
+    "work_id": "7301929012345678901"
+  }
+}

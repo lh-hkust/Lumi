@@ -1,0 +1,25 @@
+{
+  "statusCode": 0,
+  "statusMsg": "success",
+  "itemInfo": {
+    "itemStruct": {
+      "id": "7350000000000000004",
+      "desc": "示例受限作品（FR-DL-11-A2）",
+      "createTime": 1730200300,
+      "author": {
+        "id": "7000000000000000004",
+        "secUid": "MS4wLjABAAAA_synthetic-sec-uid-0004",
+        "uniqueId": "synthetic.user.04",
+        "nickname": "受限内容示例作者"
+      },
+      "video": {
+        "isNeedSetCookie": true,
+        "playAddr": {
+          "urlList": [
+            "https://v16-webapp.example/video/tos/synthetic-restricted-0004.mp4"
+          ]
+        }
+      }
+    }
+  }
+}

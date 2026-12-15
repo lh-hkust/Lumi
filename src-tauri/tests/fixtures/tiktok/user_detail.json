@@ -1,0 +1,20 @@
+{
+  "statusCode": 0,
+  "statusMsg": "success",
+  "userInfo": {
+    "user": {
+      "id": "7000000000000000001",
+      "secUid": "MS4wLjABAAAA_synthetic-sec-uid-0001",
+      "uniqueId": "synthetic.user.01",
+      "nickname": "拾光示例作者",
+      "signature": "示例简介：合成数据，非真实账号",
+      "avatarLarger": {
+        "urlList": [
+          "https://p16-sign.example/aweme/avatar/synthetic-avatar-0001.jpeg"
+        ]
+      },
+      "privateAccount": false,
+      "secret": false
+    }
+  }
+}

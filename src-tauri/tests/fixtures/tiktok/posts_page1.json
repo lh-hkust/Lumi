@@ -1,0 +1,73 @@
+{
+  "statusCode": 0,
+  "statusMsg": "success",
+  "hasMore": true,
+  "cursor": 20,
+  "itemList": [
+    {
+      "id": "7350000000000000101",
+      "desc": "作者作品列表第一页之一：干净视频",
+      "createTime": 1730201000,
+      "author": {
+        "id": "7000000000000000001",
+        "secUid": "MS4wLjABAAAA_synthetic-sec-uid-0001",
+        "uniqueId": "synthetic.user.01",
+        "nickname": "拾光示例作者",
+        "signature": "示例简介：合成数据，非真实账号",
+        "avatarLarger": {
+          "urlList": [
+            "https://p16-sign.example/aweme/avatar/synthetic-avatar-0001.jpeg"
+          ]
+        }
+      },
+      "video": {
+        "cover": {
+          "urlList": [
+            "https://p16-sign.example/aweme/video-cover/synthetic-cover-0101.jpeg"
+          ]
+        },
+        "originCover": {
+          "urlList": [
+            "https://p19-sign.example/aweme/video-cover/synthetic-origin-cover-0101.jpeg"
+          ]
+        },
+        "playAddr": {
+          "urlList": [
+            "https://v16-webapp.example/video/tos/synthetic-play-0101.mp4"
+          ],
+          "width": 1080,
+          "height": 1920
+        }
+      },
+      "music": {
+        "playUrl": {
+          "urlList": [
+            "https://v16-webapp.example/aweme/music/synthetic-music-0101.mp3"
+          ]
+        }
+      }
+    },
+    {
+      "id": "7350000000000000102",
+      "desc": "作者作品列表第一页之二：付费条目（降级为占位）",
+      "createTime": 1730200900,
+      "author": {
+        "id": "7000000000000000001",
+        "secUid": "MS4wLjABAAAA_synthetic-sec-uid-0001",
+        "uniqueId": "synthetic.user.01",
+        "nickname": "拾光示例作者",
+        "signature": "示例简介：合成数据，非真实账号"
+      },
+      "chargeInfo": {
+        "isChargeContent": true
+      },
+      "video": {
+        "playAddr": {
+          "urlList": [
+            "https://v16-webapp.example/video/tos/synthetic-paid-0102.mp4"
+          ]
+        }
+      }
+    }
+  ]
+}

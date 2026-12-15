@@ -16,3 +16,13 @@ abogus_salt = "cus"
 app_id = 1128
 app_version = "39.5.0"
 device_model = "Pixel 6"
+
+[tiktok]
+# TikTok web API（X-Bogus + msToken 签名链路，T 5.1 使用）的平台参数。
+# 该链路的算法本身无盐（X-Bogus 与 msToken 组合参数在引擎模块常量里，
+# 与抖音同源只读复用）；a_bogus 家族接入时其摘要盐加入本段（L5 采样面决定）。
+# 缺段行为：旧配置缺本段时 TikTok 适配器不注册（启动日志响亮报错，
+# 其余平台不受影响），绝不静默使用默认参数——详见
+# src-tauri/src/platform/tiktok/sign.rs 模块注释。
+web_aid = 1988
+app_name = "tiktok_web"

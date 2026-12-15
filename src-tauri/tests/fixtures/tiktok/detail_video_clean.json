@@ -1,0 +1,81 @@
+{
+  "statusCode": 0,
+  "statusMsg": "success",
+  "itemInfo": {
+    "itemStruct": {
+      "id": "7350000000000000001",
+      "desc": "示例视频：城市夜景延时摄影",
+      "createTime": 1730200000,
+      "author": {
+        "id": "7000000000000000001",
+        "secUid": "MS4wLjABAAAA_synthetic-sec-uid-0001",
+        "uniqueId": "synthetic.user.01",
+        "nickname": "拾光示例作者",
+        "signature": "示例简介：合成数据，非真实账号",
+        "avatarLarger": {
+          "urlList": [
+            "https://p16-sign.example/aweme/avatar/synthetic-avatar-0001.jpeg"
+          ]
+        }
+      },
+      "video": {
+        "cover": {
+          "urlList": [
+            "https://p16-sign.example/aweme/video-cover/synthetic-cover-0001.jpeg"
+          ]
+        },
+        "originCover": {
+          "urlList": [
+            "https://p19-sign.example/aweme/video-cover/synthetic-origin-cover-0001.jpeg"
+          ]
+        },
+        "playAddr": {
+          "urlList": [
+            "https://v16-webapp.example/video/tos/synthetic-play-0001.mp4"
+          ],
+          "width": 1080,
+          "height": 1920
+        },
+        "downloadAddr": {
+          "urlList": [
+            "https://v16-webapp.example/video/tos/watermark-synthetic-download-0001.mp4"
+          ],
+          "width": 1080,
+          "height": 1920
+        },
+        "bitrateInfo": [
+          {
+            "Bitrate": 2500000,
+            "PlayAddr": {
+              "UrlList": [
+                "https://v16-webapp.example/video/tos/synthetic-1080-0001.mp4",
+                "https://v19-webapp.example/video/tos/synthetic-1080-mirror-0001.mp4"
+              ],
+              "Width": 1080,
+              "Height": 1920
+            }
+          },
+          {
+            "Bitrate": 1200000,
+            "PlayAddr": {
+              "UrlList": [
+                "https://v16-webapp.example/video/tos/playwm-synthetic-720-0001.mp4",
+                "https://v19-webapp.example/video/tos/synthetic-720-0001.mp4"
+              ],
+              "Width": 720,
+              "Height": 1280
+            }
+          }
+        ]
+      },
+      "music": {
+        "playUrl": {
+          "urlList": [
+            "https://v16-webapp.example/aweme/music/synthetic-music-0001.mp3"
+          ]
+        }
+      }
+    }
+  },
+  "msToken": "synthetic-fixture-msToken"
+}

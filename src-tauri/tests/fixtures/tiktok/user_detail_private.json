@@ -1,0 +1,14 @@
+{
+  "statusCode": 0,
+  "statusMsg": "success",
+  "userInfo": {
+    "user": {
+      "id": "7000000000000000099",
+      "secUid": "MS4wLjABAAAA_synthetic-sec-uid-0099",
+      "uniqueId": "synthetic.user.private",
+      "nickname": "私密账号示例作者",
+      "privateAccount": true,
+      "secret": false
+    }
+  }
+}

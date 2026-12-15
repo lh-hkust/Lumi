@@ -1,0 +1,51 @@
+{
+  "statusCode": 0,
+  "statusMsg": "success",
+  "hasMore": false,
+  "cursor": 21,
+  "itemList": [
+    {
+      "id": "7350000000000000201",
+      "desc": "作者作品列表第二页：收尾视频",
+      "createTime": 1730200800,
+      "author": {
+        "id": "7000000000000000001",
+        "secUid": "MS4wLjABAAAA_synthetic-sec-uid-0001",
+        "uniqueId": "synthetic.user.01",
+        "nickname": "拾光示例作者",
+        "signature": "示例简介：合成数据，非真实账号",
+        "avatarLarger": {
+          "urlList": [
+            "https://p16-sign.example/aweme/avatar/synthetic-avatar-0001.jpeg"
+          ]
+        }
+      },
+      "video": {
+        "cover": {
+          "urlList": [
+            "https://p16-sign.example/aweme/video-cover/synthetic-cover-0201.jpeg"
+          ]
+        },
+        "originCover": {
+          "urlList": [
+            "https://p19-sign.example/aweme/video-cover/synthetic-origin-cover-0201.jpeg"
+          ]
+        },
+        "playAddr": {
+          "urlList": [
+            "https://v16-webapp.example/video/tos/synthetic-play-0201.mp4"
+          ],
+          "width": 720,
+          "height": 1280
+        }
+      },
+      "music": {
+        "playUrl": {
+          "urlList": [
+            "https://v16-webapp.example/aweme/music/synthetic-music-0201.mp3"
+          ]
+        }
+      }
+    }
+  ]
+}

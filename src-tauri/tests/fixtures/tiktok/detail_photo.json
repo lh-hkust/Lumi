@@ -1,0 +1,67 @@
+{
+  "statusCode": 0,
+  "statusMsg": "success",
+  "itemInfo": {
+    "itemStruct": {
+      "id": "7350000000000000005",
+      "desc": "示例图集：三张合成图片",
+      "createTime": 1730200500,
+      "author": {
+        "id": "7000000000000000005",
+        "secUid": "MS4wLjABAAAA_synthetic-sec-uid-0005",
+        "uniqueId": "synthetic.user.05",
+        "nickname": "示例图集作者",
+        "signature": "图集简介：合成数据",
+        "avatarLarger": {
+          "urlList": [
+            "https://p16-sign.example/aweme/avatar/synthetic-avatar-0005.jpeg"
+          ]
+        }
+      },
+      "video": {
+        "cover": {
+          "urlList": [
+            "https://p16-sign.example/aweme/video-cover/synthetic-cover-0005.jpeg"
+          ]
+        },
+        "originCover": {
+          "urlList": [
+            "https://p19-sign.example/aweme/video-cover/synthetic-origin-cover-0005.jpeg"
+          ]
+        }
+      },
+      "imagePost": {
+        "images": [
+          {
+            "imageURL": {
+              "urlList": [
+                "https://p16-sign.example/aweme/photo/synthetic-photo-1-0005.jpeg"
+              ]
+            }
+          },
+          {
+            "imageURL": {
+              "urlList": [
+                "https://p16-sign.example/aweme/photo/watermark-synthetic-photo-2-0005.jpeg"
+              ]
+            }
+          },
+          {
+            "imageURL": {
+              "urlList": [
+                "https://p19-sign.example/aweme/photo/synthetic-photo-3-0005.heic"
+              ]
+            }
+          }
+        ]
+      },
+      "music": {
+        "playUrl": {
+          "urlList": [
+            "https://v16-webapp.example/aweme/music/synthetic-music-0005.mp3"
+          ]
+        }
+      }
+    }
+  }
+}

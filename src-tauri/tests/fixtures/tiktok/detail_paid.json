@@ -1,0 +1,27 @@
+{
+  "statusCode": 0,
+  "statusMsg": "success",
+  "itemInfo": {
+    "itemStruct": {
+      "id": "7350000000000000003",
+      "desc": "示例付费作品（FR-DL-11-A1）",
+      "createTime": 1730200200,
+      "author": {
+        "id": "7000000000000000003",
+        "secUid": "MS4wLjABAAAA_synthetic-sec-uid-0003",
+        "uniqueId": "synthetic.user.03",
+        "nickname": "付费内容示例作者"
+      },
+      "chargeInfo": {
+        "isChargeContent": true
+      },
+      "video": {
+        "playAddr": {
+          "urlList": [
+            "https://v16-webapp.example/video/tos/synthetic-paid-0003.mp4"
+          ]
+        }
+      }
+    }
+  }
+}

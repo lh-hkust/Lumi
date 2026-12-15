@@ -556,6 +556,13 @@ fn init_engine_state(
     #[cfg(not(debug_assertions))]
     let douyin_adapter = crate::platform::douyin::DouyinAdapter::new();
     registry.register(Box::new(douyin_adapter));
+    // T 5.1 (FR-PL-02): the TikTok adapter — registered only when
+    // sign_config.toml carries its [tiktok] section; a missing section
+    // (an older shipped config) is a loud skip, never a brick: the
+    // error is logged and TikTok links answer `unsupported_link` while
+    // everything else runs unchanged (the caliber's rationale lives in
+    // `platform::tiktok::register`).
+    crate::platform::tiktok::register(&mut registry);
     // T 1.9's dev fixture lane (LUMICATCH_DEV_FIXTURES=1, debug builds
     // only): a second platform adapter plus a loopback media server
     // driving the real preview/download chains for the L4 screenshots —
