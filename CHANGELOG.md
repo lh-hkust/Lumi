@@ -4,7 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 本项目的所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased]
+## [1.3.0] - 2026-12-16
+
+Eighth milestone's platform release (M5 "platform expansion", v1.3.0): Xiaohongshu lands as the fourth platform by walking the new-platform on-rail's four steps with the honest wall-blocked face the on-rail directive anticipated for this platform — the URL table, the registration skeleton, the all-false capability declaration, and the signature wall pinned as the explicit standard error ship whole; the x-s/x-t signature family (the shield algorithm) is a new algorithm the milestone implements no part of, and the metadata face's fate is the reported Lead ruling (the stop-the-line outcome, never a self-implemented signature).
+
+第八个里程碑的平台版本（M5「平台扩展」，v1.3.0）：小红书作为第四个平台走完新平台接入轨四步，以接入轨指令为本平台预期的签名墙截停口径诚实落地——URL 表、注册骨架、全 false 能力声明、签名墙钉为显式标准错误全部交付；x-s/x-t 签名族（shield 算法）是本里程碑绝不实现的新算法，元数据面的命运是上报 Lead 的裁决（停线处置，绝不自研签名）。
 
 ### Added / 新增
 
