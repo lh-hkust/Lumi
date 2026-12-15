@@ -11,6 +11,7 @@
 | [架构总览](architecture.md) | 系统分几层、为什么是纯 Rust 单进程 |
 | [技术选型决策](tech-stack-decision.md) | 为什么选 Tauri v2 + 纯 Rust 而非 GPUI/Electron/Python sidecar |
 | [签名引擎设计](sign-engine-design.md) | 签名算法为什么用 Rust 重写、盐值为什么外部化 |
+| [视频号解密链路设计](channels-decryption-design.md) | 视频号的媒体地址从哪来、加密前缀怎么还原、为什么不用代理和第三方 API |
 | [数据模型与存储](data-model.md) | 为什么是 SQLite + Manifest + 文件系统三层 |
 | [设计系统与 UI 原则](design-principles.md) | 设计令牌层为什么这样分、视觉验证为什么必须 |
 
