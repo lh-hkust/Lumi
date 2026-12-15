@@ -4,7 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 本项目的所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased] / [未发布]
+## [1.0.0] - 2026-12-15
+
+Fifth milestone (M4 "productization", v1.0.0): the shell-level capabilities that make the collector a product — auto-update over dual channels, the portable edition, activation codes with offline verification, system notifications under the three-question constraint, the NSIS installer with its uninstall-data question, foreground-load adaptive shrink, library cleanup with cookies.txt import, tags and groups as a pure index, and the detail preview panel. Release-measured resource figures (installer size, idle/under-load memory, idle CPU, cold start, UI latency, frame rates) are archived in `phases/evidence/m4/t4-10-audit/`.
+
+第五个里程碑（M4「产品化」，v1.0.0）：产品级壳能力——双通道自动更新、便携版、离线验证的激活码、受三问约束的系统通知、带卸载数据询问的 NSIS 安装器、前台负载自适应收缩、收藏库清理与 cookies.txt 导入、纯索引的标签与分组、详情预览面板。发布实测的资源指标（安装包体积/空闲与下载中内存/空闲 CPU/冷启动/UI 时延/帧率）归档于 `phases/evidence/m4/t4-10-audit/`。
 
 ### Added / 新增
 
