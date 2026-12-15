@@ -26,6 +26,7 @@ pub mod douyin;
 pub mod kuaishou;
 pub mod tiktok;
 pub mod wechat;
+pub mod xiaohongshu;
 
 pub use contract::{
     AdapterError, AdapterSession, AuditPayload, AuthorId, AuthorMeta, AuthorProfile,

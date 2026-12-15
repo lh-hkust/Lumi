@@ -1,0 +1,14 @@
+{
+  "$comment": "FR-DL-01-A1 Xiaohongshu fixture (T 5.4): a synthetic share text carrying an xhslink.com short link, plus the resolution chain the offline mock answers with. '{{port}}' is substituted with the local mock server's port by the test. Two offline accommodations, neither of which recognition sees (it is host-based): the links are http:// (the mock speaks no TLS) and carry an explicit port (reqwest's DNS override only remaps the IP — a URL's own port always wins). A real share text looks the same over https and without a port. Ids are synthetic placeholders (fixtures README: no real credentials or captured data). The sampled real chain (2026-12-15): xhslink.com answered 307 to the www.xiaohongshu.com landing page — the mock answers 302, the same hop family (the expansion walk reads any 3xx Location uniformly).",
+  "share_text": "快看这篇笔记 http://xhslink.com:{{port}}/a/SynCode01/ 超实用",
+  "short_host": "xhslink.com",
+  "short_path": "/a/SynCode01/",
+  "redirect_chain": [
+    "http://xhslink.com:{{port}}/landing-a",
+    "http://www.xiaohongshu.com:{{port}}/discovery/item/65711e54000000000b01d3c3?xsec_token=SYNTHETIC-TOKEN&xsec_source=pc_feed"
+  ],
+  "expected": {
+    "kind": "single_work",
+    "work_id": "65711e54000000000b01d3c3"
+  }
+}

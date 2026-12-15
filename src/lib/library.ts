@@ -547,6 +547,7 @@ const PLATFORM_KEYS_PROD = {
   kuaishou: "library.browse.platform.kuaishou",
   tiktok: "library.browse.platform.tiktok",
   wechat: "library.browse.platform.wechat",
+  xiaohongshu: "library.browse.platform.xiaohongshu",
 } as const;
 
 /** The known platform codes → display-name locale keys (dev set, includes fixture). */
@@ -555,6 +556,7 @@ const PLATFORM_KEYS_DEV = {
   kuaishou: "library.browse.platform.kuaishou",
   tiktok: "library.browse.platform.tiktok",
   wechat: "library.browse.platform.wechat",
+  xiaohongshu: "library.browse.platform.xiaohongshu",
   fixture: "library.browse.platform.fixture",
 } as const;
 

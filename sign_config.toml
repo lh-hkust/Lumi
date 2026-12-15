@@ -37,3 +37,17 @@ app_name = "tiktok_web"
 # 其余平台不受影响），绝不静默使用默认参数——详见
 # src-tauri/src/platform/kuaishou/sign.rs 模块注释。
 web_did = "web_1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
+
+[xiaohongshu]
+# 小红书 web API（edith.xiaohongshu.com 接口族，T 5.4 使用）的平台参数。
+# 采样实证（2026-12-15）：该接口族被 x-s/x-t 请求签名（shield 家族）门禁
+# ——笔记详情接口无签名返回 406 {"code":-1,"success":false}，错误签名同答；
+# 列表接口对无签名请求 404 隐藏路由。x-s/x-t 是新算法家族，与抖音
+# a_bogus/X-Bogus 不同源，本里程碑不实现新签名算法——停下报 Lead 裁决，
+# 故本段无盐可装（无盐可装不是问题），也绝不自行实现签名。
+# web_id 是匿名请求携带的 webId 设备标识 Cookie 值（链路的匿名设备面，
+# 平台轮换后改此值即可，换参改配置无需重编译；签名裁决落地后其参数
+# 届时加入本段）。缺段行为：旧配置缺本段时小红书适配器不注册（启动
+# 日志响亮报错，其余平台不受影响），绝不静默使用默认参数——详见
+# src-tauri/src/platform/xiaohongshu/sign.rs 模块注释。
+web_id = "web1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c"

@@ -568,6 +568,13 @@ fn init_engine_state(
     // rationale lives in `platform::kuaishou::register`); the chain
     // itself sends no signature (the module's no-signing caliber).
     crate::platform::kuaishou::register(&mut registry);
+    // T 5.4 (FR-PL-02): the Xiaohongshu adapter — the same loud-skip
+    // caliber over its [xiaohongshu] section (the missing-section
+    // rationale lives in `platform::xiaohongshu::register`); the chain's
+    // metadata face is behind the sampled x-s/x-t signature wall, so the
+    // capability declaration stays all-false (the stop-the-line ruling
+    // lives in the module's docs).
+    crate::platform::xiaohongshu::register(&mut registry);
     // T 1.9's dev fixture lane (LUMICATCH_DEV_FIXTURES=1, debug builds
     // only): a second platform adapter plus a loopback media server
     // driving the real preview/download chains for the L4 screenshots —
