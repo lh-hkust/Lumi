@@ -318,6 +318,8 @@ git add -A
 
 ## 版本管理与发布
 
+> AI Agent 自主发布的触发判据（应发布 / 可发布 / 禁止发布三分法）、发布阶梯 L1–L6、发布证据表、中止与回退规则，见 [版本管理与发布流程](../explanation/release-process.md) 的「自主发布治理」章节——**默认不发布，举证责任在发布侧**，无证据 = 未发布。
+
 ### 语义化版本
 
 遵循 [SemVer](https://semver.org/) 规范：`MAJOR.MINOR.PATCH`
@@ -429,6 +431,8 @@ git add -A
 
 - 创建分支、提交代码、创建 PR
 - 生成的代码必须通过 `./scripts/check.sh`
+- 门禁全绿且发布证据表齐备时，按 [自主发布治理](../explanation/release-process.md) 的触发判据与发布阶梯 L1–L6 自主发布版本
+- 按 [依赖治理](../explanation/dependency-governance.md) 的分级规则（R1–R4）升级依赖，lock 文件与 manifest 同一提交
 
 ### 禁止
 
@@ -447,6 +451,10 @@ git add -A
 | 丢弃 squash 合并的完整性断言 | 只跑 check.sh 不证明分支内容全进了 main，见"合并策略"第 4 条 |
 | 以 `check.sh` 全绿作为修复证明 | check.sh 是最低门槛，不是充分条件；宣称修复必须绑定可复现证据（测试名/截图/命令输出），无证据=未修复 |
 | 中断的 agent 换人时不留现场快照 | 先 `git diff > 现场存档` 再交接，防止接手者误还原丢工作 |
+| 跳过发布阶梯 | 任一阶梯失败即中止，修复后从 L1 重跑全序列；无发布证据表 = 未发布（见「自主发布治理」） |
+| 静默放宽指标 | 发布判据必须可机械核对；无法核对的一律归入禁止发布，禁止口头放宽 |
+| lock 与 manifest 分离提交 | Cargo.lock 必须随 Cargo.toml 提交；pnpm-lock.yaml 与 package.json 同理（依赖治理 R1–R4 提交纪律） |
+| 未登记的 `#[allow(deprecated)]` | 豁免必须带注释理由并登记，见依赖治理 §4.2 豁免登记 |
 
 ---
 

@@ -22,6 +22,8 @@
 | 装好开发环境并跑通 | 教程：开发者环境搭建（待编写） |
 | 理解整体架构 | [原理：架构总览](explanation/architecture.md) |
 | 理解技术选型决策 | [原理：技术选型决策](explanation/tech-stack-decision.md) |
+| 理解版本管理与自主发布流程 | [原理：版本管理与发布流程](explanation/release-process.md) |
+| 理解依赖治理（三源检测与 R1–R4 分级） | [原理：依赖治理](explanation/dependency-governance.md) |
 | 理解签名引擎设计 | [原理：签名引擎设计](explanation/sign-engine-design.md) |
 | 理解激活码设计 | [原理：激活码设计](explanation/activation.md) |
 | 理解数据模型与三层存储 | [原理：数据模型与存储](explanation/data-model.md) |

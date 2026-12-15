@@ -42,6 +42,11 @@ The check chain is **8 steps** — every step must pass; any failure stops the c
   least: empty state, normal state, and one **hostile state** (missing DTO field /
   failed response). Fixture seed states (happy path) do not count as evidence.
 
+## Release & dependency red lines
+
+- No release without the full gate ladder (L1–L6) and its evidence table — trigger criteria and abort/rollback rules live in the 自主发布治理 chapter of [release-process.md](docs/explanation/release-process.md).
+- A lockfile travels with its manifest in the same commit; dependency upgrades follow the R1–R4 ladder of [dependency-governance.md](docs/explanation/dependency-governance.md).
+
 ## Design stance
 
 1. **极低资源消耗**
@@ -79,6 +84,7 @@ The check chain is **8 steps** — every step must pass; any failure stops the c
 | 日志规范 | [logging-standards.md](docs/explanation/logging-standards.md) |
 | 系统通知设计 | [notifications.md](docs/explanation/notifications.md) |
 | 版本管理与发布流程 | [release-process.md](docs/explanation/release-process.md) |
+| 依赖治理 | [dependency-governance.md](docs/explanation/dependency-governance.md) |
 | 缺陷审查方法论 | [audit-methodology.md](docs/explanation/audit-methodology.md) |
 | 贡献规范（人类） | [CONTRIBUTING.md](CONTRIBUTING.md) → [contributing.zh-CN.md](docs/contributing/contributing.zh-CN.md) |
 | 文档结构说明 | [docs/README.md](docs/README.md) |
