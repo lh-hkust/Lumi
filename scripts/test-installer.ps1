@@ -291,12 +291,43 @@ try {
         if ($launchAttempts -gt 0) {
             Write-Host ("    launch attempt did not reach a running main window (title '{0}', log written: {1}) - waiting {2}s, then retrying (attempt {3}/4)" -f $lastTitle, $lastLogWritten, (30 * $launchAttempts), $launchAttempts)
             Start-Sleep -Seconds (30 * $launchAttempts)
+            # L4 rounds 1/3/4 (2026-12-15, three full release-ladder rounds
+            # of evidence): the prior attempt's process can still be running
+            # when its window just missed the sample below. Stop THIS test's
+            # own prior instance - scoped to its PID, never by process name:
+            # a name-wide kill could take out another worker's transient
+            # instance on this shared machine (the preflight guard only
+            # guarantees the machine was process-free at the walk's START,
+            # not that it stays that way). The leftover own instance is
+            # exactly what aborted the uninstall guard below (the
+            # launch-retry self-defeat).
+            if ($app -and -not $app.HasExited) {
+                Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 2
+            }
         }
         $savedPath = $env:PATH
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
         $app = Start-Process -FilePath (Join-Path $InstallDir 'lumicatch.exe') -PassThru
         $env:PATH = $savedPath
-        Start-Sleep -Seconds 8
+        # L4 round 4 evidence: a single 8s sample races the webview's async
+        # readiness - the window title and the first flushed log bytes can
+        # land just past the sample (round 4 saw both good only moments
+        # after the sample missed, on a machine the webview demonstrably
+        # initializes on). Poll the condition for up to 30s, sampling every
+        # 2s; an error-dialog title fails fast into the retry ladder below.
+        $pollDeadline = (Get-Date).AddSeconds(30)
+        $lastTitle = ''
+        $lastLogWritten = $false
+        while (-not $app.HasExited -and (Get-Date) -lt $pollDeadline) {
+            $proc = Get-Process -Id $app.Id -ErrorAction SilentlyContinue
+            $lastTitle = if ($proc) { [string]$proc.MainWindowTitle } else { '' }
+            $logFiles = @(Get-ChildItem -Path (Join-Path $DataRoot 'logs') -Filter 'app-*.log' -ErrorAction SilentlyContinue)
+            $lastLogWritten = ($logFiles.Count -gt 0) -and (($logFiles | Measure-Object -Property Length -Sum).Sum -gt 0)
+            if ($lastTitle -match '错误|系统错误|Error') { break }
+            if (($lastTitle -eq '拾光 LumiCatch') -and $lastLogWritten) { break }
+            Start-Sleep -Seconds 2
+        }
         if ($app.HasExited) {
             if (@(Get-Process -Name lumicatch -ErrorAction SilentlyContinue).Count -gt 0) {
                 Write-Host '    SKIP  launch check - another lumicatch.exe appeared while the test ran (single-instance)'
