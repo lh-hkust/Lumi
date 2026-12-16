@@ -29,13 +29,13 @@ Split commands (each runnable alone):
 
 Prerequisites (checked up front; use build.ps1/dev.ps1 -Install to
 auto-install missing dependencies):
-    cargo  - Rust toolchain (this repo pins rustc 1.87; https://rustup.rs)
+    cargo  - Rust toolchain (this repo pins rustc 1.89; https://rustup.rs)
     pnpm   - frontend package manager (Corepack: `corepack enable`,
              or zero-install: `npx -y pnpm@10.28.2 <command>`)
     node   - required by pnpm and by the i18n gate script
     node_modules/             - frontend dependencies
     node_modules/.bin/tauri   - Tauri CLI (@tauri-apps/cli in devDependencies)
-    Rust toolchain 1.87.0     - verified via `rustup toolchain list` when rustup is present
+    Rust toolchain 1.89.0     - verified via `rustup toolchain list` when rustup is present
 #>
 [CmdletBinding()]
 param()
@@ -76,7 +76,7 @@ function Step {
 
 Write-Host "==> [check] preflight"
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    Write-Host "    cargo not found. Install the Rust toolchain (rustup; this repo pins rustc 1.87) and retry."
+    Write-Host "    cargo not found. Install the Rust toolchain (rustup; this repo pins rustc 1.89) and retry."
     exit 1
 }
 if (-not (Get-Command pnpm -ErrorAction SilentlyContinue)) {
@@ -99,7 +99,7 @@ if (-not (Test-Path (Join-Path $RootDir 'node_modules\.bin\tauri.CMD'))) {
 if (Get-Command rustup -ErrorAction SilentlyContinue) {
     $toolchains = (rustup toolchain list 2>$null) -join "`n"
     if ($toolchains -notmatch '1\.87\.0') {
-        Write-Host "    Rust toolchain 1.87.0 not installed. Run 'rustup toolchain install 1.87.0' first."
+        Write-Host "    Rust toolchain 1.89.0 not installed. Run 'rustup toolchain install 1.89.0' first."
         exit 1
     }
 }
@@ -120,7 +120,7 @@ if (Get-Command rustc -ErrorAction SilentlyContinue) {
             Write-Host "    WARNING: dlltool not found on PATH. MinGW (gnu) builds need it."
             Write-Host "    If the build fails with 'dlltool not found', either:"
             Write-Host "      (1) Add MinGW bin/ to PATH"
-            Write-Host "      (2) Switch to MSVC: 'rustup default 1.87.0-x86_64-pc-windows-msvc'"
+            Write-Host "      (2) Switch to MSVC: 'rustup default 1.89.0-x86_64-pc-windows-msvc'"
             Write-Host "    Or run build.ps1 / dev.ps1 with -Install to auto-switch to MSVC."
         }
     } elseif ($HostTriple -match 'windows-msvc') {

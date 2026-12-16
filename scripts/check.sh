@@ -24,13 +24,13 @@
 #
 # Prerequisites (checked up front; use build.sh/dev.sh --install to
 # auto-install missing dependencies):
-#   cargo  — Rust toolchain (this repo pins rustc 1.87; https://rustup.rs)
+#   cargo  — Rust toolchain (this repo pins rustc 1.89; https://rustup.rs)
 #   pnpm   — frontend package manager (Corepack: `corepack enable`,
 #            or zero-install: `npx -y pnpm@10.28.2 <command>`)
 #   node   — required by pnpm and by the i18n gate script
 #   node_modules/            — frontend dependencies
 #   node_modules/.bin/tauri  — Tauri CLI (@tauri-apps/cli in devDependencies)
-#   Rust toolchain 1.87.0    — verified via `rustup toolchain list` when rustup is present
+#   Rust toolchain 1.89.0    — verified via `rustup toolchain list` when rustup is present
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -55,7 +55,7 @@ step() {
 
 echo "==> [check] preflight"
 if ! command -v cargo >/dev/null 2>&1; then
-  echo "    cargo not found. Install the Rust toolchain (rustup; this repo pins rustc 1.87) and retry." >&2
+  echo "    cargo not found. Install the Rust toolchain (rustup; this repo pins rustc 1.89) and retry." >&2
   exit 1
 fi
 if ! command -v pnpm >/dev/null 2>&1; then
@@ -76,8 +76,8 @@ if [ ! -x "${ROOT_DIR}/node_modules/.bin/tauri" ]; then
   exit 1
 fi
 if command -v rustup >/dev/null 2>&1; then
-  if ! rustup toolchain list 2>/dev/null | grep -q "1.87.0"; then
-    echo "    Rust toolchain 1.87.0 not installed. Run 'rustup toolchain install 1.87.0' first." >&2
+  if ! rustup toolchain list 2>/dev/null | grep -q "1.89.0"; then
+    echo "    Rust toolchain 1.89.0 not installed. Run 'rustup toolchain install 1.89.0' first." >&2
     exit 1
   fi
 fi
@@ -94,7 +94,7 @@ if command -v rustc >/dev/null 2>&1; then
       echo "    WARNING: dlltool not found on PATH. MinGW (gnu) builds need it." >&2
       echo "    If the build fails with 'dlltool not found', either:" >&2
       echo "      (1) Add MinGW bin/ to PATH" >&2
-      echo "      (2) Switch to MSVC: 'rustup default 1.87.0-x86_64-pc-windows-msvc'" >&2
+      echo "      (2) Switch to MSVC: 'rustup default 1.89.0-x86_64-pc-windows-msvc'" >&2
       echo "    Or run build.sh / dev.sh with --install to auto-switch to MSVC." >&2
     fi
   elif printf '%s' "$HOST_TRIPLE" | grep -qi "windows-msvc"; then

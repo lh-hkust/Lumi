@@ -11,7 +11,7 @@ powershell -ExecutionPolicy Bypass -File scripts/dev.ps1 [-Install]
 # (or from PowerShell: ./scripts/dev.ps1 [-Install])
 
   -Install  Auto-install missing dependencies (pnpm install +
-            rustup toolchain install 1.87.0) before launching dev.
+            rustup toolchain install 1.89.0) before launching dev.
 
 Split command (run from the repo root):
     pnpm tauri dev
@@ -20,7 +20,7 @@ Prerequisites (checked up front; use -Install to auto-install missing
 dependencies):
     node_modules/             - frontend dependencies (pnpm install)
     node_modules/.bin/tauri   - Tauri CLI (@tauri-apps/cli in devDependencies)
-    Rust toolchain 1.87.0     - this repo pins rustc 1.87; https://rustup.rs
+    Rust toolchain 1.89.0     - this repo pins rustc 1.89; https://rustup.rs
 
 The dev server binds http://localhost:1420 (not 127.0.0.1).
 #>
@@ -51,7 +51,7 @@ Write-Host "==> [dev] preflight"
 
 # cargo — always required
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
-    Write-Host "    cargo not found. Install the Rust toolchain (rustup; this repo pins rustc 1.87) and retry."
+    Write-Host "    cargo not found. Install the Rust toolchain (rustup; this repo pins rustc 1.89) and retry."
     exit 1
 }
 
@@ -84,12 +84,12 @@ if (-not (Test-Path (Join-Path $RootDir 'node_modules'))) {
     $NeedInstall = $true
 }
 
-# Rust toolchain 1.87.0 (only checked when rustup is present)
+# Rust toolchain 1.89.0 (only checked when rustup is present)
 $NeedToolchain = $false
 if (Get-Command rustup -ErrorAction SilentlyContinue) {
     $toolchains = (rustup toolchain list 2>$null) -join "`n"
     if ($toolchains -notmatch '1\.87\.0') {
-        Write-Host "    Rust toolchain 1.87.0 not installed. Run 'rustup toolchain install 1.87.0' first."
+        Write-Host "    Rust toolchain 1.89.0 not installed. Run 'rustup toolchain install 1.89.0' first."
         $NeedToolchain = $true
     }
 }
@@ -112,7 +112,7 @@ if (Get-Command rustc -ErrorAction SilentlyContinue) {
             Write-Host "    WARNING: dlltool not found on PATH. MinGW (gnu) builds need it."
             Write-Host "    If the build fails with 'dlltool not found', either:"
             Write-Host "      (1) Add MinGW bin/ to PATH"
-            Write-Host "      (2) Switch to MSVC: 'rustup default 1.87.0-x86_64-pc-windows-msvc'"
+            Write-Host "      (2) Switch to MSVC: 'rustup default 1.89.0-x86_64-pc-windows-msvc'"
             Write-Host "    Or run this script with -Install to auto-switch to MSVC."
             $NeedMSwitch = $true
         }
@@ -143,8 +143,8 @@ if ($NeedInstall -or $NeedToolchain -or $NeedMSwitch) {
             Pop-Location
         }
         if ($NeedToolchain) {
-            Write-Host "    -Install: running rustup toolchain install 1.87.0 …"
-            rustup toolchain install 1.87.0
+            Write-Host "    -Install: running rustup toolchain install 1.89.0 …"
+            rustup toolchain install 1.89.0
         }
         # Re-check tauri CLI after install
         if (-not (Test-Path (Join-Path $RootDir 'node_modules\.bin\tauri.CMD'))) {
@@ -153,8 +153,8 @@ if ($NeedInstall -or $NeedToolchain -or $NeedMSwitch) {
         }
         if ($NeedMSwitch) {
             Write-Host "    -Install: switching to MSVC toolchain (x86_64-pc-windows-msvc) …"
-            rustup toolchain install 1.87.0-x86_64-pc-windows-msvc
-            rustup default 1.87.0-x86_64-pc-windows-msvc
+            rustup toolchain install 1.89.0-x86_64-pc-windows-msvc
+            rustup default 1.89.0-x86_64-pc-windows-msvc
         }
     } else {
         # $NeedInstall / $NeedToolchain are hard requirements — exit.

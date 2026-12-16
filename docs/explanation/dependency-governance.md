@@ -101,14 +101,14 @@ warning: not updating lockfile due to dry run
 
 | 约束 | 权威文件 | 锁定含义 | 当前基线（示例） |
 |------|---------|---------|-----------------|
-| MSRV 工具链 | `rust-toolchain.toml` | rustc 版本天花板，一切 Rust 侧升级的先决条件 | 1.87.0 |
+| MSRV 工具链 | `rust-toolchain.toml` | rustc 版本天花板，一切 Rust 侧升级的先决条件 | 1.89.0 |
 | tauri 双侧对齐 | `package.json`（`@tauri-apps/api` ~2.11、`@tauri-apps/cli` ~2.11）+ `src-tauri/Cargo.toml`（`tauri` ~2.11） | npm 侧与 Rust 侧同一 major.minor——错配会让运行时弹版本错误覆盖层而非应用 | ~2.11 线（2.11.6 / 2.11.1 / 2.11.5） |
-| tauri 锁定 | `src-tauri/Cargo.toml` | 2.12+ 要求 rustc 1.90（> MSRV 1.87），不得跨线 | ~2.11 → 2.11.6 |
-| single-instance 锁定 | `src-tauri/Cargo.toml` | 2.5 线抬 MSRV 到 1.90，不得跨线 | ~2.4 → 2.4.5 |
-| rusqlite 锁定 | `src-tauri/Cargo.toml` | 0.41 抬 MSRV 越过 1.87 基线，不得跨线 | ~0.40 → 0.40.2 |
+| tauri 锁定 | `src-tauri/Cargo.toml` | 2.12+ 要求 rustc 1.90（> MSRV 1.89），不得跨线 | ~2.11 → 2.11.6 |
+| single-instance 锁定 | `src-tauri/Cargo.toml` | 2.5 线抬 MSRV 到 1.90（> MSRV 1.89），不得跨线 | ~2.4 → 2.4.5 |
+| rusqlite 锁定 | `src-tauri/Cargo.toml` | 旧边界 0.41 抬 MSRV 越过 1.87 基线；1.89 地板下 MSRV 感知解析器接受 0.43.0（全链验证过），锁定解除 | 0.43 → 0.43.0 |
 | 前端区间约束 | `package.json` 各 `semver` 区间 + `pnpm-lock.yaml` | 区间决定 R1（区内刷新）与 R3（跨区）的分界 | 见 package.json |
 
-补充：`Cargo.toml` 内每条 pin 都带注释理由（reqwest 的 no-provider 架构、rusqlite bundled、keyring 的 1.88 边界等）——动 pin 前先读注释，注释是决策记录的一部分。`Cargo.toml` 的 `rust-version = "1.77.2"` 是发布兼容下限（发布构建按此收敛），实际工具链约束取 `rust-toolchain.toml` 的 1.87——两个数字作用不同，勿混。
+补充：`Cargo.toml` 内每条 pin 都带注释理由（reqwest 的 no-provider 架构、rusqlite bundled、keyring 的 1.88 边界等）——动 pin 前先读注释，注释是决策记录的一部分。`Cargo.toml` 的 `rust-version` 是发布兼容下限与 cargo 解析的 MSRV 地板（1.89 工具链抬升时随抬到 1.89.0——MSRV 感知解析按它收敛，只抬工具链不动它则解析面纹丝不动），实际工具链约束取 `rust-toolchain.toml` 的 1.89——两个数字作用不同，勿混。
 
 ## 二、升级决策分级
 

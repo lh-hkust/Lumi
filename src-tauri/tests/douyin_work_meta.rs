@@ -360,7 +360,7 @@ fn record_and_answer(
     let matched = rules.iter().find(|rule| {
         rule.host == host
             && rule.path == path
-            && rule.query_contains.map_or(true, |(key, value)| {
+            && rule.query_contains.is_none_or(|(key, value)| {
                 form_urlencoded::parse(query.as_bytes())
                     .any(|(name, param)| name == key && param == value)
             })

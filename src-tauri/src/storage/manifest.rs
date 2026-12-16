@@ -516,8 +516,8 @@ mod tests {
         let (_tmp, manifest) = manifest_in("manifest-rebuild-repeat");
         let first = data_model_sample();
 
-        manifest.rebuild(&[first.clone()]).unwrap();
-        manifest.rebuild(&[first.clone()]).unwrap();
+        manifest.rebuild(std::slice::from_ref(&first)).unwrap();
+        manifest.rebuild(std::slice::from_ref(&first)).unwrap();
 
         let text = fs::read_to_string(manifest.path()).unwrap();
         assert_eq!(text, first.to_line());

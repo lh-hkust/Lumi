@@ -166,7 +166,7 @@ fn ipc_entry_detail_answers_the_entry_its_tags_and_groups_and_each_file() {
         platform: "douyin".to_owned(),
         work_id: "w0".to_owned(),
     };
-    tag_entries(&store, "灵感", &[key.clone()]).unwrap();
+    tag_entries(&store, "灵感", std::slice::from_ref(&key)).unwrap();
     let group = create_group(&store, "旅行合集").unwrap();
     add_entries_to_group(&store, group.id, &[key]).unwrap();
 

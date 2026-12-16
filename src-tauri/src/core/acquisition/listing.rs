@@ -718,7 +718,7 @@ async fn persist_watermark(
     // only rewrite on a strictly higher candidate (已下载作品的 max
     // publish_time never regresses). `map_or` spelling: the declared
     // MSRV (1.77.2) predates `Option::is_none_or`.
-    let advances = previous.map_or(true, |old| new > old);
+    let advances = previous.is_none_or(|old| new > old);
     if !advances {
         return;
     }

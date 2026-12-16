@@ -4,7 +4,7 @@ version = "1.3.0"
 description = "LumiCatch (拾光) — desktop collector for social platform works"
 authors = ["LumiCatch contributors"]
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.89.0"
 
 [lib]
 name = "lumicatch_lib"
@@ -32,8 +32,8 @@ tauri = { version = "~2.11", features = ["tray-icon"] }
 # Single-instance lock (T 0.2 / FR-SH-13): a second launch focuses the
 # existing main window and exits the new process. Rust-only plugin — no npm
 # counterpart is needed. Pinned to ~2.4: the 2.5 line raises MSRV to rustc
-# 1.90 (this toolchain is 1.87) while 2.4.5 requires tauri ^2.10, which our
-# ~2.11 pin satisfies; move to ~2.5 together with the toolchain upgrade.
+# 1.90 (this toolchain is 1.89) while 2.4.5 requires tauri ^2.10, which our
+# ~2.11 pin satisfies; move to ~2.5 together with a 1.90 toolchain.
 tauri-plugin-single-instance = "~2.4"
 
 # Phase-4 plugins: declared but deliberately NOT registered in the builder
@@ -41,14 +41,16 @@ tauri-plugin-single-instance = "~2.4"
 # through a dedicated PR with a full `scripts/check.sh` run.
 #   - autostart / updater / notification / clipboard-manager → Phase 4
 # tray (T 0.4) is added by its own task.
-# Version floor note: the local toolchain is rustc 1.87, so the stack is
-# pinned to the newest minors whose MSRV is <= 1.87 (tauri 2.12+ needs
-# rustc 1.90). Revisit the pins together with a toolchain upgrade.
+# Version floor note: the local toolchain is rustc 1.89, so the stack is
+# pinned to the newest minors whose MSRV is <= 1.89 (tauri 2.12+ and
+# single-instance 2.5 still need rustc 1.90). Revisit those pins together
+# with a 1.90 toolchain.
 # T 0.3 storage: SQLite via rusqlite with the bundled feature, so the app
-# ships its own SQLite and never depends on a system library. The minor is
-# locked — upgrades go through a dedicated PR. 0.41 raises the MSRV past
-# this repo's rustc 1.87 baseline, hence ~0.40.
-rusqlite = { version = "~0.40", features = ["bundled"] }
+# ships its own SQLite and never depends on a system library. Upgrades go
+# through a dedicated PR (this one): the 1.89 floor lifts the old ~0.40
+# boundary (0.41 raised the MSRV past the 1.87 baseline); the MSRV-aware
+# resolver accepts 0.43.0 at floor 1.89 and the full chain verifies.
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 # T 1.3 + T 1.5 HTTP clients: the douyin short-link 302 expansion
 # (platform layer) and the storage-layer streaming downloader with
@@ -120,8 +122,8 @@ thiserror = "~2.0"
 
 # T 0.5 logging (FR-SH-10): tracing events plus a subscriber stack with
 # a reloadable EnvFilter. Minors are locked (~) per repo policy; the
-# stack's MSRVs (1.63+) sit well below this repo's rustc 1.87 /
-# rust-version 1.77.2 baseline.
+# stack's MSRVs (1.63+) sit well below this repo's rustc 1.89 /
+# rust-version 1.89.0 baseline.
 #   - "env-filter" enables EnvFilter (level routing + reload target);
 #   - "registry" enables the Registry the layers compose on;
 #     the reload module needs no extra feature.
@@ -139,7 +141,7 @@ regex = "~1.11"
 # PlatformAdapter trait dyn-compatible async methods, so the adapter
 # registry can hold `Box<dyn PlatformAdapter>` — the hand-written
 # boxed-future alternative is exactly what this macro emits. MSRV 1.56,
-# well below this repo's rustc 1.87 baseline; already in the dependency
+# well below this repo's rustc 1.89 baseline; already in the dependency
 # tree through tauri's plugins, so no new crates enter the lock.
 async-trait = "~0.1"
 
@@ -197,9 +199,9 @@ serde = { version = "~1", features = ["derive"] }
 # INV-ACC-02: every account record is independently encrypted with a key
 # derived (HKDF-SHA256) from a per-install master key stored in the OS
 # credential vault — Windows Credential Manager via the keyring crate.
-#   - keyring ~3.6: 4.x raises its MSRV to 1.88, above this repo's
-#     declared `rust-version = "1.77.2"` (the actual toolchain is
-#     rustc 1.87), hence the ~3.6 pin; "windows-native" turns on the
+#   - keyring ~3.6: the old MSRV reason (4.x needs 1.88, above the
+#     1.77.2 floor) is cleared by the 1.89 floor, but a major bump stays
+#     its own dedicated task — pinned until then; "windows-native" turns on the
 #     Windows Credential Manager store (M1's target platform — other
 #     platforms add their own native feature later).
 #   - aes-gcm / hkdf / sha2 (RustCrypto, MSRV ≤1.65): AES-256-GCM

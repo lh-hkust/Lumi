@@ -921,7 +921,7 @@ fn tagging_an_entry_the_library_does_not_have_is_refused_whole() {
     };
 
     // A stale key alone.
-    let error = tag_entries(&store, "灵感", &[stale.clone()]).unwrap_err();
+    let error = tag_entries(&store, "灵感", std::slice::from_ref(&stale)).unwrap_err();
     assert!(matches!(error, OrganizeError::EntryNotFound { .. }));
     assert_eq!(error.code(), "entry_not_found");
 

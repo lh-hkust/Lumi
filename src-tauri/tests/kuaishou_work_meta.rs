@@ -366,7 +366,7 @@ fn record_and_answer(
 
     let matched = rules.iter().find(|rule| {
         rule.operation == operation
-            && rule.variable.map_or(true, |(key, value)| {
+            && rule.variable.is_none_or(|(key, value)| {
                 variables.get(key).is_some_and(|recorded| recorded == value)
             })
     });
