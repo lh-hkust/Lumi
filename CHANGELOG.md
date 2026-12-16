@@ -4,7 +4,11 @@ All notable changes to this project are documented here. The format follows [Kee
 
 本项目的所有重要变更记录于此。格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本号遵循语义化版本。
 
-## [Unreleased]
+## [1.4.0] - 2026-12-16
+
+Ninth milestone release (M5 "platform expansion", v1.4.0): the WeChat Channels (视频号) adapter lands as the fifth platform on the new-platform on-rail's four steps, delivered as the **A arm only** — the finder-preview request face behind the generalToken gate, the TokenSource seam with no lane implemented (an explicit `login_expired` with zero HTTP), the all-false gated capability declaration (no token lane and no WeChat Channels account login face exist yet, so no capability bit is lit while the URL table stays), the `[wechat]` request-face config section, and the fixture-driven contract suites; the **B arm** (Isaac64 prefix decryption and the stream-transform contract evolution) stays unimplemented pending the user's sign-off, and the design document records the ruling. The release also carries the toolchain and dependency floor lift to Rust 1.89.0 (the user-directed R4 unlock) that landed after v1.3.0.
+
+第九个里程碑的平台版本（M5「平台扩展」，v1.4.0）：视频号作为第五个平台走完新平台接入轨四步，以 **A 臂（直链臂）** 落地——generalToken 门禁后的 finder-preview 请求面、留实现空位的 TokenSource 缝（显式 `login_expired`、零 HTTP）、全 false 门禁面能力声明（尚无 token lane 与视频号账号登录面，故不点亮任何能力位，URL 表保留）、`[wechat]` 请求面配置段与 fixture 驱动的契约套件；**B 臂**（Isaac64 前缀解密与流变换契约演进）待用户签核，本版不实现，设计文档已记录该裁决。本版同时携带 v1.3.0 之后合入的工具链与依赖地板抬升（Rust 1.89.0，用户拍板的 R4 解锁）。
 
 ### Added / 新增
 
