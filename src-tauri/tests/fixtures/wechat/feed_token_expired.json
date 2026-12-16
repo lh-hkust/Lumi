@@ -1,0 +1,6 @@
+{
+  "$comment": "T 5.6 fixture: the token-expired refusal answer (ASSUMPTION-03 - no reference pins the numeric family; the code below is a sampled placeholder the L5 smoke replaces). Synthetic values throughout.",
+  "errCode": 1001,
+  "errMsg": "general token expired (synthetic sample)",
+  "data": {}
+}

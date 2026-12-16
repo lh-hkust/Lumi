@@ -1,0 +1,36 @@
+{
+  "$comment": "T 5.6 fixture: an authorized single-work video answer over the finder-preview shortUri face (POST /finder-preview/api/feed/get_feed_info). Field names follow the reference family (data.feedInfo.* / data.authorInfo.*), every value is synthetic (fixtures README: no real identifiers, media URLs, or credentials). The top-level baseReq.generalToken key is NOT a real answer field - it is the deliberate synthetic sensitive key that pins the audit scrub (WorkMeta.raw_json must retain the body with the token redacted), the douyin msToken / kuaishou token device. The *CountFmt statistics are not contract fields - they ride the audit payload only.",
+  "errCode": 0,
+  "errMsg": "",
+  "baseReq": {
+    "generalToken": "synthetic-general-token-0001"
+  },
+  "data": {
+    "feedInfo": {
+      "shortUri": "synthetic0001",
+      "mediaType": 1,
+      "description": "示例视频：城市夜景延时摄影",
+      "coverUrl": "https://p-wechat.example/cover/synthetic-cover-0001.jpeg",
+      "publishedAt": 1730200000,
+      "h264VideoInfo": {
+        "videoUrl": "https://v-wechat.example/h264/synthetic-0001.mp4",
+        "videoWidth": 1080,
+        "videoHeight": 1920
+      },
+      "videoUrl": "https://v-wechat.example/base/synthetic-0001.mp4",
+      "h265VideoInfo": {
+        "videoUrl": "https://v-wechat.example/h265/synthetic-0001.mp4",
+        "videoWidth": 1080,
+        "videoHeight": 1920
+      },
+      "likeCountFmt": "1.2万",
+      "favCountFmt": "3456"
+    },
+    "authorInfo": {
+      "authorId": "syntheticauthor0001",
+      "nickname": "拾光示例作者",
+      "headImgUrl": "https://p-wechat.example/avatar/synthetic-avatar-0001.jpeg",
+      "signature": "示例作者简介"
+    }
+  }
+}

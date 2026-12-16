@@ -1,0 +1,16 @@
+{
+  "$comment": "T 5.6 fixture: the anonymous / token-less degraded answer - author card plus cover, no media address at all. It is the gate signal the degraded-answer classifier translates into LoginExpired, never a work. Synthetic values throughout.",
+  "errCode": 0,
+  "errMsg": "",
+  "data": {
+    "feedInfo": {
+      "shortUri": "synthetic0007",
+      "coverUrl": "https://p-wechat.example/cover/synthetic-cover-0007.jpeg"
+    },
+    "authorInfo": {
+      "authorId": "syntheticauthor0007",
+      "nickname": "拾光示例作者",
+      "headImgUrl": "https://p-wechat.example/avatar/synthetic-avatar-0007.jpeg"
+    }
+  }
+}

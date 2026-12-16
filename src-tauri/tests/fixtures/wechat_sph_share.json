@@ -1,0 +1,13 @@
+{
+  "$comment": "FR-DL-01-A1 fixture (T 5.6): a synthetic WeChat Channels share text carrying a sph short link, plus the resolution chain the offline mock answers with. '{{port}}' is substituted with the local mock server's port by the test. Offline accommodation: the links carry an explicit port (reqwest's DNS override only remaps the IP - a URL's own port always wins); they stay https:// because the mock backend serves TLS (the adapter's endpoints are https constants and the short-link expansion client speaks the URL's own scheme). Recognition is host-based, so neither changes what is being tested. The landing shape - a finder-preview long link - is ASSUMPTION-02 (no reference records the redirect). Ids are synthetic placeholders (fixtures README: no real credentials or captured data).",
+  "share_text": "看看这个视频 https://weixin.qq.com:{{port}}/sph/synthetic0001 复制此链接打开视频号",
+  "short_host": "weixin.qq.com",
+  "short_path": "/sph/synthetic0001",
+  "redirect_chain": [
+    "https://channels.weixin.qq.com:{{port}}/finder-preview/pages/sph?id=synthetic0001"
+  ],
+  "expected": {
+    "kind": "single_work",
+    "work_id": "synthetic0001"
+  }
+}

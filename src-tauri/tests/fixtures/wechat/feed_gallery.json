@@ -1,0 +1,29 @@
+{
+  "$comment": "T 5.6 fixture: an authorized gallery answer (mediaType 2 - the base videoUrl is empty), pinning the picInfo array order as the media positions and the bgmInfo.bgmUrl original-sound track. Synthetic values throughout.",
+  "errCode": 0,
+  "errMsg": "",
+  "data": {
+    "feedInfo": {
+      "shortUri": "synthetic0005",
+      "mediaType": 2,
+      "description": "示例图集：三张合成图片",
+      "coverUrl": "https://p-wechat.example/cover/synthetic-cover-0005.jpeg",
+      "publishedAt": 1730220000,
+      "videoUrl": "",
+      "picInfo": [
+        { "url": "https://p-wechat.example/gallery/synthetic-1-0005.jpeg" },
+        { "url": "https://p-wechat.example/gallery/synthetic-2-0005.jpeg" },
+        { "url": "https://p-wechat.example/gallery/synthetic-3-0005.jpeg" }
+      ],
+      "bgmInfo": {
+        "bgmUrl": "https://a-wechat.example/bgm/synthetic-0005.mp3",
+        "title": "示例原声"
+      }
+    },
+    "authorInfo": {
+      "authorId": "syntheticauthor0005",
+      "nickname": "拾光示例作者",
+      "headImgUrl": "https://p-wechat.example/avatar/synthetic-avatar-0005.jpeg"
+    }
+  }
+}

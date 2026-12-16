@@ -1,0 +1,20 @@
+{
+  "$comment": "T 5.6 fixture: a paid-content answer (ASSUMPTION-03 marker family - payInfo.needPay is sampled, not pinned). The compliance red line refuses it before any other reading of the answer. Synthetic values throughout.",
+  "errCode": 0,
+  "errMsg": "",
+  "data": {
+    "feedInfo": {
+      "shortUri": "synthetic0003",
+      "mediaType": 1,
+      "description": "示例付费内容",
+      "payInfo": {
+        "needPay": true
+      },
+      "videoUrl": "https://v-wechat.example/paid/synthetic-0003.mp4"
+    },
+    "authorInfo": {
+      "authorId": "syntheticauthor0003",
+      "nickname": "拾光示例作者"
+    }
+  }
+}

@@ -575,6 +575,15 @@ fn init_engine_state(
     // capability declaration stays all-false (the stop-the-line ruling
     // lives in the module's docs).
     crate::platform::xiaohongshu::register(&mut registry);
+    // T 5.6 (FR-PL-02): the WeChat Channels (视频号) adapter — the same
+    // loud-skip caliber over its [wechat] section (the missing-section
+    // rationale lives in `platform::wechat::register`); the finder-preview
+    // face signs nothing and its admission credential is
+    // `baseReq.generalToken` (no Cookie is ever sent to
+    // channels.weixin.qq.com), so the production registration carries the
+    // no-lane TokenSource and answers an explicit `login_expired` before
+    // any request — the seam's rationale lives in `platform::wechat::token`.
+    crate::platform::wechat::register(&mut registry);
     // T 1.9's dev fixture lane (LUMICATCH_DEV_FIXTURES=1, debug builds
     // only): a second platform adapter plus a loopback media server
     // driving the real preview/download chains for the L4 screenshots —

@@ -51,3 +51,22 @@ web_did = "web_1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d"
 # 日志响亮报错，其余平台不受影响），绝不静默使用默认参数——详见
 # src-tauri/src/platform/xiaohongshu/sign.rs 模块注释。
 web_id = "web1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c"
+
+[wechat]
+# 视频号 finder-preview 纯 HTTP 请求面（POST /finder-preview/api/feed/get_feed_info，
+# shortUri 面，T 5.6 使用）的平台参数。
+# 该面无签名（设计 §3.4：无 a_bogus/X-Bogus 对应物，_rid 只是客户端生成的请求
+# 标识、不参与任何摘要，准入凭据是 baseReq.generalToken）——无盐可装不是问题；
+# L5 采样若表明有签名需求，停下报 Lead 裁决，绝不自行实现。
+# 准入凭据 generalToken 不在本段：它的来源被 TokenSource 缝隔离
+# （platform/wechat/token.rs），本里程碑不实现任何 lane。
+# feed_page_url 是 _pageUrl 查询参数与 Referer 的同源页面上下文；四个整数是
+# Referer 携带的场景参数——平台改版漂移后改此文件即可（换参改配置无需重编译）。
+# 缺段行为：旧配置缺本段时视频号适配器不注册（启动日志响亮报错，其余平台不受
+# 影响），绝不静默使用默认参数——详见 src-tauri/src/platform/wechat/config.rs
+# 模块注释。本段只装请求面参数：A 臂（直链臂）不解密，故不预置任何解密配置键。
+feed_page_url = "https://channels.weixin.qq.com/finder-preview/pages/feed"
+entry_card_type = 48
+comment_scene = 39
+appid = 0
+entry_scene = 0

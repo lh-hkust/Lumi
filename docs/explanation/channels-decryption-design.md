@@ -91,7 +91,7 @@ raw 拒绝面 → [`AdapterError`](../../src-tauri/src/platform/contract.rs) 标
 
 | 观测 | 翻译 | 说明 |
 |---|---|---|
-| 无登录态调 `fetch_work_meta` | `LoginExpired`（前置拒绝） | `requires_login_for` 含 `SingleWork`（§6）——登录数据没有匿名形态可试 |
+| 无登录态调 `fetch_work_meta` | `LoginExpired`（前置拒绝） | 适配器自身的前置门禁（能力声明为全 false 门禁面，见 §6）——无会话即无 lane 可产出 token，登录数据没有匿名形态可试 |
 | 匿名/空 token 的降级应答（只有作者卡） | `LoginExpired` | 降级面即门禁信号（douyin `is_login_required` 分类器先例） |
 | token 失效的拒绝应答 | `LoginExpired` | 拒绝面具体形状未钉死（ASSUMPTION-03），先按参考实现的错误阶段归类 |
 | HTTP 429 / 限流 | `RateLimited`（带 `retry_after` 若平台给出） | ERR-01 自动退避 |
@@ -99,6 +99,8 @@ raw 拒绝面 → [`AdapterError`](../../src-tauri/src/platform/contract.rs) 标
 | 传输失败 | `Network` | 唯一传输级可重试桶 |
 | 应答但不可用（非 JSON、空体、5xx） | `SignFailure` | **沿用 douyin list 链的语义拉伸**（「签名失败」桶作为 answered-but-unusable 的可重试桶，喂引擎等待-重试环）；视频号无签名却沿用此桶需 Lead 确认（§11 决策点 4） |
 | 付费/受限内容 | `PaidContent` / `DrmContent` | 本面付费信号字段未钉死（ASSUMPTION-03）；合规红线不因解密链存在而放松——检测到付费/DRM 标记即拒绝下载，解密计划绝不覆盖拒绝 |
+
+**已知残留（2026-12-16 裁决附带）**：管线不按能力声明拦截 `single_work`——J1 粘贴预览仍会调 `fetch_work_meta`；无 lane 时如实答 `login_expired`，但该错误的文案指向「重新登录」，而重登面仅抖音（视频号无账号登录面）。此残留随 token lane / 视频号账号登录面专项处置（§11 决策点 6），本版不自行绕过。
 
 ## 4. sign_config.toml `[wechat]` 段键位设计
 
@@ -181,18 +183,20 @@ A 案的种子回读合法性说明：`raw_json` 的「不可解读」约束面�
 
 ## 6. 能力声明预期（CapabilityFlags）
 
-按 API 采样面**如实**预估（能力声明不夸大——参考实现只钉死了单作品面；作者列表/点赞/收藏/关注没有任何公开面参考）：
+按 API 采样面**如实**预估（能力声明不夸大——参考实现只钉死了单作品面，但本版既无 token lane 也无视频号账号登录面，故连 `single_work` 也不点亮，见表后 2026-12-16 Lead 裁决；作者列表/点赞/收藏/关注没有任何公开面参考）：
 
 | `CapabilityFlags` 字段 | 预计口径 | 依据 |
 |---|---|---|
-| `supports_single_work` | `true` | sph 短链 / 预览长链 → `get_feed_info` 单作品应答 |
+| `supports_single_work` | `false` | URL 表保留：sph 短链 / 预览长链仍解析为 `single_work`（→ `get_feed_info` 单作品应答的链路已实现并有契约测试）；但无 token lane（ASSUMPTION-01）且无视频号账号登录面，采集在本版无法交付 → 不点亮（2026-12-16 Lead 裁决，见表后） |
 | `supports_author_posts` | `false` | 无参考钉死的公开作者作品列表面（该面是桌面客户端私有面，只在 MITM/注入路线出现） |
 | `supports_likes` / `supports_collections` | `false` | 同上 |
 | `supports_my_likes` / `supports_my_collections` / `supports_following_selection` | `false` | 同上 |
-| `requires_login_for` | `{SingleWork}` | 匿名面降级为作者卡 + 封面（无媒体地址/标题）——`single_work` 本身即登录门禁；管线无会话即拒绝，UI 给重登 CTA（契约语义） |
+| `requires_login_for` | `EMPTY` | 不点亮任何能力位，故无登录要求随行（未声明的 kind 无论有无登录都不会被提供）；匿名面降级为作者卡 + 封面的事实不变，但「无会话即拒绝」由适配器自身的前置门禁执行（§3.5），不再经由声明；点亮后的取值随 lane / 账号面专项重定 |
+
+**2026-12-16 Lead 裁决**（用户裁决 + 交叉审查 S1）：无 token lane（ASSUMPTION-01——`generalToken` 来源无参考钉死，生产路径恒 `login_expired` 且零 HTTP）+ 无视频号账号登录面（账号上下文 `src-tauri/src/account/**` 的登录面仅抖音，且属冻结核心上下文）⇒ **不点亮任何能力位**（`supports_single_work` 亦为 `false`，`requires_login_for = EMPTY`）。两项各自独立构成阻断：此时若声明 `single_work` 并附登录要求，等于许诺一个「登录后可用」却不存在的路径——重登 CTA 只会把用户引向抖音登录面（死路），违背「能力声明不夸大」。**URL 表保留**：身份半部不变、无需数据面，粘贴链接仍解析为精确目标，J1 预览如实答 `login_expired`（§3.5 已知残留）。**点亮前置** = ① token lane 定案（A 或 B lane）**且** ② 视频号账号登录面落地——② 落在冻结的 `account/**` 上下文，须用户显式豁免（§11 决策点 6）。
 
 - **UI 预期零改动**：`src/lib/library.ts` 的 `PLATFORM_KEYS`（`wechat: "library.browse.platform.wechat"`）与 `src/locales/{zh-CN,en-US}.json` 的 `library.browse.platform.wechat`（`视频号` / `Channels`）均已预置——`PlatformId::new("wechat")` 与 UI 键一致，无需任何前端改动。
-- **裁剪覆盖（复用既有通用套件，不新增前端测试）**：能力声明如何驱动 UI 选项裁剪由 `tests/platform_contract.rs` 的 `capability_declaration_drives_option_trimming`（通用裁剪断言——接入轨第三步字面引用的契约套件，lineage 见 §8.3）既有覆盖；wechat 侧只补 Rust 声明断言 `capabilities_declare_single_work_only`（§8.3）——两者合成即「少的能力自动消失」的反向验证，**不新增前端测试文件、不触碰 `src/**`**，与 §8.4 清单一致。
+- **裁剪覆盖（复用既有通用套件，不新增前端测试）**：能力声明如何驱动 UI 选项裁剪由 `tests/platform_contract.rs` 的 `capability_declaration_drives_option_trimming`（通用裁剪断言——接入轨第三步字面引用的契约套件，lineage 见 §8.3）既有覆盖；wechat 侧只补 Rust 声明断言 `capability_declaration_is_honest_about_the_gated_face`（§8.3；断言全 false 门禁面——原名 `capabilities_declare_single_work_only`，随 2026-12-16 裁决改名并改断言）——两者合成即「少的能力自动消失」的反向验证，**不新增前端测试文件、不触碰 `src/**`**，与 §8.4 清单一致。
 
 ## 7. fixture 契约集采样计划
 
@@ -240,7 +244,7 @@ fixture 说明的先例位置：根 `tests/fixtures/README.md`（目录结构图
 契约套件口径的 lineage：`tests/platform_contract.rs` 头注释（「passing it is on-rail step 3 (context map: 新平台接入轨)」）是接入轨第三步的字面引用套件。模式照 douyin 系列先例（`tests/douyin_work_meta.rs` / `douyin_url_parser.rs` 头注释即方法论：mock HTTP + reqwest DNS override + `no_proxy()` + 真实签名引擎——视频号无签名引擎，该槽位由 `_rid` 生成与解密变换承担）。场景 | 测试名 预填：
 
 - `tests/wechat_url_parser.rs`：`recognition_table_covers_the_link_shapes`；`sph_short_link_fixture_expands_to_target_within_one_second`；`short_link_error_modes_are_named_errors`；`short_link_redirect_loops_are_capped_with_a_named_error`；`short_link_transport_failures_are_retryable_network_errors`；`registry_routes_wrapped_share_text_to_the_wechat_adapter`。
-- `tests/wechat_work_meta.rs`：`single_work_video_prefers_h264_then_base_then_h265`；`gallery_normalizes_picinfo_positions_and_bgm_audio`；`missing_session_refuses_up_front_with_login_expired`；`anonymous_degraded_answer_maps_to_login_expired`；`expired_token_maps_to_login_expired`；`rate_limited_maps_with_retry_after`；`dead_link_maps_to_target_not_found`；`audit_scrubs_general_token_from_raw_json`；`capabilities_declare_single_work_only`。
+- `tests/wechat_work_meta.rs`：`single_work_video_prefers_h264_then_base_then_h265`；`gallery_normalizes_picinfo_positions_and_bgm_audio`；`missing_session_refuses_up_front_with_login_expired`；`anonymous_degraded_answer_maps_to_login_expired`；`expired_token_maps_to_login_expired`；`rate_limited_maps_with_retry_after`；`dead_link_maps_to_target_not_found`；`audit_scrubs_general_token_from_raw_json`；`capability_declaration_is_honest_about_the_gated_face`（断言全 false 门禁面；原名 `capabilities_declare_single_work_only`）。
 - `tests/wechat_decrypt.rs`：`keystream_matches_the_reference_vectors`（金标）；`prefix_window_applies_only_to_the_encrypted_prefix`；`file_shorter_than_the_window_transforms_fully`；`bytes_past_the_window_pass_through_unchanged`；`resumed_offset_inside_the_window_regenerates_the_keystream_from_the_seed`；（§5.3 第二段 B 臂专项时）`stream_transform_decrypts_the_mock_encrypted_prefix`。
 
 ### 8.4 第四步：核心零改动（diff 审查自查清单预填）
@@ -304,3 +308,4 @@ fixture 说明的先例位置：根 `tests/fixtures/README.md`（目录结构图
 3. **`SignFailure` 桶的语义拉伸**（§3.5）：视频号无签名，answered-but-unusable 沿用 douyin 的「签名失败」可重试桶是为喂同一重试环；确认或留待未来契约变体。
 4. **引擎侧地址时效通道**（§5.4 / §8.5-7）：下载失败重试是否重取元数据属引擎事实；若缺，属平台外规格缺口，由 Lead 决定引擎侧处置。
 5. **B 臂无键可取时的能力口径**（§5.1）：若 L5 证实加密地址无键，受影响的是能力声明取值（如实降级），不是绕过手段——届时按证据改 §6 表。
+6. **能力位点亮前置**（§6）：token lane 定案 + 视频号账号登录面；后者跨冻结核心上下文（`account/**`），须用户豁免。两项齐备前能力声明保持全 false（`supports_single_work` 亦为 `false`、`requires_login_for = EMPTY`），URL 表保留，J1 预览如实答 `login_expired`（§3.5 已知残留）。

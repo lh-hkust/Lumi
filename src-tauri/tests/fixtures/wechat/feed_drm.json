@@ -1,0 +1,18 @@
+{
+  "$comment": "T 5.6 fixture: a DRM-restricted answer (ASSUMPTION-03 marker family - drmProtected is sampled, not pinned). The compliance red line refuses it before any other reading of the answer. Synthetic values throughout.",
+  "errCode": 0,
+  "errMsg": "",
+  "data": {
+    "feedInfo": {
+      "shortUri": "synthetic0004",
+      "mediaType": 1,
+      "description": "示例受限内容",
+      "drmProtected": true,
+      "videoUrl": "https://v-wechat.example/drm/synthetic-0004.mp4"
+    },
+    "authorInfo": {
+      "authorId": "syntheticauthor0004",
+      "nickname": "拾光示例作者"
+    }
+  }
+}

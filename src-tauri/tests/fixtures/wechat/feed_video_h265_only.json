@@ -1,0 +1,24 @@
+{
+  "$comment": "T 5.6 fixture: the encoding-fallback arm - an authorized answer carrying only the h265 tier (no h264VideoInfo, no base videoUrl). Synthetic values throughout.",
+  "errCode": 0,
+  "errMsg": "",
+  "data": {
+    "feedInfo": {
+      "shortUri": "synthetic0002",
+      "mediaType": 1,
+      "description": "示例视频：仅 h265 档",
+      "coverUrl": "https://p-wechat.example/cover/synthetic-cover-0002.jpeg",
+      "publishedAt": 1730210000,
+      "h265VideoInfo": {
+        "videoUrl": "https://v-wechat.example/h265/synthetic-0002.mp4",
+        "videoWidth": 720,
+        "videoHeight": 1280
+      }
+    },
+    "authorInfo": {
+      "authorId": "syntheticauthor0002",
+      "nickname": "拾光示例作者",
+      "headImgUrl": "https://p-wechat.example/avatar/synthetic-avatar-0002.jpeg"
+    }
+  }
+}
