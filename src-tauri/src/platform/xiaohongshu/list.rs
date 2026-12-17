@@ -53,11 +53,13 @@
 //! page, so no cursor ever crosses a response. The cursor stays opaque
 //! to every context except this adapter (the shared contract rule).
 
-use super::meta::{cookie_face, sign_failure_str, translate_wall, web_answer};
+use super::bridge::{self, BridgedSend, XhsBridgeRoute};
+use super::meta::{cookie_face, sign_failure_str, translate_wall, web_answer, WebRoute};
 use super::sign::XiaohongshuSignConfig;
 use crate::platform::contract::{
     AdapterError, AdapterSession, ListRequest, PageBatch, PageCursor, TargetKind,
 };
+use std::sync::Arc;
 
 /// The web author-posts listing endpoint (ASSUMPTION ledger: the sampled
 /// hidden-from-unsigned face — a plain 404 to the anonymous request).
@@ -75,6 +77,7 @@ fn posts_url(user_id: &str, cursor: &str) -> String {
 /// blocks the listing face whole, so this lane has no `Ok` path at all.
 pub(crate) async fn list_page(
     client: &reqwest::Client,
+    bridge: &Arc<dyn bridge::PageBridge>,
     target: &ListRequest,
     cursor: Option<PageCursor>,
     session: Option<&AdapterSession>,
@@ -114,6 +117,28 @@ pub(crate) async fn list_page(
         .map(|cursor| cursor.as_str().to_owned())
         .unwrap_or_default();
     let url = posts_url(&user_id, &cursor);
+
+    // T 5.8 (design §4.6): the bridge route seam — routed before
+    // `web_answer`. NoBridge default → wall lane byte-identical.
+    let route = WebRoute::for_call(bridge, session);
+    if route.verdict(&url) == XhsBridgeRoute::Bridge {
+        let query = url
+            .split_once('?')
+            .map(|(_, q)| q.to_owned())
+            .unwrap_or_default();
+        match route.send_via_bridge(POSTS_ENDPOINT, None, &query).await {
+            BridgedSend::Delivered(response_body) => {
+                return Err(sign_failure_str(&format!(
+                    "the bridge delivered a body ({} bytes) but no happy-path schema exists yet",
+                    response_body.len()
+                )));
+            }
+            BridgedSend::Terminal(error) => return Err(error),
+            BridgedSend::Degrade => {
+                tracing::debug!("the page-bridge lane degraded; the wall lane answers");
+            }
+        }
+    }
 
     let answer = web_answer(
         client,

@@ -81,10 +81,14 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use super::bridge::{
+    self, xhs_bridge_route, BridgedSend, XhsBridgeRoute, XhsBridgeRouteFacts, XhsBridgeRouteInput,
+};
 use super::sign::XiaohongshuSignConfig;
 use super::url::DESKTOP_USER_AGENT;
 use super::PLATFORM;
 use crate::platform::contract::{AdapterError, AdapterSession, WorkId, WorkMeta};
+use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
 // Endpoints and constants (the ASSUMPTION ledger's request half)
@@ -205,6 +209,74 @@ fn request_headers() -> reqwest::header::HeaderMap {
 }
 
 // ---------------------------------------------------------------------------
+// The bridge route seam (T 5.8 — design §4.6)
+// ---------------------------------------------------------------------------
+
+/// The relative `/api/sns/web/v1/*` path of an endpoint constant — the
+/// form the bridge whitelist matches (P4).
+fn web_path_of(endpoint: &str) -> &str {
+    endpoint
+        .strip_prefix("https://edith.xiaohongshu.com")
+        .unwrap_or(endpoint)
+}
+
+/// One call's routing context (T 5.8, design §4.6): the bridge port plus
+/// the route facts the port answered for this call's session — gathered
+/// once per entry. With the default [`bridge::NoBridge`] port every fact
+/// is false and every verdict is a wall-lane verdict — the structural
+/// degrade.
+pub(crate) struct WebRoute {
+    bridge: Arc<dyn bridge::PageBridge>,
+    has_session: bool,
+    facts: XhsBridgeRouteFacts,
+}
+
+impl WebRoute {
+    /// Gathers the port's routing facts for one call's session.
+    pub(crate) fn for_call(
+        bridge: &Arc<dyn bridge::PageBridge>,
+        session: Option<&AdapterSession>,
+    ) -> Self {
+        Self {
+            bridge: Arc::clone(bridge),
+            has_session: session.is_some(),
+            facts: bridge.route_facts(session),
+        }
+    }
+
+    /// The pure routing verdict for one unsigned request (§4.6's data
+    /// half).
+    pub(crate) fn verdict(&self, endpoint: &str) -> XhsBridgeRoute {
+        xhs_bridge_route(&XhsBridgeRouteInput {
+            path: web_path_of(endpoint),
+            has_session: self.has_session,
+            bridge_available: self.facts.bridge_available,
+        })
+    }
+
+    /// The bridge lane's request construction + dispatch (§4.6): the
+    /// endpoint becomes a [`bridge::BridgeRequest`], validated, then sent
+    /// through the port. Both protocol refusals mean "do not bridge":
+    /// the whole request walks the wall lane.
+    pub(crate) async fn send_via_bridge(
+        &self,
+        endpoint: &str,
+        body: Option<String>,
+        query: &str,
+    ) -> BridgedSend {
+        let request = bridge::BridgeRequest::new(web_path_of(endpoint), query, body);
+        if let Err(refusal) = request.validate() {
+            tracing::debug!(
+                refusal = %refusal,
+                "the page-bridge refused the request; the wall lane answers"
+            );
+            return BridgedSend::Degrade;
+        }
+        bridge::send_bridged(self.bridge.as_ref(), &request).await
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
@@ -216,6 +288,7 @@ fn request_headers() -> reqwest::header::HeaderMap {
 /// declaration's own honest half).
 pub(crate) async fn fetch_work_meta(
     client: &reqwest::Client,
+    bridge: &Arc<dyn bridge::PageBridge>,
     work_id: &WorkId,
     session: Option<&AdapterSession>,
 ) -> Result<WorkMeta, AdapterError> {
@@ -231,6 +304,35 @@ pub(crate) async fn fetch_work_meta(
         "extra": { "note_body": true },
     })
     .to_string();
+
+    // T 5.8 (design §4.6): the bridge route seam — routed before
+    // `web_answer`, before any unsigned request leaves the adapter.
+    // NoBridge default → every verdict is a wall-lane verdict → the
+    // wall lane below runs byte-identical.
+    let route = WebRoute::for_call(bridge, session);
+    if route.verdict(FEED_ENDPOINT) == XhsBridgeRoute::Bridge {
+        match route
+            .send_via_bridge(FEED_ENDPOINT, Some(body.clone()), "")
+            .await
+        {
+            BridgedSend::Delivered(response_body) => {
+                // P17: the body is the answer — but the wall-blocked face
+                // pins no happy-path schema, so a delivered body is still
+                // SignFailure (the unsigned chain never sampled a shape
+                // it can normalize). This will change in T 5.11 when the
+                // normalize_detail chain lands.
+                return Err(sign_failure_str(&format!(
+                    "the bridge delivered a body ({} bytes) but no happy-path schema exists yet",
+                    response_body.len()
+                )));
+            }
+            BridgedSend::Terminal(error) => return Err(error),
+            BridgedSend::Degrade => {
+                tracing::debug!("the page-bridge lane degraded; the wall lane answers");
+            }
+        }
+    }
+
     let answer = web_answer(
         client,
         &cookies,

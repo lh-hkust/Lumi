@@ -79,11 +79,13 @@
 //! face belongs to `sign_config.toml` (the [`sign`] loader), never
 //! here.
 
+pub mod bridge;
 pub mod list;
 pub mod meta;
 pub mod sign;
 pub mod url;
 
+pub use bridge::{NoBridge, PageBridge};
 pub use sign::XiaohongshuSignConfig;
 pub use url::{recognize, RecognizedLink, UrlParser};
 
@@ -94,6 +96,7 @@ use crate::platform::contract::{
 use crate::platform::douyin::sign::error::SignError;
 use crate::platform::PlatformAdapter;
 use async_trait::async_trait;
+use std::sync::Arc;
 
 /// The Xiaohongshu platform id (UL #18) — the UI's pre-provisioned key
 /// (`PLATFORM_KEYS` / `library.browse.platform.xiaohongshu`).
@@ -106,6 +109,13 @@ pub struct XiaohongshuAdapter {
     capabilities: CapabilityFlags,
     parser: UrlParser,
     client: reqwest::Client,
+    /// T 5.8 (design §4.6): the page-bridge port. The default
+    /// [`bridge::NoBridge`] answers every routing fact "no bridge", so
+    /// every unsigned request walks the current wall lane,
+    /// byte-identical — the degrade is the structural default, and the
+    /// app-side registration keeps passing it until T 5.9/T 5.10 inject
+    /// the hidden-window client.
+    bridge: Arc<dyn bridge::PageBridge>,
 }
 
 impl XiaohongshuAdapter {
@@ -131,7 +141,17 @@ impl XiaohongshuAdapter {
             capabilities: capabilities(),
             parser: UrlParser::with_client(client.clone()),
             client,
+            bridge: Arc::new(bridge::NoBridge),
         }
+    }
+
+    /// T 5.8 (design §4.6): the optional page-bridge port — the adapter
+    /// only carries it. `None` (and the default) keeps
+    /// [`bridge::NoBridge`]: every routing fact answers false, every
+    /// request stays on the wall lane.
+    pub fn with_bridge(mut self, bridge: Option<Arc<dyn bridge::PageBridge>>) -> Self {
+        self.bridge = bridge.unwrap_or_else(|| Arc::new(bridge::NoBridge));
+        self
     }
 }
 
@@ -216,8 +236,10 @@ impl PlatformAdapter for XiaohongshuAdapter {
         session: Option<&AdapterSession>,
     ) -> Result<WorkMeta, AdapterError> {
         // The wall lane, the translation table, and the stop-the-line
-        // caliber live in the [`meta`] module doc.
-        meta::fetch_work_meta(&self.client, work_id, session).await
+        // caliber live in the [`meta`] module doc. The bridge route seam
+        // (T 5.8) runs before `web_answer` — NoBridge default keeps the
+        // wall lane byte-identical.
+        meta::fetch_work_meta(&self.client, &self.bridge, work_id, session).await
     }
 
     async fn list_page(
@@ -227,8 +249,10 @@ impl PlatformAdapter for XiaohongshuAdapter {
         session: Option<&AdapterSession>,
     ) -> Result<PageBatch, AdapterError> {
         // The route, the wall lane, and the translation live in the
-        // [`list`] module doc.
-        list::list_page(&self.client, target, cursor, session).await
+        // [`list`] module doc. The bridge route seam (T 5.8) runs before
+        // `web_answer` — NoBridge default keeps the wall lane
+        // byte-identical.
+        list::list_page(&self.client, &self.bridge, target, cursor, session).await
     }
 
     // probe_visibility: the trait's default (first page) is this
