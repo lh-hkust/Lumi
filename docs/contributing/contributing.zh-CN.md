@@ -284,6 +284,8 @@ main
 
 每一步输出 pass/fail 与耗时摘要，任一步失败即以非零退出码中止。拆分命令写在脚本头注释中，可单独执行。前端 lint（`pnpm lint`）已纳入链中第 5 步；格式检查（`pnpm format:check`）尚未纳入链中，提交前请自行执行。check.sh 全绿是最低门槛，不是修复证明——详见 [AGENTS.md](../../AGENTS.md) "Verification evidence" 小节。
 
+**低内存窗口（os error 1455）**：本机虚拟内存提交上限约 43 GB（页面文件约 11.5 GB）时，cargo 全并行编译/测试（约 12 个 rustc 并行 mmap 大体积 rlib）可能触发 `页面文件太小 (os error 1455)` 崩溃——已在 cargo test 与 cargo clippy 两次实测（progress-2026-12-17 审计 §三；v1.0.0 L1 attempt1）。检查链对 clippy / test / build 三个 cargo 步内置一次性自动降并行重试：失败输出含 `os error 1455` 指纹时自动以 `CARGO_BUILD_JOBS=2` 重跑一次并在输出标注；指纹不命中或重跑仍失败即按原判定中止。根治方式是调大页面文件（用户侧系统设置）。其余环境性失败（如杀毒软件瞬时文件锁 `os error 5`）**不做**自动重试：先按特征判读是否环境性（PermissionDenied 类、仅单次出现、集中在文件移动/创建类测试），失败输出存档（attempt 日志）后原样重跑；同一失败两次以上复现即按真实缺陷处理（登记台账并走缺陷流程）。
+
 ### 暂存规则
 
 ```bash

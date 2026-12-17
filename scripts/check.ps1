@@ -99,7 +99,7 @@ if (-not (Test-Path (Join-Path $RootDir 'node_modules\.bin\tauri.CMD'))) {
 }
 if (Get-Command rustup -ErrorAction SilentlyContinue) {
     $toolchains = (rustup toolchain list 2>$null) -join "`n"
-    if ($toolchains -notmatch '1\.87\.0') {
+    if ($toolchains -notmatch '1\.89\.0') {
         Write-Host "    Rust toolchain 1.89.0 not installed. Run 'rustup toolchain install 1.89.0' first."
         exit 1
     }
@@ -142,26 +142,65 @@ if (Get-Command rustc -ErrorAction SilentlyContinue) {
 }
 Write-Host "    ok"
 
+# --- low-memory window (os error 1455) single retry ---------------------
+# PowerShell twin of check.sh's cargo_step note: on that fingerprint
+# (locale-independent "os error 1455") a failed cargo step is retried
+# once with CARGO_BUILD_JOBS=2; never a third attempt; other failures
+# fail the step immediately.
+function Invoke-CargoStep {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$CargoArgs
+    )
+    $tmp = [System.IO.Path]::GetTempFileName()
+    # PS 5.1 trap: with $ErrorActionPreference = 'Stop' a native command's
+    # redirected stderr (2>&1) can surface as a terminating
+    # NativeCommandError — relax the preference around the redirected run.
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    Push-Location (Join-Path $RootDir 'src-tauri')
+    & cargo @CargoArgs 2>&1 | Tee-Object -FilePath $tmp
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    Pop-Location
+    if ($code -eq 0) {
+        Remove-Item -Path $tmp -ErrorAction SilentlyContinue
+        return
+    }
+    # Tee-Object wrote the file as UTF-16 (Out-File semantics); Select-String
+    # is BOM-aware, so the ASCII fingerprint still matches.
+    $hit = Select-String -Path $tmp -Pattern 'os error 1455' -Quiet
+    Remove-Item -Path $tmp -ErrorAction SilentlyContinue
+    if ($hit -and $env:CARGO_BUILD_JOBS -notmatch '^[0-2]$') {
+        Write-Host "    note: os error 1455 (page file too small) - retrying once with CARGO_BUILD_JOBS=2"
+        Push-Location (Join-Path $RootDir 'src-tauri')
+        $prevJobs = $env:CARGO_BUILD_JOBS
+        $env:CARGO_BUILD_JOBS = '2'
+        try {
+            & cargo @CargoArgs
+        } finally {
+            if ($null -ne $prevJobs) { $env:CARGO_BUILD_JOBS = $prevJobs }
+            else { Remove-Item Env:\CARGO_BUILD_JOBS -ErrorAction SilentlyContinue }
+            Pop-Location
+        }
+        return
+    }
+    if ($hit) {
+        Write-Host "    note: os error 1455 with CARGO_BUILD_JOBS already <= 2 - not retrying"
+    }
+    # Non-zero code propagates via $LASTEXITCODE (the Step function's
+    # existing contract): the last native command in this function was
+    # cargo itself.
+}
+
 $runFmt = {
     Push-Location (Join-Path $RootDir 'src-tauri')
     cargo fmt --check
     Pop-Location
 }
-$runClippy = {
-    Push-Location (Join-Path $RootDir 'src-tauri')
-    cargo clippy --all-targets -- -D warnings
-    Pop-Location
-}
-$runTest = {
-    Push-Location (Join-Path $RootDir 'src-tauri')
-    cargo test
-    Pop-Location
-}
-$runBuild = {
-    Push-Location (Join-Path $RootDir 'src-tauri')
-    cargo build
-    Pop-Location
-}
+$runClippy = { Invoke-CargoStep @('clippy', '--all-targets', '--', '-D', 'warnings') }
+$runTest   = { Invoke-CargoStep @('test') }
+$runBuild  = { Invoke-CargoStep @('build') }
 $runLint = {
     Push-Location $RootDir
     pnpm lint

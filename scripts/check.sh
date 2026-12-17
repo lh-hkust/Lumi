@@ -118,10 +118,55 @@ if command -v rustc >/dev/null 2>&1; then
 fi
 echo "    ok"
 
+# --- low-memory window (os error 1455) single retry --------------------
+# Observed twice on this repo: too many parallel rustc processes mmap-ing
+# large rlibs exceed the host's commit limit (~43 GB with an ~11.5 GB page
+# file here) — on cargo test (progress-2026-12-17 audit §三) and on
+# clippy during the v1.0.0 L1 walk (EV/releases/v1.0.0
+# v1.0.0-l1-check.attempt1.log). The recorded practice is a
+# CARGO_BUILD_JOBS=2 rerun (EV/m5 gate logs). Here that retry is
+# automated: when a cargo step fails AND its output carries the
+# locale-independent fingerprint "os error 1455", the step is retried
+# ONCE with CARGO_BUILD_JOBS=2 (no retry when it is already set to <= 2;
+# never a third attempt). Any other failure fails the step immediately.
+# Enlarging the page file (user-side system setting) removes the need.
+cargo_step() {
+  # cargo_step <cargo-args...> — cargo with one 1455-fingerprint retry.
+  local tmp status
+  tmp="$(mktemp)"
+  set +e
+  (cd "${ROOT_DIR}/src-tauri" && cargo "$@") 2>&1 | tee "${tmp}"
+  status="${PIPESTATUS[0]}"
+  set -e
+  if [ "${status}" -eq 0 ]; then
+    rm -f "${tmp}"
+    return 0
+  fi
+  if grep -q "os error 1455" "${tmp}"; then
+    rm -f "${tmp}"
+    case "${CARGO_BUILD_JOBS:-}" in
+      '0'|'1'|'2')
+        echo "    note: os error 1455 with CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} already <= 2 — not retrying"
+        return "${status}"
+        ;;
+      *)
+        echo "    note: os error 1455 (page file too small) — retrying once with CARGO_BUILD_JOBS=2"
+        (
+          export CARGO_BUILD_JOBS=2
+          cd "${ROOT_DIR}/src-tauri" && cargo "$@"
+        )
+        return $?
+        ;;
+    esac
+  fi
+  rm -f "${tmp}"
+  return "${status}"
+}
+
 run_fmt() { (cd "${ROOT_DIR}/src-tauri" && cargo fmt --check); }
-run_clippy() { (cd "${ROOT_DIR}/src-tauri" && cargo clippy --all-targets -- -D warnings); }
-run_test() { (cd "${ROOT_DIR}/src-tauri" && cargo test); }
-run_build() { (cd "${ROOT_DIR}/src-tauri" && cargo build); }
+run_clippy() { cargo_step clippy --all-targets -- -D warnings; }
+run_test() { cargo_step test; }
+run_build() { cargo_step build; }
 run_lint() { (cd "${ROOT_DIR}" && pnpm lint); }
 run_web() { (cd "${ROOT_DIR}" && pnpm build); }
 run_vitest() { (cd "${ROOT_DIR}" && pnpm test); }
