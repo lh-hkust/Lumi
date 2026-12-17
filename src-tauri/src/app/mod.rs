@@ -595,7 +595,35 @@ fn init_engine_state(
     // metadata face is behind the sampled x-s/x-t signature wall, so the
     // capability declaration stays all-false (the stop-the-line ruling
     // lives in the module's docs).
-    crate::platform::xiaohongshu::register(&mut registry);
+    //
+    // T 5.9: the mock bridge lane (`LUMICATCH_XHS_MOCK_BRIDGE=1`, debug
+    // builds only — distinct from douyin's `LUMICATCH_MOCK_BRIDGE`):
+    // serves the mock bridge page on loopback and injects the bridge
+    // window client. The default lane keeps NoBridge: every routing fact
+    // false, every request stays on the wall lane — byte-identical
+    // (design §5.3: the default lane keeps NoBridge until the PoC gate).
+    #[cfg(debug_assertions)]
+    let xiaohongshu_adapter = if std::env::var("LUMICATCH_XHS_MOCK_BRIDGE").ok().as_deref()
+        == Some("1")
+    {
+        let url = crate::platform::xiaohongshu::bridge::mock::start_mock_bridge_page()
+            .expect("the mock bridge page serves (LUMICATCH_XHS_MOCK_BRIDGE=1)");
+        std::env::set_var("LUMICATCH_XHS_BRIDGE_URL", url.as_str());
+        tracing::info!(%url, "XHS mock bridge page served (LUMICATCH_XHS_MOCK_BRIDGE=1)");
+        let client =
+            crate::platform::xiaohongshu::bridge::window::XhsBridgeWindow::for_app(handle.clone());
+        let port: Arc<dyn crate::platform::xiaohongshu::bridge::PageBridge> = Arc::new(client);
+        crate::platform::xiaohongshu::XiaohongshuAdapter::new()
+            .expect("the xiaohongshu adapter builds")
+            .with_bridge(Some(port))
+    } else {
+        crate::platform::xiaohongshu::XiaohongshuAdapter::new()
+            .expect("the xiaohongshu adapter builds")
+    };
+    #[cfg(not(debug_assertions))]
+    let xiaohongshu_adapter = crate::platform::xiaohongshu::XiaohongshuAdapter::new()
+        .expect("the xiaohongshu adapter builds");
+    registry.register(Box::new(xiaohongshu_adapter));
     // T 5.6 (FR-PL-02): the WeChat Channels (视频号) adapter — the same
     // loud-skip caliber over its [wechat] section (the missing-section
     // rationale lives in `platform::wechat::register`); the finder-preview

@@ -54,10 +54,12 @@
 //! | X8 | Non-object/non-JSON body | `SignFailure` (BadResponse) | Mirror P12 |
 
 pub mod error;
+pub mod mock;
 pub mod numbers;
 pub mod port;
 pub mod request;
 pub mod retry;
+pub mod window;
 
 pub use error::BridgeError;
 pub use numbers::normalize_body;

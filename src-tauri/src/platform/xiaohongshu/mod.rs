@@ -85,10 +85,6 @@ pub mod meta;
 pub mod sign;
 pub mod url;
 
-pub use bridge::{NoBridge, PageBridge};
-pub use sign::XiaohongshuSignConfig;
-pub use url::{recognize, RecognizedLink, UrlParser};
-
 use crate::platform::contract::{
     AdapterError, AdapterSession, CapabilityFlags, ListRequest, PageBatch, PageCursor,
     ParsedTarget, PlatformId, TargetKindFlags, WorkId, WorkMeta,
@@ -96,7 +92,10 @@ use crate::platform::contract::{
 use crate::platform::douyin::sign::error::SignError;
 use crate::platform::PlatformAdapter;
 use async_trait::async_trait;
+pub use bridge::{NoBridge, PageBridge};
+pub use sign::XiaohongshuSignConfig;
 use std::sync::Arc;
+pub use url::{recognize, RecognizedLink, UrlParser};
 
 /// The Xiaohongshu platform id (UL #18) — the UI's pre-provisioned key
 /// (`PLATFORM_KEYS` / `library.browse.platform.xiaohongshu`).
