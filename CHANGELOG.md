@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Security / 安全
+
+- **Main-window Content-Security-Policy / 主窗口内容安全策略**（T D-07, r3.md:32 决策点 b）：`tauri.conf.json` 的 `app.security.csp` 从 `null` 改为一条生产级白名单策略：`default-src 'self'` 兜底；`script-src 'self'`（不含 `unsafe-eval`——桥窗的 eval 在独立 webview 中运行远程页面，不受主窗口 CSP 约束）；`style-src 'self' 'unsafe-inline'`（React/Tailwind 内联样式所需）；`img-src 'self' data: blob:`；`media-src 'self' http://library-media.localhost`（FR-LB-12-A1 的库内视频 scheme）；`connect-src 'self' ipc: http://ipc.localhost`（Tauri IPC）；`font-src 'self' data:`；`object-src 'none'`；`frame-src 'none'`；`base-uri 'self'`。开发模式下 Tauri 自动将 `localhost:1420` 注入相关指令，无需手动放宽。裁决：补条——此前 `csp: null` 意味着主窗口完全没有 CSP 保护；若渲染层存在脚本注入缺陷，远程子框架可探测库内视频路径。证据：`phases/evidence/ux-r3/d-07-csp-and-labels/`。Tests: 9 vitest (`src/lib/security-csp.test.ts`)。
+
+### Spec / 规格
+
+- **FR-LB-12 acceptance labels revised / FR-LB-12 验收标签修订**（T D-07, r3.md:31 决策点 a）：`feature-spec/library.md` FR-LB-12 节的 A1/A2/A3/N1 四个验收场景原标为 [自动]，但每个场景都有一部分只能在实况运行中验证（视频真的能解码播放与拖动、图片真的显示、对账入口真的打开对话框、端到端面板就绪耗时）。修订为每场景拆标 [自动]（自动测试钉住的部分）+ [实况]（只能实况验证的部分），与 `u17b-h1-evidence.md` §四 的分开标注一致。实现侧无需改动——实现方已在证据文档中把两类证据分开标注，偏差仅在规格标签。裁决：修订规格标签。
+
 ### Fixed
 
 - **M2 five minor UI polish items + shell i18n / M2 五项 minor UI 打磨 + 壳层 i18n**（TODO-B2-03 + B1-03 partial）：① 防拖 max-wait（ENTRY_REFRESH_MAX_WAIT_MS = 2000）；② 深滚动刷新跳动（ScrollAnchor 保留滚动位置）；③ J6 禁用按钮视觉（opacity-40 + saturate-50）；④ collect 文案清扫（归档/archive 动词）；⑤ i18n 畸形键身份桩（parseMissingKeyHandler 返回 [key] 占位符）；壳层 i18n（languageChanged 更新 documentElement.lang + document.title）。Tests: 14 vitest。
