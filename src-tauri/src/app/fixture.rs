@@ -20,7 +20,9 @@
 //! # Activation
 //!
 //! Debug builds only (`#[cfg(debug_assertions)]` — release builds never
-//! compile this), and even then only with `LUMICATCH_DEV_FIXTURES=1`:
+//! compile this), or release-profile builds with the `bench-fixture`
+//! cargo feature (TODO-D-04's measurement-only bench lane — never in
+//! shipping binaries), and even then only with `LUMICATCH_DEV_FIXTURES=1`:
 //! a normal dev build keeps the douyin-only registry. The lane lives in
 //! the app wiring (`app/**`) — `platform/douyin` is untouched.
 //!
@@ -205,9 +207,11 @@ impl FixtureAdapter {
     }
 }
 
-/// Whether the fixture lane is on: debug builds + the env flag.
+/// Whether the fixture lane is on: debug builds (or bench-fixture
+/// feature) + the env flag.
 pub fn enabled() -> bool {
-    cfg!(debug_assertions) && std::env::var("LUMICATCH_DEV_FIXTURES").ok().as_deref() == Some("1")
+    (cfg!(debug_assertions) || cfg!(feature = "bench-fixture"))
+        && std::env::var("LUMICATCH_DEV_FIXTURES").ok().as_deref() == Some("1")
 }
 
 /// The link table's standard video sample link (`/video/demo`, T U.6 /
@@ -215,7 +219,8 @@ pub fn enabled() -> bool {
 /// paste button (dev walkthroughs) fills the smart bar with it so the
 /// first run walks the whole J1 journey offline. `None` on every other
 /// lane (production, plain dev): the caller keeps its default form.
-/// Dev-only by module: release builds never compile this fn.
+/// Dev/bench-only by module: shipping release builds never compile this
+/// fn.
 pub fn sample_video_link() -> Option<String> {
     if !enabled() {
         return None;
@@ -1604,10 +1609,11 @@ mod tests {
 
     /// T U.6 (U6S-A3): the sample link follows the fixture lane env —
     /// `LUMICATCH_DEV_FIXTURES=1` answers the link table's standard
-    /// video link, no env answers None (the `cfg!(debug_assertions)` half
-    /// of `enabled()` is true in the test profile by definition, and the
-    /// release half is the `#[cfg(debug_assertions)]` compilation gate:
-    /// release builds compile neither this module nor the command).
+    /// video link, no env answers None (the `cfg!(debug_assertions)`
+    /// half of `enabled()` is true in the test profile by definition,
+    /// and the compilation gate is `#[cfg(any(debug_assertions, feature
+    /// = "bench-fixture"))]`: shipping release builds compile neither
+    /// this module nor the command).
     #[test]
     fn sample_video_link_follows_the_fixture_lane_env() {
         let _guard = FixtureEnvGuard;

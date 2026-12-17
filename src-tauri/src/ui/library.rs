@@ -85,9 +85,9 @@ pub async fn library_facets<R: tauri::Runtime>(
 /// `Some` only on the dev fixture lane (`LUMICATCH_DEV_FIXTURES=1`);
 /// `None` everywhere else, and release builds never register (nor
 /// compile) this command — the `dev_inject_smart_bar_url` precedent's
-/// `#[cfg(debug_assertions)]` pattern. Thin forwarding only: the lane
-/// gate and the link live in [`crate::app::fixture::sample_video_link`].
-#[cfg(debug_assertions)]
+/// cfg pattern. Thin forwarding only: the lane gate and the link live
+/// in [`crate::app::fixture::sample_video_link`].
+#[cfg(any(debug_assertions, feature = "bench-fixture"))]
 #[tauri::command]
 pub fn sample_collect_link() -> Option<String> {
     crate::app::fixture::sample_video_link()

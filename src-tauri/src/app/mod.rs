@@ -14,7 +14,7 @@ pub mod activation;
 pub mod autostart;
 pub mod clipboard;
 pub mod data_dir;
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "bench-fixture"))]
 pub mod fixture;
 pub mod load_shrink;
 pub mod logging;
@@ -258,7 +258,7 @@ pub fn run() {
             crate::ui::library::library_facets,
             crate::ui::library::read_library_file,
             crate::ui::library::library_entry_detail,
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "bench-fixture"))]
             crate::ui::library::sample_collect_link,
             crate::ui::organize::list_library_tags,
             crate::ui::organize::list_library_groups,
@@ -606,10 +606,11 @@ fn init_engine_state(
     // any request — the seam's rationale lives in `platform::wechat::token`.
     crate::platform::wechat::register(&mut registry);
     // T 1.9's dev fixture lane (LUMICATCH_DEV_FIXTURES=1, debug builds
-    // only): a second platform adapter plus a loopback media server
-    // driving the real preview/download chains for the L4 screenshots —
-    // the platform-plugin extension point used exactly as designed.
-    #[cfg(debug_assertions)]
+    // or bench-fixture feature): a second platform adapter plus a
+    // loopback media server driving the real preview/download chains
+    // for the L4 screenshots — the platform-plugin extension point used
+    // exactly as designed.
+    #[cfg(any(debug_assertions, feature = "bench-fixture"))]
     if fixture::enabled() {
         let base = tauri::async_runtime::block_on(fixture::start_media_server());
         fixture::register(&mut registry, base.clone());
@@ -621,16 +622,16 @@ fn init_engine_state(
     // lane on): deterministic browse data for the L4 screenshots. Runs
     // synchronously here on purpose — setup completes before the webview
     // loads, so the first mount's query already sees the seeded library
-    // (no race for the screenshot drive). Dev-only; a no-op when the
-    // library already holds the requested count.
+    // (no race for the screenshot drive). Dev/bench-only; a no-op when
+    // the library already holds the requested count.
     //
     // T 3.9's dev restore seed (LUMICATCH_DEV_RESTORE_SEED=1): the J6
     // first-launch state instead — an empty library plus the old
     // machine's manifest/files/orphan at the root, staged before the
     // webview mounts so the empty browse and the welcome fork are
-    // exactly what the detection sees. Same dev-only lane; a no-op
-    // once the library or the manifest exists.
-    #[cfg(debug_assertions)]
+    // exactly what the detection sees. Same dev/bench-only lane; a
+    // no-op once the library or the manifest exists.
+    #[cfg(any(debug_assertions, feature = "bench-fixture"))]
     if fixture::enabled() {
         if let Ok(requested) = std::env::var("LUMICATCH_DEV_LIBRARY_SEED") {
             if let Ok(count) = requested.trim().parse::<usize>() {
@@ -739,7 +740,7 @@ fn init_engine_state(
     // seed must land BEFORE the scheduler starts (the scan is the
     // first evaluation pass; a seed after it would leave the past
     // projection until the next rescan tick).
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "bench-fixture"))]
     if fixture::enabled() {
         if let Ok(requested) = std::env::var("LUMICATCH_DEV_TASK_SEED") {
             if let Ok(count) = requested.trim().parse::<usize>() {
@@ -877,15 +878,15 @@ fn init_account_state(
             service.bindings = Arc::new(crate::core::acquisition::TaskAccountBindings::new(
                 Arc::clone(&tasks),
             ));
-            // T 3.1's dev fixture lane (debug builds,
+            // T 3.1's dev fixture lane (debug builds or bench-fixture,
             // LUMICATCH_DEV_FIXTURES=1): the seeded multi-account rows
             // and the mock binding source — the accounts page's L4
             // screenshots, including the A2 dialog's affected-task
-            // list. Dev-only; never a shipped path. The fixture
+            // list. Dev/bench-only; never a shipped path. The fixture
             // binding source overrides the real one so the seeded
             // accounts (which have no bound tasks) still show the
             // dialog's example list.
-            #[cfg(debug_assertions)]
+            #[cfg(any(debug_assertions, feature = "bench-fixture"))]
             if fixture::enabled() {
                 service.bindings = Arc::new(fixture::FixtureAccountBindings);
                 if let Ok(requested) = std::env::var("LUMICATCH_DEV_ACCOUNT_SEED") {

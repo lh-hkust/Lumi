@@ -23,6 +23,10 @@ dist/
 src-tauri/target/
 src-tauri/gen/
 
+# Tauri bench lane (TODO-D-04): measurement-only release-profile build
+# with bench-fixture feature — isolated from canonical target/release/
+src-tauri/target-bench/
+
 # Python (legacy, if any)
 __pycache__/
 *.pyc

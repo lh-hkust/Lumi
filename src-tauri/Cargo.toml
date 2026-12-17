@@ -14,6 +14,15 @@ name = "lumicatch_lib"
 # toolchain — re-add them together with mobile support.
 crate-type = ["rlib"]
 
+[features]
+# Measurement-only bench lane (TODO-D-04): compiles the dev fixture lane
+# (app/fixture.rs) into a release-profile build for RES-03/FLW-02 offline
+# measurement. DEFAULT OFF — never enabled by build.sh / tauri build / any
+# packaging path (check-artifact rule 3 asserts this). Bench binaries live
+# only under src-tauri/target-bench/ (rule 4); shipping binaries stay
+# byte-identical to the feature-less build.
+bench-fixture = []
+
 [build-dependencies]
 tauri-build = { version = "~2.6", features = [] }
 # Compiles the test-executable manifest (Common-Controls v6) in build.rs.
