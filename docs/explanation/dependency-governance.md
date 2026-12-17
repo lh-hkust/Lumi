@@ -1,8 +1,8 @@
 # 依赖治理
 
-**三源检测 + R1–R4 升级决策分级 + Agent 自主执行程序。**
+**三源检测 + 最小必要依赖 + 高危漏洞检测 + R1–R4 升级决策分级 + Agent 自主执行程序。**
 
-依赖治理回答一个问题：**本仓库的依赖现在健康吗？不健康时按什么规则升、升到什么线、怎么验证？** 规则固化自 CHANGELOG 的 DEP-B 先例（npm 区间内升级 / ESLint v10 deprecated 消警 / cargo MSRV 内升级 / 基线 lint 债务——见 [CHANGELOG.md](../../CHANGELOG.md) 的 DEP-B 条目），供任何 AI Agent（或人类）只读本文即可自主执行完整的依赖健康分析与升级决策，无需口头知识。
+依赖治理回答一个问题：**本仓库的依赖现在健康吗？不健康时按什么规则升、升到什么线、怎么验证？**（健康的三条腿：过时/EOL 状态[§一 三源]、必要且最小[§六]、无已知高危洞[§七]。）规则固化自 CHANGELOG 的 DEP-B 先例（npm 区间内升级 / ESLint v10 deprecated 消警 / cargo MSRV 内升级 / 基线 lint 债务——见 [CHANGELOG.md](../../CHANGELOG.md) 的 DEP-B 条目），供任何 AI Agent（或人类）只读本文即可自主执行完整的依赖健康分析与升级决策，无需口头知识。
 
 前置依赖与工具链基线（Rust / Node / pnpm 版本）见 [contributing.zh-CN.md](../contributing/contributing.zh-CN.md) 前置依赖表。仓库红线（纯 Rust 无 Python、逐文件暂存、禁 `git add .`）见 [AGENTS.md](../../AGENTS.md)。
 
@@ -93,7 +93,9 @@ warning: not updating lockfile due to dry run
 
 **读法**：`Updating X -> Y` 行是 MSRV 内可动的项（R1/R2 候选）；`requires Rust 1.85` 括注是版本自身的 MSRV 声明（1.85 ≤ 工具链 1.87，可升）；全无 Updating 行 = 锁定已收敛。cargo 不会列出「不可升」的行——被 §1.3 锁定线拦下的更新（如 tauri 2.12+）不会出现在 dry-run 输出里，须对照锁定清单解读。
 
-**网络使用边界（硬规则）**：允许的网络动作**只有** `pnpm view` / `pnpm outdated` / `cargo update --dry-run` 这类只读 registry 元数据查询；**锁定变更（lock 与 manifest）只能经包管理器**（`pnpm update` / `cargo update`）落地，禁止手改 lockfile、禁止 curl 旁路下载。工具机网络现实：公司代理环境下 `npm view` 偶发被代理拦截（本机曾遇 407；`.npmrc` 注释亦记录有 504 / Artifactory 语境）——若 `npm view` 在代理环境下被拦（407 / 504 等），改用 `pnpm view`，pnpm 的 fetch 路径不受影响；`pnpm outdated` 对部分包会 ETIMEDOUT 重试后仍能出全表。本仓库 `.npmrc` 已把 registry 钉在公共 npm registry（防内网 Artifactory 泄漏进 lock），这是 DEP-B 立下的规则，不在本规范内改动。
+**网络使用边界（硬规则）**：允许的网络动作**只有** `pnpm view` / `pnpm outdated` / `cargo update --dry-run` 这类只读 registry 元数据查询（加上 §七 vuln lane 的 `pnpm audit` / advisory-db fetch）；**锁定变更（lock 与 manifest）只能经包管理器**（`pnpm update` / `cargo update`）落地，禁止手改 lockfile、禁止 curl 旁路下载。工具机网络现实：公司代理环境下 `npm view` 偶发被代理拦截（本机曾遇 407；`.npmrc` 注释亦记录有 504 / Artifactory 语境）——若 `npm view` 在代理环境下被拦（407 / 504 等），改用 `pnpm view`，pnpm 的 fetch 路径不受影响；`pnpm outdated` 对部分包会 ETIMEDOUT 重试后仍能出全表。本仓库 `.npmrc` 已把 registry 钉在公共 npm registry（防内网 Artifactory 泄漏进 lock），这是 DEP-B 立下的规则，不在本规范内改动。
+
+> **机器条件注记（2026-12-15 dep-inspection-r1 巡检轮的诊断结论，非普适规则）**：该轮 `pnpm update` 四轮全挂（每轮约 290 条 ERR_PNPM_META_FETCH_FAIL）的根因是**项目 `.npmrc` 的 `proxy=""/https-proxy=""` 空值覆盖**——DEP-B 时期为绕开公司代理直连公共 registry 而设；install 的直连下载通道在该配置下可用，但 update 的批量并发元数据 fetch 在空代理串下走进死通道。**该机器上被实证可用的通道**：显式 `npm_config_proxy=http://proxysg.huawei.com:8080 npm_config_https_proxy=http://proxysg.huawei.com:8080` 前置环境变量（update 28.6s 完成）。这是「pnpm view 单发可用、唯批量 update 必挂」现象的闭环解释，诊断链与解法全文见巡检证据（phases/evidence/docs-governance/dep-inspection-r1/inspection-evidence.md「六、补轮」）。**其他机器以本机实际为准**：空 proxy 值覆盖是否致命取决于该机代理拓扑，照搬本注记前先以一次 `pnpm outdated` 探路。`.npmrc` 本身不在本规范内改动（DEP-B 规则），该事实的登记位置即此处。
 
 ### 1.3 锁定约束源
 
@@ -129,6 +131,13 @@ warning: not updating lockfile due to dry run
 
 任何升级动作执行中若引发回归（check.sh 任一步红、或针对性回归失败）：**回退锁文件并记录原因**——`git checkout -- Cargo.lock pnpm-lock.yaml`（或对应文件），回退事实与原因写入 CHANGELOG / Issue。禁止「留着半升级状态修修补补」。
 
+**「零增删包」的准确口径**（巡检轮与 R1/R2 执行轮都要用到的判读基准）：**我方的承诺面是「不新增直接依赖决策、不主动移除任何依赖」**——manifest 不新增条目、不删条目；而 **lock 的传递树随版本位升级自然发生增减（上游传递树修剪），如实记录即合规、不算违反零增删**。两先例（均出自 CHANGELOG 的 R1 巡检条目，[CHANGELOG.md](../../CHANGELOG.md)「Dependency-governance first inspection, R1 refresh」）：
+
+- **npm 侧 esrecurse**：esrecurse 4.3.0 与 @types/esrecurse 4.3.1 随 eslint-scope 9.1.2→9.1.3 离树——上游 9.1.3 自身删掉了这两个依赖（registry 端点核验：9.1.3 的 deps 只剩 estraverse+@types/estree），不是我方移除；
+- **Rust 侧 schannel**：schannel 0.1.30→0.1.31 掉了一条 windows-sys 依赖边（该 crate 仍被 lock 其他包引用，非删包）——上游版本自身收窄了依赖面。
+
+判读规则：lock diff 出现包名级增减时，先查该增减**是否由我方 manifest 变更引起**——不是（纯上游修剪随版本位迁移），照实记入证据表即可；是（我方新增/删除了直接依赖），那不是「修剪」而是选型动作，走 §六 的选型原则与对应 R 级。
+
 ## 三、完整流程（Agent 自主执行程序）
 
 依赖治理一次完整巡检的固定程序，任何 Agent 按序执行：
@@ -137,26 +146,28 @@ warning: not updating lockfile due to dry run
 1. 捕获构建日志
    cargo build / cargo clippy 全量警告（§1.1 命令）→ 未处置 deprecated 警告清零验证
    pnpm install 的 deprecated 提示（§1.1 命令）
-2. 三源收集
+2. 最小依赖审计（§六 使用面法：直接依赖逐个 grep 计数 → 零使用候选人工复核）
+3. 三源收集 + 漏洞检测源
    构建日志源（§1.1）＋ registry 元数据源（§1.2 全量扫描 + outdated / dry-run）
    ＋ 锁定约束源（§1.3 读 rust-toolchain.toml / Cargo.toml / package.json 现值）
-3. 分级分类（每项候选归入一级优先）
+   ＋ 漏洞检测源（§七 vuln lane：cargo audit + pnpm audit；离线/工具坏 = 诚实降级登记）
+4. 分级分类（每项候选归入一级优先）
    P0  安全修复（上游披露漏洞，涉及已锁版本）        → 立即处理，最高优先
    P1  EOL / deprecated（§1.2 扫描命中或 §1.1 提示）→ 走 R3（或锁定线内能消的走 R2）
    P2  落后最新稳定版（§1.2 outdated / dry-run 命中） → 按 R1–R4 分级决策
    P3  纯漂移（区间内既有更新但无上述任何信号）      → 走 R1（默认允许）
-4. 按分级决策（§二表格逐条核对条件）
-5. 执行升级（如决策为动）
+5. 按分级决策（§二表格逐条核对条件；未用依赖/载体替换候选按 §六映射 R2/R3）
+6. 执行升级（如决策为动）
    逐文件暂存（git add <file> 逐个执行，禁 git add .）；
    lock 与 manifest 同一提交
-6. check.sh 全链 + 针对性回归
+7. check.sh 全链 + 针对性回归
    ./scripts/check.sh 9/9 全绿；P0/P1 项加针对性回归（如 R3 工具链升级 → lint 策略对照）
-7. 证据表（§四格式：升级清单 + 前后版本 + 验证输出）
-8. CHANGELOG 条目（双语，DEP-B 先例格式）；
+8. 证据表（§四格式：升级清单 + 前后版本 + 验证输出）
+9. CHANGELOG 条目（双语，DEP-B 先例格式）；
    升级伴随缺陷 → Issue 登记（AGENTS.md：无 Issue 不闭缺陷）
 ```
 
-> 第 3 步的 P0–P3 是**发现分类**（什么东西值得动），R1–R4 是**行动分级**（动的时候受什么约束）——同一候选先定 P 级决定紧迫度，再定 R 级决定路径与门槛。
+> 第 4 步的 P0–P3 是**发现分类**（什么东西值得动），R1–R4 是**行动分级**（动的时候受什么约束）——同一候选先定 P 级决定紧迫度，再定 R 级决定路径与门槛。第 2 步（最小依赖审计）与第 3 步内的漏洞检测源是 v2 扩入的两个新 lane（§六 / §七），前者产出「使用面表」，后者产出「漏洞登记表」，都进第 8 步证据表。
 
 ## 四、记录与审计
 
@@ -170,6 +181,14 @@ warning: not updating lockfile due to dry run
 | 升级（R3 EOL 全线） | eslint | 9.39.5 | 10.16.0 | check.sh 9/9 + lint 策略等价对照 + 升级后全量 registry 扫描零 deprecated | ✅ 策略等价、消警确认 |
 | 升级（R2 MSRV 内） | rustls 等 14 传递依赖 | 0.23.46 等 | 0.23.48 等 | check.sh 9/9 + 锁文件 diff 仅版本位（无增删包） | ✅ 全绿 |
 | 回退 | （某包） | X | 回至 X | check.sh 复跑 + 回退原因 | ✅ 记录在案 |
+
+每次**巡检轮**（不论是否有升级动作）证据表另含三个固定行（§六 / §七 两个 lane 的产出；dep-governance-v2 首跑的实例见 phases/evidence/docs-governance/dep-governance-v2/）：
+
+| 动作 | 对象 | 验证方式 | 结果 |
+|------|------|---------|------|
+| 最小依赖审计（§六） | 全部直接依赖（Rust `[dependencies]` 与 target 段 + npm dependencies/devDependencies） | 使用面 grep 双计数（Rust：全词 + `crate::` 路径式；npm：src/ import 计数 + devDeps 的 scripts/tsconfig 语义判读）+ 零使用候选人工复核 | 使用面表（零使用候选数 / 人工判读形态记录） |
+| 漏洞检测 Rust 侧（§七） | Cargo.lock 全树 | cargo audit（离线时 `--no-fetch` 或 `--db` 本地库；工具不可用 = 降级登记「本轮未扫描，理由 X」） | 漏洞清单（ID / severity / 修复线）或降级记录 |
+| 漏洞检测 npm 侧（§七） | pnpm-lock.yaml 全树 | pnpm audit（需网络；不可用 = 降级登记） | 漏洞清单或零漏洞断言 |
 
 证据表随任务交付物归档（PR 描述 / 阶段包 evidence 目录），**没有证据 = 没有治理**（与 AGENTS.md 的 Verification evidence 同一律）。
 
@@ -185,6 +204,95 @@ warning: not updating lockfile due to dry run
 
 依赖治理动作不自动触发发布；「升级后要不要发版」按 [release-process.md](release-process.md) 的发布判据独立评估（本阶段 T D.1 扩写）。两条纪律互补：发布侧的门禁（check.sh 全链）就是治理侧 R1–R3 的最低验证面；治理侧的「lock 与 manifest 同提交」纪律保证发布侧任何时候干净检出都能按 lock 复现构建。
 
+**漏洞检测与发布的衔接（软建议，非硬门槛）**：发布阶梯 L1 的 check.sh **不含漏洞扫描**（§七 定位铁律——vuln lane 永不进 check.sh 硬门禁），但**发布前的巡检轮建议跑一次 vuln lane 并把结果（cargo audit + pnpm audit 输出，或降级登记）入证据表**——高危发现（尤其 critical）应在发布决策里显式权衡：能修则修（跨 R 级走 R3 专项、验证面不降），修不了则带已知洞发布须在发布记录里如实登记。这是建议不是门槛：离线/工具不可用时发布不受阻，降级登记如实即可。
+
+## 六、最小必要依赖
+
+回答第四个问题：**本仓库引的每个依赖都是「必要且最小」的吗？** 两个子面：**选型面**（新依赖进门时怎么挑载体）与**审计面**（存量依赖怎么证明自己还在被用）。本 lane 已纳入 §三 巡检流程（第 2 步），产出使用面表进 §4.1 证据表。
+
+### 6.1 选型原则（三级递进，新依赖进门时逐级下探）
+
+1. **同 crate 用 features 关窄（首选）**——同一个 crate 能满足需求时，`default-features = false` + 显式 features 只编译用到的面。**仓库先例：sysinfo**——`sysinfo = { version = "~0.32", default-features = false, features = ["system"] }`：闲时判定只读 CPU 采样面，默认 features 会拉进 disk/network/component/user 面与 rayon（Cargo.toml 注释原话："none of which the idle judge reads"）。同型先例还有 reqwest（`default-features = false` + `rustls-no-provider`——把 provider 选择权留给调用方，aws-lc-sys/cmake 不进门）与 rusqlite（只开 `bundled`）、rustls（只开 `ring`）、serde/serde_json/tokio/tracing-subscriber（各自只开用到的 feature）——本仓库对 features 关窄已是惯例，选型时照此下探。
+2. **框架官方最小子包（次选）**——同框架能满足需求时选官方最小子包而非整个框架。**仓库先例：@radix-ui/react-dialog 与 @radix-ui/react-switch**——UI 只用 dialog/switch 两个原语，就各引一个子包，从未全量引入 `radix-ui`；每个原语一条依赖边，用几个引几个。
+3. **全量引入（末选，须举证）**——前两级都不可行、必须整包引入时，**在 Cargo.toml / package.json 的 pin 注释里写明「为什么需要全量」**（哪个面在用、为什么关不掉、代价是什么）。举证写法参照 Cargo.toml 既有 pin 注释（reqwest 的 no-provider 架构注释即全量级举证的模板：写清默认 features 会拉什么、为什么不能要）。**缺举证的全量引入在审计（本节）不认可**——与 §4.2 无注释豁免同一待遇。
+
+### 6.2 离线审计方法（存量依赖的使用面证明）
+
+**基准方法 = grep 使用面（零依赖、离线、任何机器可跑）**：对 manifest 的每个直接依赖，在源码树里做**双计数**——
+
+```bash
+# Rust 侧（src-tauri 下；全词计数含注释/文档，路径式计数只认代码引用）
+grep -rwc --include="*.rs" -- "<crate名>" src tests | awk -F: '{s+=$NF} END {print s+0}'
+grep -rEc --include="*.rs" "(^|[^A-Za-z0-9_])<crate名下划线形式>::" src tests | awk -F: '{s+=$NF} END {print s+0}'
+
+# npm 侧（仓库根下；runtime 依赖数 src/ 的 import，devDependencies 另查根配置文件与 scripts bin）
+grep -rE "(from|import|require)[^;]*['\"]<pkg>(/|['\"])" src | wc -l
+```
+
+**判读铁律：零使用 ≠ 直接判死刑**。grep 挂 0 的项必须人工判断——已知的「假零」形态（dep-governance-v2 首跑全数遇到，见 minimal-deps-audit.md）：
+
+- **宏 / 属性宏 / 构建期使用**（如 `async-trait`：代码写 `async_trait::` 与 `#[async_trait]`，全词计数恒 0——43 处路径 + 67 处属性全是使用面）；
+- **连字符 crate 的路径形态**（crate 名 `tauri-plugin-single-instance` 在代码里写 `tauri_plugin_single_instance::`——全词计数失灵，路径式计数才是真值）；
+- **类型/编译器语义包**（npm 的 `@types/*` 与 `typescript`：不出现在任何 import 里，是 tsc 的编译语义——缺了立即编译报错）；
+- **bin 消费**（eslint / prettier / `@tauri-apps/cli`：使用面在 package.json scripts 的命令与 shell 调用里）；
+- **CSS 构建期 @import**（tailwindcss / tw-animate-css：消费点是 `src/index.css` 的 `@import`，不是 JS import）；
+- **cfg 门控源码**（`[target.'cfg(not(windows)')'.dependencies]` 段的 crate：源码在树、当前平台编译不到，grep 文本面仍命中）。
+
+反向形态同样要判读：**全词计数虚高**≠重使用（`toml` 157 处全词命中多为 `sign_config.toml` 文件名与注释，真使用面是 14 处 `toml::` 路径；`url` 970 处多为注释里的 URL 字样，真值 67）——所以必须双计数并读，单一计数两头都会误判。
+
+**工具可选项（非必需）**：`cargo machete`（Rust 未用依赖检测）与 `npx knip`（npm 未用导出/依赖检测）可加速定位，但**未安装时 grep 双计数 + 人工判读即充分**（工具本身也会被上述形态骗——宏使用与类型语义它报不准，结论仍须人工复核）。零使用候选经人工复核确认为「真零使用」后，才进入处置：
+
+### 6.3 与 R 阶的映射（处置路径）
+
+| 发现 | 处置 | R 阶 | 验证面 |
+|------|------|------|--------|
+| 真零使用依赖（复核后确认） | 移除 | **R2**（跨位移动作、非同区间刷新） | check.sh 全链 + CHANGELOG 记录（移除清单 + 证据表更新） |
+| 全量引入可换最小载体（features 能关 / 子包能替） | 换载体 | **R3**（语义变更：feature 面变化即编译面/行为面变化） | R3 专项全套：策略等价性验证（换前后的行为面对照）+ check.sh 全链，一个不能少 |
+| 无举证的全量引入 | 补举证注释或降级 | 文档位 | §6.1 第 3 级要求的 pin 注释补齐 |
+
+移除与换载体都不许顺手做——各自按对应 R 阶的全套纪律走（§二表格条件逐条核对），这是最小依赖 lane 与升级 ladder 的接点。
+
+### 6.4 巡检接入
+
+§三 完整流程第 2 步（捕获构建日志之后、三源收集之前）固定执行本 lane：直接依赖全列 → 双计数 → 使用面表（进 §4.1 证据表固定行）→ 零使用候选人工复核（真零 → R2 候选；假零 → 形态记录进表）。首跑基线（2026-12-17，dep-governance-v2）：Rust 33 + npm 12 runtime + 19 dev = **64/64 全部使用中，零移除候选**——存量依赖面当前已是最小必要形态（sysinfo 关窄 / radix 子包化 / reqwest 关默认全是存量实证；33 项中的 rfd 系 rebase 并入的并行会话新增，审计表已随交付树补齐——**直接依赖清单以交付树 manifest 为准**，这是使用面表必须每轮重跑的原因）。
+
+## 七、高危漏洞检测
+
+回答第五个问题：**已锁的依赖版本有没有已知高危漏洞？** 本 lane 是**三源之外的第四条检测通道**（§三 第 3 步的漏洞检测源），双工具成文。
+
+### 7.1 双工具
+
+| 工具 | 侧 | 授权事实 | 离线兼容 |
+|------|----|---------|---------|
+| **cargo audit** | Rust（RustSec advisory-db 对照 Cargo.lock） | **无需任何账号授权**——RustSec advisory-db 是公开 git 库（github.com/rustsec/advisory-db），clone 与 fetch 皆匿名 | **完全兼容**：先 `git clone https://github.com/rustsec/advisory-db` 到本地目录（或用默认 `~/.cargo/advisory-db`，cargo audit 首跑会自动 fetch 一次），之后 `cargo audit --db <本地路径>`（或 `--no-fetch` 用已拉取的库）**完全离线运行**——本机已实证（2026-12-17 轮：`cargo audit --no-fetch` 的漏洞结论与在线轮逐条一致——两轮均为 zip 6 条同 severity；警告数 11→14 的差异系 advisory-db 随 rebase 并入 rfd 的 zbus 4.x 双版本线增长，不涉漏洞结论）。本机无 cargo-audit 时 `cargo install cargo-audit` 安装 |
+| **pnpm audit** | npm（registry 漏洞库对照 pnpm-lock.yaml） | registry 匿名端点，**免密**；需网络 | 不离线——离线时降级登记（§7.2）。替代源 OSV.dev 查询同样免密（亦需网络） |
+
+```bash
+cargo audit            # Rust 侧（exit 1 = 有发现，报告语义非构建失败）
+cargo audit --no-fetch # 离线轮（读已拉取的 ~/.cargo/advisory-db，零联网）
+cargo audit --db <本地advisory-db路径>   # 显式本地库（多机共享同一份 clone）
+pnpm audit             # npm 侧（exit 0 = 零漏洞）
+```
+
+### 7.2 定位铁律（与 i18n / artifact 门禁的本质区别）
+
+**漏洞检测是巡检轮动作，永不进 check.sh 硬门禁。** 理由与后果：
+
+- i18n gate / artifact fake-data gate 是**本仓库自己产生的、每轮必可判定的**硬不变量——离线也能跑、失败就该拦构建。漏洞检测依赖**外部数据库的鲜活度**（advisory-db 是否拉到、registry 端点是否可达、工具本身是否损坏——dep-inspection-r1 就遇到 cargo-audit 0.21.2 解析不了 advisory-db 新条目 CVSS 4.0 的工具损坏），把它做成门禁等于让外部世界的可用性决定本仓库能否构建。
+- 因此：**离线 / 工具不可用时 = 诚实降级**——证据表登记「本轮未扫描，理由 X（离线 / 工具损坏附诊断输出 / 网络不可达）」，**禁止假通过**（不许为了表格好看编造零漏洞）、**禁止阻断构建**（check.sh 不含本 lane，构建照常）。工具损坏时可尝试更新工具或 advisory-db 后重试（dep-governance-v2 轮：0.21.2 → 0.22.1 重试即修复）；仍坏则如实登记降级。
+- 这**不是**降低诚实标准——降级登记本身就是证据（「没测」被如实记录，与「测了零漏洞」严格区分）；假通过才是对 §4.1「没有证据 = 没有治理」的违反。
+
+### 7.3 P0 处置规则
+
+- **高危发现 = P0 最高优先**：RustSec severity high/critical（含 cargo audit 输出里 severity ≥7 的条目）或 npm audit critical/high 命中已锁版本 → §三 第 4 步分类表直接归 P0。
+- **修复可作为跨 R 级的举证理由**：正常情况下跨 R3（major 跳、换载体）要独立专项 + EOL 全线证据；**漏洞修复构成第二类正当理由**——如需跨 R3 紧急升级消洞，走 R3 专项但**验证面不降**：策略等价性验证 + check.sh 全链一个不能少（漏洞的紧迫性改变「该不该动」，不改变「怎么验」）。
+- 修复路径被 upstream 卡死时（传递依赖的洞、上游钉死版本线）：**登记待决并入 R4 解锁条件**（首跑实例：zip 4.6.1 六洞[1 critical + 2 high]，修复线 ≥9.0.0 被 tauri-plugin-updater 2.12.0 的 `zip = "4"` 钉死——与 tauri 2.12+/rustc 1.90 的既有 R4 锁定线同栈同钥匙，登记随 §1.3 的 R4 待决项走）。
+- **unmaintained 类 warning ≠ 漏洞**：cargo audit 的 unmaintained 警告（chrono / proc-macro-error / unic 系 / zvariant 系等）登记为 P1/P3 巡检观察项，不按 P0 处置——「上游不维护」是 EOL 信号，归 §1.2/§1.1 的既有通道。
+
+### 7.4 首跑事实（dep-governance-v2，2026-12-17）
+
+cargo audit **重试成功**（0.21.2 工具损坏已随 0.22.1 消解；advisory-db 正常解析）——结果非零：**zip 4.6.1 六洞**（RUSTSEC-2026-0369 critical 9.1 / 0367 7.3 / 0429 7.5 / 0545 6.5 / 0368 / 0548），全部经由 tauri-plugin-updater 引入、修复线被 upstream 钉死 → **P0 登记待决**（与 R4 同栈，见 §7.3 与证据 vuln-round.txt）。pnpm audit 零漏洞（与 dep-inspection-r1 一致）。上一轮（dep-inspection-r1）cargo audit 损坏时降级为「构建日志零 deprecated 警告 + registry 逐包探测」双源交叉——**该降级只能证 P1=0，证不了 P0**（deprecated 与漏洞是两类信号）；本轮真实跑通后 zip 六洞浮出，正是「vuln lane 必须轮轮真实跑、缺一轮就缺一块证据」的实证。
+
 ---
 
-本规范的先例与证据链：[CHANGELOG.md](../../CHANGELOG.md) DEP-B 四条（npm 区间内升级 / ESLint v10 deprecated 消警 / cargo MSRV 内升级 / 基线 lint 债务）；工具与流程红线：[AGENTS.md](../../AGENTS.md)；前置环境：[contributing.zh-CN.md](../contributing/contributing.zh-CN.md) 前置依赖表。
+本规范的先例与证据链：[CHANGELOG.md](../../CHANGELOG.md) DEP-B 四条（npm 区间内升级 / ESLint v10 deprecated 消警 / cargo MSRV 内升级 / 基线 lint 债务）与「Dependency-governance first inspection, R1 refresh」巡检条目（零增删包口径双先例与 .npmrc 代理通道事实的出处）；工具与流程红线：[AGENTS.md](../../AGENTS.md)；前置环境：[contributing.zh-CN.md](../contributing/contributing.zh-CN.md) 前置依赖表；§六/§七 首跑证据：phases/evidence/docs-governance/dep-governance-v2/（minimal-deps-audit.md / vuln-round.txt）。
