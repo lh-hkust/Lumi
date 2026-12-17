@@ -29,16 +29,10 @@ impl JumpTarget {
         }
     }
 
-    /// The stable argument spelling the activation channel carries. No
-    /// producer before a click source reports activations (the FR-SH-12-H1
-    /// decision); the round-trip test keeps it in step with the parser.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "a click source names its targets through this spelling"
-        )
-    )]
+    /// The stable argument spelling the activation channel carries: the
+    /// Windows click source names its targets through it (T 4.2b — each
+    /// toast's `on_activated` callback, `winrt`). The round-trip test
+    /// keeps it in step with the parser.
     pub(crate) fn argument(self) -> &'static str {
         match self {
             JumpTarget::TaskCenter => "tasks",

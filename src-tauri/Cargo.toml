@@ -249,7 +249,10 @@ ring = "~0.17"
 
 tauri-plugin-autostart = "~2.5"
 tauri-plugin-updater = "~2.12"
-tauri-plugin-notification = "~2.4"
+# tauri-plugin-notification lives in [target.'cfg(not(windows))'.dependencies]
+# since T 4.2b: Windows posts toasts through tauri-winrt-notification
+# directly (the click-callback channel), so the plugin is the non-Windows
+# send path only.
 tauri-plugin-clipboard-manager = "~2.3"
 
 [dev-dependencies]
@@ -293,6 +296,33 @@ tokio = { version = "~1.53", features = [
 # default rustls provider installed first — same pin as [dependencies]
 # above, so this entry adds no crates.
 rustls = { version = "~0.23", default-features = false, features = ["ring"] }
+
+# T 4.2b (FR-SH-12-H1): the Windows notification channel — toasts posted
+# directly through tauri-winrt-notification, whose in-process
+# `on_activated` callback (probe-verified on the installed app's real
+# AUMID, phases/evidence/m4/t4-2b-h1/; the integration evidence under
+# .../integration/) wires each click to
+# `notification::dispatch::activate` (raise the main window + route to
+# the task center / accounts page). The plugin's desktop channel sends
+# and reports nothing back — T 4.2's finding — so Windows moved off it.
+# Governance: ZERO new crates — 0.8.1 is already in the lock as the
+# Windows leg of tauri-plugin-notification → notify-rust 4.19, so this
+# direct pin only adds the lumicatch→tauri-winrt-notification edge (the
+# ring/reqwest direct-pin precedent); source crates.io via the internal
+# mirror; license MIT OR Apache-2.0; rust-version 1.82, below the 1.89
+# floor. The probe ran 0.7.3 — the 0.7.3→0.8.1 diff was checked line by
+# line (on_activated FnMut→Fn only; show()'s register-show-drop mechanism
+# identical) and the integration evidence re-verifies the click on
+# 0.8.1. The minor is locked (~) per repo policy.
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "~0.8"
+
+# The non-Windows send path keeps the notification plugin (its desktop
+# channel reports no clicks there — T 4.2's finding; the plugin's Rust-side
+# API only, no capability grants the frontend any of its commands). Minor
+# locked (~) per repo policy — upgrades go through a dedicated PR.
+[target.'cfg(not(windows))'.dependencies]
+tauri-plugin-notification = "~2.4"
 
 [profile.dev]
 incremental = true

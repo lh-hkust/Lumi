@@ -155,15 +155,22 @@ pub fn run() {
     // plugins: it is a protocol handler, not a plugin, and must be on
     // the builder before the first webview is created.
     let builder = crate::ui::library_media::register(tauri::Builder::default());
-    builder
+    let builder = builder
         // Single-instance must be the FIRST registered plugin so a second
         // launch exits before other plugins initialize (FR-SH-13).
-        .plugin(single_instance::plugin())
-        // T 4.2 (FR-SH-12): the system notification channel. Registered
-        // for its Rust-side API only (`NotificationExt`, driven by
-        // `notification::dispatch`); the frontend never calls the plugin's
-        // commands, so no capability grants them.
-        .plugin(tauri_plugin_notification::init())
+        .plugin(single_instance::plugin());
+    // T 4.2 (FR-SH-12): the system notification channel off Windows.
+    // Registered for its Rust-side API only (`NotificationExt`, driven by
+    // `notification::dispatch`); the frontend never calls the plugin's
+    // commands, so no capability grants them. T 4.2b (FR-SH-12-H1): on
+    // Windows the app posts toasts through tauri-winrt-notification
+    // directly instead (`notification::winrt` — the plugin's desktop
+    // channel reports no clicks back, so the direct crate carries the
+    // click callback that makes click-to-navigate possible), so the
+    // plugin is registered only where it sends.
+    #[cfg(not(windows))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+    builder
         // T 4.1 (FR-SH-03): the clipboard read lane. Registered for its
         // Rust-side API only (`app::clipboard` reads through the plugin's
         // managed state — the listener's tick and the tray's

@@ -67,7 +67,7 @@
 
 被任何一道闸拦下的通知不补发、不排队。`dispatch::notify` 返回通知是否已交给系统，供调用方记录。
 
-发送通道是 `NotificationSink`：应用里是系统通知（tauri-plugin-notification），测试里是记录器。系统通知始终是标准优先级，从不请求穿透（不使用闹钟、提醒或紧急级别）。
+发送通道是 `NotificationSink`：应用里是系统通知——Windows 上是 tauri-winrt-notification 的 toast（T 4.2b，见下节），其余平台是 tauri-plugin-notification——测试里是记录器。系统通知始终是标准优先级，从不请求穿透（不使用闹钟、提醒或紧急级别）。
 
 ## 免打扰
 
@@ -86,11 +86,16 @@
 
 ## 点击跳转
 
-点击系统通知时，应用被系统唤起——这是现行的行为（FR-SH-12-H2）。
+点击系统通知时，应用被唤起（FR-SH-12-H2）——T 4.2b 起，Windows 上这一唤起由应用自己的点击回调完成，不再依赖系统对 AUMID 的壳层激活。
 
 `dispatch::activate` 是跳转到指定页面的执行入口：唤起主窗口，并向前端发出 `notification:navigate` 事件，由 `src/lib/notifications.ts` 导航到事件指定的页面——只接受通知可以打开的两个页面（任务中心、账号页），其他载荷一律丢弃。每条通知的请求里都记录了它的跳转目标。
 
-点击的**来源**是可替换的（`ActivationSource`）。tauri-plugin-notification 2.4 的桌面通道只负责发送、不回报点击，所以当前安装的是不回报任何点击的实现。点击后直达任务中心或账号页（FR-SH-12-H1）**已决定延期到 T 4.2b**（任务看板 task-16）：待 T 4.3 安装器完成后，在安装版上对通知的点击回调做一次限时验证；可行则接入，不可行则将 H1 标为废弃。
+点击的**来源**按平台分两半（T 4.2b / FR-SH-12-H1；四轮探针验证方案可行后集成，证据 `phases/evidence/m4/t4-2b-h1/`，集成记录在其 `integration/` 子目录）：
+
+- **Windows**：发送通道换成 tauri-winrt-notification（`notification/winrt.rs`，用应用自己的 AUMID `com.lumicatch.app`，即 `tauri.conf.json` 的 identifier）。每条 toast 发送时烘焙一个 `on_activated` 进程内回调——点击到达时经 `dispatch::perform_click` 执行：通知自带目标（登录失效 → 账号页，其余 → 任务中心）则走 `dispatch::activate` 唤起并路由；通知没有目标（如 T 4.1 剪贴板泳道的"未能收藏剪贴板内容"通知）则只唤起主窗口、不路由——激活永不导航到未指定的地方；按钮动作（我们的 toast 从不加按钮）一律丢弃。该 crate 由插件路径的底层（tauri-plugin-notification → notify-rust 的 Windows 腿）改为直引，锁内零新增包。
+- **其余平台**：tauri-plugin-notification 2.4 的桌面通道只负责发送、不回报点击，`ActivationSource` 缝上装的是不回报任何点击的实现；将来某平台长出点击回调时仍从这条缝接入。
+
+AUMID 依赖如实登记：toast 只在 AUMID 已注册的机器上出现——安装版机器已注册（安装器完成注册）；纯源码 dev 且从未安装过 LumiCatch 的机器上不出现 toast（探针第 1 轮对无效 AUMID 的发现）。装机后的真实点击复验（FR-SH-12-H1/H2 的手动验收）登记为 TODO-C-12。
 
 ## 新增一条通知
 

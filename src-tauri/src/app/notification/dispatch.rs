@@ -16,10 +16,13 @@
 //! A held-back notification is not queued or re-sent.
 //!
 //! The channel is a [`NotificationSink`]: the platform's system
-//! notification (tauri-plugin-notification) in the app, a recorder in the
-//! tests. [`notify`] is the Shell-wide entry point — any module that
-//! answered the three questions for a notification calls it; the run
-//! outcomes go through [`handle_run_finished`], a sign-in expiry through
+//! notification — the tauri-winrt-notification toast on Windows (T 4.2b:
+//! its in-process click callback routes each click through
+//! [`perform_click`]), the tauri-plugin-notification channel elsewhere —
+//! in the app, a recorder in the tests. [`notify`] is the Shell-wide
+//! entry point — any module that answered the three questions for a
+//! notification calls it; the run outcomes go through
+//! [`handle_run_finished`], a sign-in expiry through
 //! [`super::session::handle_session_expired`].
 
 use std::sync::Arc;
@@ -30,7 +33,7 @@ use crate::core::acquisition::RunFinished;
 use crate::storage::settings::SettingsStore;
 
 use super::policy::{self, Notice};
-use super::questions::{NotificationBuilder, NotificationRequest, Verdict};
+use super::questions::{NextStep, NotificationBuilder, NotificationRequest, Verdict};
 use super::quiet::QuietSource;
 use super::route::JumpTarget;
 use super::texts;
@@ -59,12 +62,17 @@ pub trait NotificationSink: Send + Sync + 'static {
     fn show(&self, notification: &NotificationRequest) -> Result<(), String>;
 }
 
-/// The platform channel: tauri-plugin-notification's system notification.
+/// The platform channel off Windows: tauri-plugin-notification's system
+/// notification (T 4.2b moved Windows to tauri-winrt-notification —
+/// [`super::winrt`] — whose toasts carry the click callback this
+/// plugin's channel cannot).
 ///
 /// A plain toast at standard priority — never a break-through (alarm,
 /// reminder, critical): the system's own do-not-disturb governs it.
+#[cfg(not(windows))]
 pub(crate) struct SystemSink(pub(crate) tauri::AppHandle<tauri::Wry>);
 
+#[cfg(not(windows))]
 impl NotificationSink for SystemSink {
     fn show(&self, notification: &NotificationRequest) -> Result<(), String> {
         use tauri_plugin_notification::NotificationExt;
@@ -85,22 +93,33 @@ impl NotificationSink for SystemSink {
 /// ([`JumpTarget::argument`]); [`activate`] turns it into the jump. A
 /// platform source calls the registered handler with whatever the OS
 /// handed over — an argument it does not recognize navigates nowhere.
+///
+/// T 4.2b: this seam is the shape of a *process-wide* source, and on
+/// Windows it is no longer installed — each toast is its own activation
+/// source there (the `on_activated` callback the Windows sink bakes into
+/// every toast, [`super::winrt`], routed through [`perform_click`]); the
+/// trait stays for the other platforms, where the plugin's channel
+/// reports nothing and [`UnreportedActivations`] stands in.
+#[cfg(not(windows))]
 pub trait ActivationSource: Send + Sync + 'static {
     /// Registers the handler the platform calls with an activation argument.
     fn watch(&self, activate: std::sync::Arc<dyn Fn(&str) + Send + Sync>);
 }
 
-/// T 4.2's activation source: none.
+/// The plugin channel's activation source: none (T 4.2's finding) — the
+/// shape the non-Windows platforms still install.
 ///
 /// tauri-plugin-notification 2.4's desktop channel sends notifications and
 /// reports nothing back — it exposes no click callback and no activation
 /// argument (its `show` posts the toast and returns). So the app cannot
 /// learn which notification the user clicked; a click only lets the system
 /// raise the app. [`activate`] is wired and tested for the source a later
-/// decision plugs in here (see the delivery report's decision item on
-/// FR-SH-12-H1).
+/// decision plugs in here (on Windows, T 4.2b already did — see
+/// [`super::winrt`]).
+#[cfg(not(windows))]
 pub(crate) struct UnreportedActivations;
 
+#[cfg(not(windows))]
 impl ActivationSource for UnreportedActivations {
     fn watch(&self, _activate: std::sync::Arc<dyn Fn(&str) + Send + Sync>) {}
 }
@@ -354,14 +373,71 @@ pub fn activate<R: Runtime>(app: &AppHandle<R>, argument: &str) -> bool {
         tracing::debug!(argument, "a notification activation named no known target");
         return false;
     };
-    if let Err(error) = crate::app::single_instance::focus_main_window(app) {
-        tracing::warn!(error = %error, "the notification activation could not raise the main window");
-    }
+    wake(app);
     if let Err(error) = app.emit(NAVIGATE_EVENT, target.route()) {
         tracing::warn!(error = %error, "the notification activation could not reach the frontend");
     }
     tracing::info!(target = target.route(), "notification activated");
     true
+}
+
+/// Raises the main window — the wake half of FR-SH-12-H2 (点击系统通知时
+/// 应用被唤起), shared by [`activate`] and [`perform_click`]'s wake-only
+/// half. Best-effort like `activate`: a failure is logged, never
+/// propagated — a click handler runs on a platform callback.
+pub(crate) fn wake<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(error) = crate::app::single_instance::focus_main_window(app) {
+        tracing::warn!(
+            error = %error,
+            "the notification wake could not raise the main window"
+        );
+    }
+}
+
+/// Performs a notification's click (T 4.2b / FR-SH-12-H1) — what a
+/// platform's click callback runs.
+///
+/// `action` is the activation the platform reported: `None` for the toast
+/// body (our toasts carry no buttons, so the body is the only thing there
+/// is to click), `Some(..)` a button that is not ours and is dropped (an
+/// activation never navigates somewhere unspecified). `destination` is
+/// the notification's own answer to "what should the user do?"
+/// ([`activation_destination`]): a body click wakes the app
+/// (FR-SH-12-H2) and routes to the destination when it names one
+/// (FR-SH-12-H1); a notification that asks nothing of the user (T 4.1's
+/// clipboard lane) is woken alone — never navigated somewhere it did not
+/// name.
+pub(crate) fn perform_click<R: Runtime>(
+    app: &AppHandle<R>,
+    action: Option<&str>,
+    destination: Option<JumpTarget>,
+) {
+    if action.is_some() {
+        tracing::debug!(
+            action,
+            "a toast reported a button action; our toasts carry no buttons"
+        );
+        return;
+    }
+    if let Some(target) = destination {
+        activate(app, target.argument());
+    } else {
+        wake(app);
+        tracing::info!("a notification click woke the app; the notification names no destination");
+    }
+}
+
+/// The destination a delivered notification's click routes to (T 4.2b):
+/// its "what should the user do?" answer — the page the click takes the
+/// user to — or `None` when the notification asks nothing of the user,
+/// whose click wakes the app alone ([`perform_click`]). Windows reads
+/// this once per toast: the click callback is baked at show time
+/// ([`super::winrt`]).
+pub(crate) fn activation_destination(request: &NotificationRequest) -> Option<JumpTarget> {
+    match request.questions().next_step {
+        NextStep::Ask(target) => Some(target),
+        NextStep::Nothing => None,
+    }
 }
 
 #[cfg(test)]
@@ -603,6 +679,66 @@ mod tests {
         assert!(activate(app.handle(), "tasks"));
         assert!(activate(app.handle(), "accounts"));
         assert!(!activate(app.handle(), "nowhere"));
+        assert_eq!(
+            *seen.lock().expect("recorder lock"),
+            vec!["\"/tasks\"", "\"/accounts\""]
+        );
+    }
+
+    /// T 4.2b (FR-SH-12-H1): a delivered notification's click routes to
+    /// its own destination — the request's "what should the user do"
+    /// answer — for every target, and a notification that asks nothing of
+    /// the user names no destination (its click is wake-only).
+    #[test]
+    fn a_click_routes_to_the_notifications_own_destination() {
+        for target in JumpTarget::ALL {
+            let request = NotificationBuilder::about(NotificationText::new("t", "b"))
+                .need_to_know(NeedToKnow::Yes)
+                .need_now(NeedNow::Yes)
+                .next_step(NextStep::Ask(target))
+                .build();
+            assert_eq!(activation_destination(&request), Some(target));
+        }
+        let ask_nothing = NotificationBuilder::about(NotificationText::new("t", "b"))
+            .need_to_know(NeedToKnow::Yes)
+            .need_now(NeedNow::Yes)
+            .next_step(NextStep::Nothing)
+            .build();
+        assert_eq!(activation_destination(&ask_nothing), None);
+    }
+
+    /// T 4.2b / FR-SH-12-H1 + H2: a body click performs the toast's
+    /// click decision — routing to the destination when the notification
+    /// names one (raising the window and reaching the frontend), waking
+    /// the app alone when it does not — and a button action, which none
+    /// of our toasts carries, does nothing.
+    #[test]
+    fn a_body_click_routes_or_wakes_and_a_button_is_dropped() {
+        let app = tauri::test::mock_app();
+        tauri::WebviewWindowBuilder::new(
+            &app,
+            crate::app::single_instance::MAIN_WINDOW_LABEL,
+            Default::default(),
+        )
+        .build()
+        .expect("the mock main window builds");
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let recorder = Arc::clone(&seen);
+        app.listen(NAVIGATE_EVENT, move |event| {
+            recorder
+                .lock()
+                .expect("recorder lock")
+                .push(event.payload().to_owned());
+        });
+        // A click on a notification bound for the task center routes there.
+        perform_click(app.handle(), None, Some(JumpTarget::TaskCenter));
+        // ... and one bound for the accounts page, to the accounts page.
+        perform_click(app.handle(), None, Some(JumpTarget::Accounts));
+        // A click on a notification that names no destination wakes the
+        // app without routing anywhere.
+        perform_click(app.handle(), None, None);
+        // A button action is not ours — no route, no wake.
+        perform_click(app.handle(), Some("button"), Some(JumpTarget::TaskCenter));
         assert_eq!(
             *seen.lock().expect("recorder lock"),
             vec!["\"/tasks\"", "\"/accounts\""]
