@@ -39,6 +39,7 @@
 //! in `core/`.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -49,8 +50,8 @@ use crate::app::load_shrink;
 use crate::core::acquisition::task::TaskModelStore;
 use crate::core::acquisition::WorkEngine;
 use crate::core::scheduler::{
-    IdleJudge, IdleSource, OsIdleSource, Scheduler, SchedulerConfig, SchedulerHandle,
-    TokioScheduleClock,
+    system_power_source, BatteryAwareIdle, IdleJudge, IdlePredicate, IdleSource, OsIdleSource,
+    Scheduler, SchedulerConfig, SchedulerHandle, TokioScheduleClock,
 };
 
 /// How often the running scheduler's activation is re-checked against
@@ -61,6 +62,54 @@ pub const ACTIVATION_RECHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 /// The event the UI listens for: the activation state changed while the
 /// app was running (the payload is the new [`ActivationStatus`]).
 pub const ACTIVATION_CHANGED_EVENT: &str = "activation_changed";
+
+/// The battery guard's live enable bit (T B2-02 / TSK-10 可配置关闭):
+/// one shared flag between the scheduler's idle-predicate wrapper (the
+/// read side — [`BatteryAwareIdle`]'s enabled conjunct) and the settings
+/// command (the flip side — persist-then-flip). Managed at engine
+/// assembly, initialized from the persisted
+/// `download.battery_idle_protection` row (default **on**: the rule makes
+/// the protection the norm, the off switch the exemption); whichever
+/// process-lifetime the scheduler has (it starts and stops with
+/// activation), the wrapper reads this same bit — a settings flip needs
+/// no restart, and the predicate never touches SQLite per judgment.
+#[derive(Debug)]
+pub struct BatteryIdleGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl BatteryIdleGuard {
+    /// A guard answering `enabled`.
+    pub fn new(enabled: bool) -> Self {
+        Self {
+            flag: Arc::new(AtomicBool::new(enabled)),
+        }
+    }
+
+    /// The guard's current answer.
+    pub fn enabled(&self) -> bool {
+        self.flag.load(Ordering::Acquire)
+    }
+
+    /// The live flip (the settings command's second half — the persist
+    /// lands first there).
+    pub fn set_enabled(&self, enabled: bool) {
+        self.flag.store(enabled, Ordering::Release);
+    }
+
+    /// The share the predicate wrapper reads.
+    pub fn share(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.flag)
+    }
+}
+
+impl Default for BatteryIdleGuard {
+    fn default() -> Self {
+        // The rule's default: the protection is on (可配置关闭 — the
+        // exemption is the switch, not the norm).
+        Self::new(true)
+    }
+}
 
 /// The Shell's hold on the running scheduler and its activation monitor.
 /// Managed as Tauri state; empty while no scheduler runs.
@@ -167,8 +216,25 @@ pub async fn ensure_started_with<R: Runtime>(
     // load-shrink monitor (the run gate's point samples). One sampling
     // stack, never a second one; both stop with the scheduler.
     let source: Arc<dyn IdleSource> = Arc::new(OsIdleSource::new());
-    let idle = IdleJudge::start(Arc::clone(&source));
+    let judge = IdleJudge::start(Arc::clone(&source));
     let shrink = load_shrink::start(app, Arc::clone(&engine.gate), source);
+    // T B2-02 (TSK-10): the idle judge goes in battery-aware — the idle
+    // gate's third conjunct (idle && !(on battery while the protection is
+    // enabled)), transparent to the scheduler's single idle-judgment
+    // point. The enable bit is the managed guard's share (initialized
+    // from the persisted row at engine assembly, live-flipped by the
+    // settings command — no restart, never a per-judgment SQLite read);
+    // a harness that manages no guard gets the default here (protection
+    // on) and its flips land on the managed one from then on.
+    if app.try_state::<BatteryIdleGuard>().is_none() {
+        app.manage(BatteryIdleGuard::default());
+    }
+    let guard = app.state::<BatteryIdleGuard>();
+    let idle: Arc<dyn IdlePredicate> = Arc::new(BatteryAwareIdle::new(
+        judge,
+        system_power_source(),
+        guard.share(),
+    ));
     let handle = Scheduler::new(
         engine,
         Arc::clone(tasks.inner()),

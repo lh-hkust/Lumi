@@ -92,9 +92,10 @@ use lumicatch_lib::core::acquisition::task::{
 };
 use lumicatch_lib::core::acquisition::{DownloadOptions, OptionsSource, WorkEngine};
 use lumicatch_lib::core::scheduler::{
-    format_wall_utc, idle_verdict, IdleJudge, IdlePredicate, IdleSource, ScheduleClock, Scheduler,
-    SchedulerConfig, SchedulerHandle, TokioScheduleClock, COALESCE_CATCHUP_DELAY,
-    IDLE_CPU_MAX_LOAD, IDLE_INPUT_AFTER, STARTUP_CATCHUP_DELAY,
+    format_wall_utc, idle_verdict, BatteryAwareIdle, FakePowerSource, IdleJudge, IdlePredicate,
+    IdleSource, PowerStateSource, ScheduleClock, Scheduler, SchedulerConfig, SchedulerHandle,
+    TokioScheduleClock, COALESCE_CATCHUP_DELAY, IDLE_CPU_MAX_LOAD, IDLE_INPUT_AFTER,
+    STARTUP_CATCHUP_DELAY,
 };
 use lumicatch_lib::platform::{
     AdapterError, AdapterRegistry, AuthorId, AuthorMeta, CapabilityFlags, MediaKind, MediaResource,
@@ -1648,4 +1649,150 @@ async fn u16_a1_persisted_pause_applies_to_a_restarted_engine() {
     );
     restarted.engine.set_paused(false);
     await_run_state(&restarted, run_id, RunState::Succeeded).await;
+}
+
+// ---------------------------------------------------------------------------
+// T B2-02 (TSK-10) — the battery-aware idle gate (电池保护)
+// ---------------------------------------------------------------------------
+
+/// Assembles the battery-aware idle predicate over the harness's own
+/// fake judge: the suite scripts the power source and the enable bit
+/// (the production wiring installs the same wrapper around the real
+/// judge — `scheduler_lifecycle::ensure_started_with`).
+fn battery_aware_idle(
+    harness: &Harness,
+    on_battery: bool,
+    enabled: bool,
+) -> (Arc<BatteryAwareIdle>, Arc<FakePowerSource>, Arc<AtomicBool>) {
+    let power = FakePowerSource::new(on_battery);
+    let enabled = Arc::new(AtomicBool::new(enabled));
+    let aware = Arc::new(BatteryAwareIdle::new(
+        Arc::clone(&harness.idle) as Arc<dyn IdlePredicate>,
+        Arc::clone(&power) as Arc<dyn PowerStateSource>,
+        Arc::clone(&enabled),
+    ));
+    (aware, power, enabled)
+}
+
+/// TSK-10's fire gate: the idle predicate holds and the gap is
+/// satisfied, but the host is on battery → the idle trigger never
+/// fires (no run row ever exists); the AC flip releases it within the
+/// poll cadence (the same ≤2s decision-chain latency the idle flip
+/// carries).
+#[tokio::test(start_paused = true)]
+async fn tsk_10_on_battery_holds_the_idle_trigger_until_ac_returns() {
+    let harness = harness("tsk10-battery").await;
+    harness.idle.set(true); // the host is otherwise idle throughout
+    let (aware, power, _enabled) = battery_aware_idle(&harness, true, true);
+    let task_id = harness
+        .engine
+        .create_scheduled_task(
+            "tpipe://work/w-001",
+            &DownloadOptions::default(),
+            None,
+            &TriggerKind::Idle {
+                min_gap_secs: MIN_INTERVAL_SECS,
+            },
+        )
+        .await
+        .expect("the idle task persists");
+
+    let scheduler = harness.start_scheduler_with(Arc::new(TokioScheduleClock::new()), aware, true);
+    // The grace releases and several poll cadences pass: the idle
+    // predicate is true, the gap is vacuously satisfied — the battery
+    // veto is the only thing holding the fire, and it holds.
+    tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY.as_secs() + 240)).await;
+    assert!(
+        harness.store.runs_of_task(task_id).unwrap().is_empty(),
+        "on battery the idle trigger does not fire (TSK-10: 笔记本使用电池供电时暂停闲时触发)"
+    );
+
+    // AC returns: the next poll observes the flip and fires.
+    power.set(false);
+    let first = await_run_count(&harness, task_id, 1).await;
+    await_run_state(&harness, first[0].id, RunState::Succeeded).await;
+    scheduler.stop();
+}
+
+/// TSK-10's exemption (可配置关闭): with the protection disabled the
+/// battery veto is void — an on-battery idle predicate still fires.
+#[tokio::test(start_paused = true)]
+async fn tsk_10_disabled_protection_fires_on_battery() {
+    let harness = harness("tsk10-disabled").await;
+    harness.idle.set(true);
+    let (aware, _power, _enabled) = battery_aware_idle(&harness, true, false);
+    let task_id = harness
+        .engine
+        .create_scheduled_task(
+            "tpipe://work/w-001",
+            &DownloadOptions::default(),
+            None,
+            &TriggerKind::Idle {
+                min_gap_secs: MIN_INTERVAL_SECS,
+            },
+        )
+        .await
+        .expect("the idle task persists");
+
+    let scheduler = harness.start_scheduler_with(Arc::new(TokioScheduleClock::new()), aware, true);
+    let first = await_run_count(&harness, task_id, 1).await;
+    await_run_state(&harness, first[0].id, RunState::Succeeded).await;
+    scheduler.stop();
+}
+
+/// TSK-09's structural guarantee through the battery lens (the design
+/// §4.2): an idle run that started on AC keeps executing to its terminal
+/// after the host flips to battery mid-flight — the predicate gates
+/// *starts* only; the scheduler never aborts a started run.
+#[tokio::test(start_paused = true)]
+async fn tsk_10_a_started_idle_run_survives_the_battery_flip() {
+    let harness = harness("tsk10-inflight").await;
+    harness.idle.set(true);
+    let (aware, power, _enabled) = battery_aware_idle(&harness, false, true);
+    // The run holds mid-flight (the adapter gate) so "already started"
+    // is observable.
+    let gate = Arc::new(Notify::new());
+    harness
+        .adapter
+        .set("w-001", WorkBehavior::Gate(Arc::clone(&gate)));
+    let task_id = harness
+        .engine
+        .create_scheduled_task(
+            "tpipe://work/w-001",
+            &DownloadOptions::default(),
+            None,
+            &TriggerKind::Idle {
+                min_gap_secs: MIN_INTERVAL_SECS,
+            },
+        )
+        .await
+        .expect("the idle task persists");
+
+    // On AC: the idle task fires and the run starts and holds.
+    let scheduler = harness.start_scheduler_with(Arc::new(TokioScheduleClock::new()), aware, true);
+    let first = await_run_count(&harness, task_id, 1).await;
+    let running = await_run_state(&harness, first[0].id, RunState::Running).await;
+
+    // The battery flip mid-flight: the predicate's veto applies to new
+    // starts only — the started run is untouched, and it runs to its
+    // terminal long after the flip.
+    power.set(true);
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    assert_eq!(
+        harness.store.run(running.id).unwrap().state,
+        RunState::Running,
+        "the battery flip does not abort a started idle run (TSK-09 structural)"
+    );
+    gate.notify_waiters();
+    let finished = await_run_state(&harness, running.id, RunState::Succeeded).await;
+    assert!(finished.finished_at.is_some());
+
+    // And the next fire waits for AC (the veto holds the held trigger).
+    tokio::time::sleep(Duration::from_secs(240)).await;
+    assert_eq!(
+        harness.store.runs_of_task(task_id).unwrap().len(),
+        1,
+        "on battery the next idle trigger holds (the veto gates starts)"
+    );
+    scheduler.stop();
 }

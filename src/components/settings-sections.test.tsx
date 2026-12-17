@@ -100,7 +100,12 @@ const INTERACTIVE_CONTROLS =
   /<select|<input|<textarea|role="switch"|role="combobox"|role="slider"|type="checkbox"/g;
 
 const LOADED_DOWNLOAD: AppliedState<DownloadValues> = {
-  values: { concurrency: 3, redownloadMissing: false, libraryDirectory: "D:\\Media\\Lumi" },
+  values: {
+    concurrency: 3,
+    redownloadMissing: false,
+    batteryIdleProtection: true,
+    libraryDirectory: "D:\\Media\\Lumi",
+  },
   busy: false,
   loaded: true,
   error: null,
@@ -121,6 +126,7 @@ function downloadView(state: AppliedState<DownloadValues>): string {
       state,
       onConcurrency: NOOP,
       onRedownloadMissing: NOOP,
+      onBatteryIdleProtection: NOOP,
     } satisfies DownloadSectionViewProps),
   );
 }
@@ -152,13 +158,14 @@ function saveButton(html: string): string {
 // ---------------------------------------------------------------------------
 
 describe("the download section (rendered)", () => {
-  it("renders the concurrency select (1–8, the default marked), the redownload switch, and the library location", () => {
+  it("renders the concurrency select (1–8, the default marked), both switches, and the library location", () => {
     const html = downloadView(LOADED_DOWNLOAD);
 
     expect(html).toContain('data-settings-section="download"');
     expect(html).toContain(zhCN.settings.sections.download);
     expect(html).toContain(zhCN.settings.download.concurrency);
     expect(html).toContain(zhCN.settings.download.redownload_missing);
+    expect(html).toContain(zhCN.settings.download.battery_protection);
     expect(html).toContain(zhCN.settings.download.library_directory);
 
     const select = tagOf(html, "settings-concurrency");
@@ -173,6 +180,7 @@ describe("the download section (rendered)", () => {
     expect(isSelected(html, "3")).toBe(true);
 
     expect(tagOf(html, "settings-redownload-missing")).toContain('role="switch"');
+    expect(tagOf(html, "settings-battery-idle-protection")).toContain('role="switch"');
 
     // The location is display-only: a read-only field carrying the engine's path.
     const location = firstTag(html, /readOnly=""/);
@@ -192,6 +200,29 @@ describe("the download section (rendered)", () => {
     );
   });
 
+  it("renders the battery protection switch's three states (TSK-10: default on, toggled off, hostile)", () => {
+    // ① The default (the rule's norm): the guard answers on.
+    const html = downloadView(LOADED_DOWNLOAD);
+    expect(tagOf(html, "settings-battery-idle-protection")).toContain('aria-checked="true"');
+    expect(html).toContain(zhCN.settings.download.battery_protection_hint);
+
+    // ② The exemption: the user turned the protection off.
+    const off: AppliedState<DownloadValues> = {
+      ...LOADED_DOWNLOAD,
+      values: { ...LOADED_DOWNLOAD.values, batteryIdleProtection: false },
+    };
+    expect(tagOf(downloadView(off), "settings-battery-idle-protection")).toContain(
+      'aria-checked="false"',
+    );
+
+    // ③ The hostile state: a rejected edit reports inline and keeps
+    // showing the values in effect (the switch that is still on).
+    const hostile = downloadView({ ...LOADED_DOWNLOAD, error: "save_failed" });
+    expect(hostile).toMatch(/role="alert"/);
+    expect(hostile).toContain(zhCN.settings.common.save_failed);
+    expect(tagOf(hostile, "settings-battery-idle-protection")).toContain('aria-checked="true"');
+  });
+
   it("keeps every control disabled until the values were read, and while an edit is in flight", () => {
     for (const state of [
       initialAppliedState(INITIAL_DOWNLOAD_VALUES),
@@ -200,6 +231,7 @@ describe("the download section (rendered)", () => {
       const html = downloadView(state);
       expect(isDisabled(tagOf(html, "settings-concurrency"))).toBe(true);
       expect(isDisabled(tagOf(html, "settings-redownload-missing"))).toBe(true);
+      expect(isDisabled(tagOf(html, "settings-battery-idle-protection"))).toBe(true);
     }
   });
 

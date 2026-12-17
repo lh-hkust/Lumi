@@ -40,10 +40,12 @@ import {
 import { getRedownloadMissing, setRedownloadMissing } from "@/lib/recovery";
 import {
   DEFAULT_AUTOSTART,
+  DEFAULT_BATTERY_IDLE_PROTECTION,
   DEFAULT_CLIPBOARD_LISTEN,
   DEFAULT_CLOSE_BEHAVIOR,
   DEFAULT_CONCURRENCY,
   getAutostartEnabled,
+  getBatteryIdleProtection,
   getClipboardListen,
   getCloseBehavior,
   getConcurrencyLimit,
@@ -51,6 +53,7 @@ import {
   getNotificationsEnabled,
   isValidConcurrency,
   setAutostartEnabled,
+  setBatteryIdleProtection,
   setClipboardListen,
   setCloseBehavior,
   setConcurrencyLimit,
@@ -90,6 +93,12 @@ export interface DownloadValues {
   concurrency: number;
   /** Whether a work whose file is missing is re-collected by the next task covering it. */
   redownloadMissing: boolean;
+  /**
+   * Whether the idle triggers rest while the host runs on battery (TSK-10's
+   * configurable-off protection, default on — the rule makes the protection
+   * the norm, the off switch the exemption).
+   */
+  batteryIdleProtection: boolean;
   /** The library root as display text; `null` when it is unavailable. Read-only. */
   libraryDirectory: string | null;
 }
@@ -125,6 +134,7 @@ export interface ClipboardListenValues {
 export const INITIAL_DOWNLOAD_VALUES: DownloadValues = {
   concurrency: DEFAULT_CONCURRENCY,
   redownloadMissing: false,
+  batteryIdleProtection: DEFAULT_BATTERY_IDLE_PROTECTION,
   libraryDirectory: null,
 };
 
@@ -168,14 +178,16 @@ export const INITIAL_AUTOSTART_VALUES: AutostartValues = {
 // Loads
 // ---------------------------------------------------------------------------
 
-/** Reads the download section's three values (never rejects). */
+/** Reads the download section's four values (never rejects). */
 export async function loadDownloadValues(): Promise<DownloadValues> {
-  const [concurrency, redownloadMissing, libraryDirectory] = await Promise.all([
-    getConcurrencyLimit(),
-    getRedownloadMissing(),
-    getLibraryDirectory(),
-  ]);
-  return { concurrency, redownloadMissing, libraryDirectory };
+  const [concurrency, redownloadMissing, batteryIdleProtection, libraryDirectory] =
+    await Promise.all([
+      getConcurrencyLimit(),
+      getRedownloadMissing(),
+      getBatteryIdleProtection(),
+      getLibraryDirectory(),
+    ]);
+  return { concurrency, redownloadMissing, batteryIdleProtection, libraryDirectory };
 }
 
 /**
@@ -266,6 +278,32 @@ export async function applyRedownloadMissing(
   return inEffect === value
     ? { ok: true, values: { ...current, redownloadMissing: inEffect } }
     : { ok: false, values: { ...current, redownloadMissing: inEffect }, error: "save_failed" };
+}
+
+/**
+ * Flips the battery idle protection through the dedicated command (the
+ * row and the scheduler's live guard move together — a rejected write
+ * reverts the switch to the guard's live read-back); the live read-back
+ * decides the shown state.
+ */
+export async function applyBatteryIdleProtection(
+  current: DownloadValues,
+  value: boolean,
+): Promise<ApplyOutcome<DownloadValues>> {
+  try {
+    await setBatteryIdleProtection(value);
+  } catch (error) {
+    console.warn("settings-sections: the battery protection switch was refused", error);
+    return {
+      ok: false,
+      values: { ...current, batteryIdleProtection: await getBatteryIdleProtection() },
+      error: "save_failed",
+    };
+  }
+  const inEffect = await getBatteryIdleProtection();
+  return inEffect === value
+    ? { ok: true, values: { ...current, batteryIdleProtection: inEffect } }
+    : { ok: false, values: { ...current, batteryIdleProtection: inEffect }, error: "save_failed" };
 }
 
 // ---------------------------------------------------------------------------

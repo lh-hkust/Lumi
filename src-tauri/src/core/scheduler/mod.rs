@@ -156,6 +156,7 @@
 
 mod clock;
 mod idle;
+mod power;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -177,6 +178,13 @@ pub use clock::{format_wall_utc, parse_wall_utc, ScheduleClock, TokioScheduleClo
 pub use idle::{
     idle_verdict, IdleJudge, IdleSource, OsIdleSource, IDLE_CPU_MAX_LOAD, IDLE_CPU_WINDOW,
     IDLE_INPUT_AFTER, IDLE_JUDGE_TICK,
+};
+// T B2-02 (TSK-10): the power seam — a pure new module (the declaration
+// and re-export are this file's only changes; the idle-judgment logic
+// itself is untouched — the wrapper is transparent to it).
+pub use power::{
+    persisted_battery_protection, system_power_source, BatteryAwareIdle, FakePowerSource,
+    PowerStateSource, BATTERY_IDLE_PROTECTION_SETTING_KEY,
 };
 
 // ---------------------------------------------------------------------------

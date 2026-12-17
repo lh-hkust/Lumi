@@ -10,6 +10,7 @@ import {
   INITIAL_NOTIFICATION_VALUES,
   appliedReducer,
   applyAutostartEnabled,
+  applyBatteryIdleProtection,
   applyClipboardListen,
   applyCloseBehavior,
   applyConcurrency,
@@ -68,6 +69,8 @@ interface FakeStore {
   rows: Map<string, string>;
   /** The engine's live gate (what `get_concurrency_limit` answers). */
   liveConcurrency: number;
+  /** The scheduler's live battery guard (what `get_battery_idle_protection` answers). */
+  liveBatteryProtection: boolean;
   /** Every write command rejects. */
   failWrites: boolean;
   /** Writes resolve without storing (the read-back mismatch lane). */
@@ -85,6 +88,7 @@ function installStore(): void {
   store = {
     rows: new Map(),
     liveConcurrency: 3,
+    liveBatteryProtection: true,
     failWrites: false,
     dropWrites: false,
     gateStuck: false,
@@ -131,6 +135,18 @@ function installStore(): void {
         if (store.failWrites) throw new Error("the settings storage task could not run");
         if (!store.dropWrites) store.rows.set("download.concurrency", String(args?.value));
         if (!store.gateStuck) store.liveConcurrency = Number(args?.value);
+        return undefined;
+      }
+      case "get_battery_idle_protection":
+        // The Rust command answers the managed guard's live bit (row and
+        // bit move together through the dedicated command) — mirror it.
+        return store.liveBatteryProtection;
+      case "set_battery_idle_protection": {
+        // The dedicated command: persist the row, then flip the live
+        // guard — the persist-then-flip order the Rust side runs.
+        if (store.failWrites) throw new Error("the settings storage task could not run");
+        if (!store.dropWrites) store.rows.set("download.battery_idle_protection", args?.value ? "1" : "0");
+        if (!store.dropWrites) store.liveBatteryProtection = Boolean(args?.value);
         return undefined;
       }
       case "get_library_directory":
@@ -194,15 +210,24 @@ const ALL_OFF: ContentSwitches = {
 // ---------------------------------------------------------------------------
 
 describe("the sections' loads", () => {
-  it("the download section reads the live gate, the redownload switch, and the library location", async () => {
+  it("the download section reads the live gate, the two switches, and the library location", async () => {
     store.liveConcurrency = 5;
     store.rows.set("download.redownload_missing", "1");
+    store.liveBatteryProtection = false;
 
     await expect(loadDownloadValues()).resolves.toEqual({
       concurrency: 5,
       redownloadMissing: true,
+      batteryIdleProtection: false,
       libraryDirectory: "D:\\Media\\Lumi",
     });
+  });
+
+  it("the download section reads the battery guard's live default (on) for an unset row", async () => {
+    // A fresh store: no row, the guard answers the rule's default (on) —
+    // the same default the Rust side initializes from a missing row.
+    const values = await loadDownloadValues();
+    expect(values.batteryIdleProtection).toBe(true);
   });
 
   it("the content section reads the persisted defaults plus the saved template's preview", async () => {
@@ -309,6 +334,50 @@ describe("applyRedownloadMissing", () => {
     expect(outcome).toEqual({
       ok: false,
       values: { ...INITIAL_DOWNLOAD_VALUES, redownloadMissing: false },
+      error: "save_failed",
+    });
+  });
+});
+
+describe("applyBatteryIdleProtection (TSK-10: persist-then-flip, read the live guard back)", () => {
+  it("a flip lands through the dedicated command and the live guard's read-back follows", async () => {
+    const current: DownloadValues = { ...INITIAL_DOWNLOAD_VALUES, concurrency: 4 };
+    const outcome = await applyBatteryIdleProtection(current, false);
+
+    expect(outcome).toEqual({
+      ok: true,
+      values: { ...current, batteryIdleProtection: false },
+    });
+    expect(calls()).toEqual([
+      ["set_battery_idle_protection", { value: false }],
+      ["get_battery_idle_protection", {}],
+    ]);
+    // The persist half landed too: the row and the live bit moved together.
+    expect(store.rows.get("download.battery_idle_protection")).toBe("0");
+  });
+
+  it("a rejected write reverts the switch to the guard's live value", async () => {
+    store.failWrites = true;
+
+    const outcome = await applyBatteryIdleProtection(INITIAL_DOWNLOAD_VALUES, false);
+
+    expect(outcome).toEqual({
+      ok: false,
+      // The guard never moved (persist-then-flip: a failed write leaves
+      // both the stored bit and the live flag untouched).
+      values: { ...INITIAL_DOWNLOAD_VALUES, batteryIdleProtection: true },
+      error: "save_failed",
+    });
+  });
+
+  it("a write that did not move the live guard is a failure — the shown switch is the guard's", async () => {
+    store.dropWrites = true;
+
+    const outcome = await applyBatteryIdleProtection(INITIAL_DOWNLOAD_VALUES, false);
+
+    expect(outcome).toEqual({
+      ok: false,
+      values: { ...INITIAL_DOWNLOAD_VALUES, batteryIdleProtection: true },
       error: "save_failed",
     });
   });

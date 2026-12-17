@@ -131,15 +131,17 @@
       "save_failed": "The setting could not be saved; the previous value was restored."
     },
     "download": {
-      "description": "How downloads run, and where the library is stored.",
+      "battery_protection": "Pause idle triggers on battery",
+      "battery_protection_hint": "While the laptop runs on battery, idle-triggered auto-collecting pauses and resumes once the power is back. On by default; this protection can be turned off.",
       "concurrency": "Concurrent tasks",
-      "concurrency_hint": "How many tasks run at the same time — 1 to 8, 3 by default. Changes apply immediately; tasks already running are never interrupted.",
       "concurrency_default": "{{limit}} (default)",
-      "redownload_missing": "Re-download missing files",
-      "redownload_missing_hint": "A work whose record exists but whose file is missing is downloaded again the next time a task covers it. Off by default.",
+      "concurrency_hint": "How many tasks run at the same time — 1 to 8, 3 by default. Changes apply immediately; tasks already running are never interrupted.",
+      "description": "How downloads run, and where the library is stored.",
       "library_directory": "Library location",
       "library_directory_hint": "Read-only, resolved by the app; customizing arrives in a later version.",
-      "library_directory_unavailable": "The library location is unavailable."
+      "library_directory_unavailable": "The library location is unavailable.",
+      "redownload_missing": "Re-download missing files",
+      "redownload_missing_hint": "A work whose record exists but whose file is missing is downloaded again the next time a task covers it. Off by default."
     },
     "content": {
       "description": "What new tasks download and how it is saved, by default. You can still adjust these per task under “Options” when the task is created; tasks already created are not affected.",

@@ -131,15 +131,17 @@
       "save_failed": "设置未能保存，已恢复为之前的值。"
     },
     "download": {
-      "description": "下载的执行方式与收藏库位置。",
+      "battery_protection": "电池供电时暂停闲时触发",
+      "battery_protection_hint": "笔记本使用电池供电时，闲时触发的自动收藏暂停，接通电源后恢复；默认开启，可关闭此保护。",
       "concurrency": "同时下载任务数",
-      "concurrency_hint": "同时执行的任务数量，1–8 之间，默认 3。调整立即生效，进行中的任务不会中断。",
       "concurrency_default": "{{limit}}（默认）",
-      "redownload_missing": "补下缺失文件",
-      "redownload_missing_hint": "收藏记录已存在但本地文件缺失的作品，会在后续任务执行到它时重新下载。默认关闭。",
+      "concurrency_hint": "同时执行的任务数量，1–8 之间，默认 3。调整立即生效，进行中的任务不会中断。",
+      "description": "下载的执行方式与收藏库位置。",
       "library_directory": "收藏库位置",
       "library_directory_hint": "只读展示，由应用自动解析；自定义目录将在后续版本提供。",
-      "library_directory_unavailable": "收藏库位置暂不可用。"
+      "library_directory_unavailable": "收藏库位置暂不可用。",
+      "redownload_missing": "补下缺失文件",
+      "redownload_missing_hint": "收藏记录已存在但本地文件缺失的作品，会在后续任务执行到它时重新下载。默认关闭。"
     },
     "content": {
       "description": "新任务默认下载的内容与保存方式。创建任务时仍可在「选项」中按任务调整；已创建的任务不受影响。",

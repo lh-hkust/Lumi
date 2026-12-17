@@ -221,6 +221,8 @@ pub fn run() {
             crate::ui::settings::record_paste_history,
             crate::ui::settings::set_concurrency_limit,
             crate::ui::settings::get_concurrency_limit,
+            crate::ui::settings::set_battery_idle_protection,
+            crate::ui::settings::get_battery_idle_protection,
             crate::ui::settings::get_library_directory,
             crate::ui::window_theme::sync_window_theme,
             crate::ui::logging::get_log_directory,
@@ -465,6 +467,11 @@ fn init_engine_state(
     // precedent; a missing or damaged row keeps the documented default,
     // running).
     let stored_paused = crate::core::acquisition::throttle::persisted_paused(&settings);
+    // T B2-02 (TSK-10 可配置关闭): the battery guard's live enable bit,
+    // initialized from the persisted row in the same one-shot window (the
+    // rule's default: protection on); the settings command flips it live,
+    // the scheduler's idle wrapper (whenever it starts) reads the share.
+    let battery_protection = crate::core::scheduler::persisted_battery_protection(&settings);
     let library = Arc::new(crate::storage::library::LibraryStore::new(
         crate::storage::database::Database::open(&db_path)?,
         library_root,
@@ -688,6 +695,14 @@ fn init_engine_state(
     if let Some(true) = stored_paused {
         engine.set_paused(true);
     }
+
+    // T B2-02 (TSK-10): the battery guard, managed here (before the
+    // engine becomes reachable and long before the scheduler starts) so
+    // the settings command always finds the live bit, whatever the
+    // scheduler's activation-gated lifetime.
+    app.manage(crate::app::scheduler_lifecycle::BatteryIdleGuard::new(
+        battery_protection.unwrap_or(true),
+    ));
 
     // T 2.4 (TSK-17 崩溃恢复): the startup sweep runs *before* the engine
     // is managed — no IPC surface exists yet, so no zombie run can be

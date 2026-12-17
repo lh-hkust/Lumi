@@ -381,3 +381,59 @@ export async function getAutostartEnabled(): Promise<boolean> {
 export async function setAutostartEnabled(value: boolean): Promise<void> {
   await invoke("set_autostart_enabled", { value });
 }
+
+// ---------------------------------------------------------------------------
+// The battery idle-protection switch (T B2-02, TSK-10)
+// ---------------------------------------------------------------------------
+
+/**
+ * Settings-table key holding whether the battery idle protection is on —
+ * the dedicated `set_battery_idle_protection` command persists the row and
+ * flips the scheduler's live guard flag in one step (persist-then-flip), so
+ * a plain row write cannot leave the stored bit and the live behavior apart.
+ */
+export const BATTERY_IDLE_PROTECTION_KEY = "download.battery_idle_protection";
+
+/**
+ * The rule's default: the protection is on until the user turns it off
+ * (TSK-10's configurable-off exemption — the rule makes the protection
+ * the norm, the off switch the exemption; the Rust side keeps the same
+ * default).
+ */
+export const DEFAULT_BATTERY_IDLE_PROTECTION = true;
+
+/** The value in effect for a stored row: anything but a boolean (a drifted row) means the default. */
+export function effectiveBatteryIdleProtection(stored: unknown): boolean {
+  return typeof stored === "boolean" ? stored : DEFAULT_BATTERY_IDLE_PROTECTION;
+}
+
+/**
+ * Reads the switch's live value (the guard the scheduler's idle predicate
+ * reads — the row and the live bit move together through the dedicated
+ * command and the startup initialization). Never rejects: without the
+ * bridge, or on an unreadable answer, the default stands.
+ */
+export async function getBatteryIdleProtection(): Promise<boolean> {
+  if (!hasTauriBridge()) return DEFAULT_BATTERY_IDLE_PROTECTION;
+  try {
+    return effectiveBatteryIdleProtection(
+      await invoke<unknown>("get_battery_idle_protection"),
+    );
+  } catch (error) {
+    console.warn(
+      "settings: could not read the battery protection switch, keeping the default",
+      error,
+    );
+    return DEFAULT_BATTERY_IDLE_PROTECTION;
+  }
+}
+
+/**
+ * Applies the switch through the dedicated command (persist the row, then
+ * flip the scheduler's live guard — a generic row write cannot move the
+ * live flag). Rejects when the write does not land: the download section
+ * reverts the switch and reports the failure.
+ */
+export async function setBatteryIdleProtection(value: boolean): Promise<void> {
+  await invoke("set_battery_idle_protection", { value });
+}

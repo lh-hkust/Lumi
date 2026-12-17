@@ -36,6 +36,7 @@
 use tauri::Manager;
 
 use crate::core::acquisition::throttle::CONCURRENCY_SETTING_KEY;
+use crate::core::scheduler::BATTERY_IDLE_PROTECTION_SETTING_KEY;
 use crate::storage::database::DbError;
 use crate::storage::paste_history::{self, PasteHistoryEntry};
 use crate::storage::settings::SettingsStore;
@@ -169,6 +170,49 @@ pub fn get_concurrency_limit<R: tauri::Runtime>(
 
     let engine = app.state::<std::sync::Arc<crate::core::acquisition::WorkEngine>>();
     Ok(Some(i64::from(engine.concurrency())))
+}
+
+/// Flips the battery idle protection (T B2-02 / TSK-10 可配置关闭,
+/// TODO-B2-02): **persist-then-flip** — the row lands first (a failed
+/// write leaves both the stored bit and the live guard untouched), then
+/// the managed guard's live bit moves, which the scheduler's
+/// idle-predicate wrapper reads on its next evaluation (a shared flag —
+/// no restart, and never a per-judgment SQLite read).
+#[tauri::command]
+pub async fn set_battery_idle_protection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    value: bool,
+) -> Result<(), String> {
+    use tauri::Manager;
+
+    let store_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = store_app.state::<SettingsStore>();
+        store.set_bool(BATTERY_IDLE_PROTECTION_SETTING_KEY, value)
+    })
+    .await
+    .map_err(|error| format!("the settings storage task could not run: {error}"))?
+    .map_err(|error| error.to_string())?;
+    if let Some(guard) = app.try_state::<crate::app::scheduler_lifecycle::BatteryIdleGuard>() {
+        guard.set_enabled(value);
+    }
+    Ok(())
+}
+
+/// Reads the battery idle protection's live value (the guard the
+/// scheduler's idle predicate reads — the persisted row and the live bit
+/// move together through [`set_battery_idle_protection`] and the startup
+/// initialization); `null` only when the guard state is somehow absent
+/// (a wiring fault, not a user state).
+#[tauri::command]
+pub fn get_battery_idle_protection<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+) -> Result<Option<bool>, String> {
+    use tauri::Manager;
+
+    Ok(app
+        .try_state::<crate::app::scheduler_lifecycle::BatteryIdleGuard>()
+        .map(|guard| guard.enabled()))
 }
 
 /// The library root as display text (T U.15): the directory the engine

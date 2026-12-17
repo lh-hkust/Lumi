@@ -21,6 +21,7 @@ import {
   INITIAL_NOTIFICATION_VALUES,
   appliedReducer,
   applyAutostartEnabled,
+  applyBatteryIdleProtection,
   applyClipboardListen,
   applyCloseBehavior,
   applyConcurrency,
@@ -241,6 +242,7 @@ export interface DownloadSectionViewProps {
   state: AppliedState<DownloadValues>;
   onConcurrency: (limit: number) => void;
   onRedownloadMissing: (value: boolean) => void;
+  onBatteryIdleProtection: (value: boolean) => void;
 }
 
 /** The download section's rendered contract (presentational — the tests render it directly). */
@@ -248,6 +250,7 @@ export function DownloadSectionView({
   state,
   onConcurrency,
   onRedownloadMissing,
+  onBatteryIdleProtection,
 }: DownloadSectionViewProps) {
   const { t } = useTranslation();
   const { values, busy, loaded, error } = state;
@@ -287,6 +290,14 @@ export function DownloadSectionView({
           disabled={busy}
           onCheckedChange={onRedownloadMissing}
         />
+        <SwitchField
+          id="settings-battery-idle-protection"
+          label={t("settings.download.battery_protection")}
+          hint={t("settings.download.battery_protection_hint")}
+          checked={values.batteryIdleProtection}
+          disabled={busy}
+          onCheckedChange={onBatteryIdleProtection}
+        />
         <SettingField
           label={t("settings.download.library_directory")}
           hint={t("settings.download.library_directory_hint")}
@@ -318,6 +329,12 @@ export function DownloadSection() {
       }
       onRedownloadMissing={(value) =>
         void commit({ ...values, redownloadMissing: value }, applyRedownloadMissing(values, value))
+      }
+      onBatteryIdleProtection={(value) =>
+        void commit(
+          { ...values, batteryIdleProtection: value },
+          applyBatteryIdleProtection(values, value),
+        )
       }
     />
   );
