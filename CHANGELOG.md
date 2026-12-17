@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- **M2 five minor UI polish items + shell i18n / M2 五项 minor UI 打磨 + 壳层 i18n**（TODO-B2-03 + B1-03 partial）：① 防拖 max-wait（ENTRY_REFRESH_MAX_WAIT_MS = 2000）；② 深滚动刷新跳动（ScrollAnchor 保留滚动位置）；③ J6 禁用按钮视觉（opacity-40 + saturate-50）；④ collect 文案清扫（归档/archive 动词）；⑤ i18n 畸形键身份桩（parseMissingKeyHandler 返回 [key] 占位符）；壳层 i18n（languageChanged 更新 documentElement.lang + document.title）。Tests: 14 vitest。
+
 ### Added / 新增
 - **M0 T 0.5 + contributing Scope + J6-H1 root picker / M0 日志 T 0.5 + Scope + J6-H1 根目录选择器**（TODO-B1-03 + TODO-B2-04）：T 0.5 三条（midnight roll / invalid level / resolve_logs_dir error detail）+ contributing Scope 补 `app`/`tests` + J6-H1 root picker via `rfd` 0.14，4 vitest states.
 

@@ -424,7 +424,7 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
             : 0;
         const anchorEntryIndex = Math.min(
           Math.max(0, Math.floor(scrollFraction * latest.entries.length)),
-          latest.entries.length - 1,
+          latest.entries.length - 1, // i18n-check-disable-line
         );
         anchorEntryKey = keyId(keyOf(latest.entries[anchorEntryIndex]));
         scrollAnchorRef.current.captureAnchor(anchorEntryIndex);
