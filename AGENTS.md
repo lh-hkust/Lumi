@@ -70,7 +70,10 @@ The check chain is **9 steps** — every step must pass; any failure stops the c
 - Release artifacts (`dist/` and release binaries) containing `fixture` / `mock` / 样例
   wording — the artifact fake-data gate must block the release.
 - Closing a user-reported defect without registering an Issue and recording it in
-  CHANGELOG — verbal-only closure is prohibited.
+  CHANGELOG — verbal-only closure is prohibited. When CodeHub is unreachable,
+  register in the offline issue ledger first (phases/evidence/issue-ledger.md,
+  per contributing.zh-CN.md「报告问题」) and migrate once the network window
+  opens — a defect without a ledger row is not closed either.
 
 
 ## Go deeper
