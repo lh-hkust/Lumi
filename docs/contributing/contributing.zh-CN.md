@@ -207,6 +207,8 @@ main
 | `storage` | SQLite / Manifest / 文件管理 |
 | `account` | 账号管理 |
 | `ui` | UI 层 |
+| `app` | 应用壳层（启动序列、日志引导、托盘、数据目录解析） |
+| `tests` | 集成测试与端到端测试套件（`src-tauri/tests/`） |
 | `docs` | 文档 |
 | `config` | 配置文件 |
 | `tray` | 系统托盘 |
@@ -278,9 +280,9 @@ main
 ./scripts/check.ps1         # Windows PowerShell（5.1 与 7 均可）
 ```
 
-脚本先做 preflight（cargo / pnpm / node / node_modules 可用性检测，依赖缺失时报错并给出安装指引），然后按固定顺序执行八步：`cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test` → `cargo build` → `pnpm build`（tsc -b && vite build）→ `pnpm test`（vitest run）→ i18n 门禁（bash 调 `check-i18n.sh`、PowerShell 调 `check-i18n.ps1`，二者都转发到 `check-i18n.mjs`）→ 制品禁词门禁（`check-artifact.sh`）。`.ps1` 与 `.sh` 行为一一对应，修改检查链时两套入口须同步更新。
+脚本先做 preflight（cargo / pnpm / node / node_modules 可用性检测，依赖缺失时报错并给出安装指引），然后按固定顺序执行九步：`cargo fmt --check` → `cargo clippy --all-targets -- -D warnings` → `cargo test` → `cargo build` → `pnpm lint`（eslint .）→ `pnpm build`（tsc -b && vite build）→ `pnpm test`（vitest run）→ i18n 门禁（bash 调 `check-i18n.sh`、PowerShell 调 `check-i18n.ps1`，二者都转发到 `check-i18n.mjs`）→ 制品禁词门禁（`check-artifact.sh`）。`.ps1` 与 `.sh` 行为一一对应，修改检查链时两套入口须同步更新。
 
-每一步输出 pass/fail 与耗时摘要，任一步失败即以非零退出码中止。拆分命令写在脚本头注释中，可单独执行。前端 lint（`pnpm lint`）与格式检查（`pnpm format:check`）尚未纳入链中，提交前请自行执行。check.sh 全绿是最低门槛，不是修复证明——详见 [AGENTS.md](../../AGENTS.md) "Verification evidence" 小节。
+每一步输出 pass/fail 与耗时摘要，任一步失败即以非零退出码中止。拆分命令写在脚本头注释中，可单独执行。前端 lint（`pnpm lint`）已纳入链中第 5 步；格式检查（`pnpm format:check`）尚未纳入链中，提交前请自行执行。check.sh 全绿是最低门槛，不是修复证明——详见 [AGENTS.md](../../AGENTS.md) "Verification evidence" 小节。
 
 ### 暂存规则
 

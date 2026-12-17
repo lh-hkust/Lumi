@@ -5,11 +5,11 @@ LumiCatch pre-commit check chain - full chain (Phase 0 / T 0.8, audit-r1).
 
 .DESCRIPTION
 PowerShell twin of scripts/check.sh. Order: cargo fmt -> cargo clippy
--> cargo test -> cargo build -> pnpm build -> pnpm test -> i18n gate
--> artifact fake-data gate. Every step prints a pass/fail line with its
-duration; any failure stops the chain with a non-zero exit. This is the
-local gate that stands in for CI (the "clean clone runs green in one
-command" acceptance of T 0.8).
+-> cargo test -> cargo build -> frontend lint (pnpm lint) -> pnpm build
+-> pnpm test -> i18n gate -> artifact fake-data gate. Every step prints
+a pass/fail line with its duration; any failure stops the chain with a
+non-zero exit. This is the local gate that stands in for CI (the "clean
+clone runs green in one command" acceptance of T 0.8).
 
 .USAGE
 powershell -ExecutionPolicy Bypass -File scripts/check.ps1
@@ -22,6 +22,7 @@ Split commands (each runnable alone):
         cargo test
         cargo build
     From the repo root:
+        pnpm lint               (eslint .)
         pnpm build              (tsc -b && vite build)
         pnpm test               (vitest run)
         ./scripts/check-i18n.ps1
@@ -161,6 +162,11 @@ $runBuild = {
     cargo build
     Pop-Location
 }
+$runLint = {
+    Push-Location $RootDir
+    pnpm lint
+    Pop-Location
+}
 $runWeb = {
     Push-Location $RootDir
     pnpm build
@@ -178,14 +184,15 @@ $runArtifact = {
     & (Join-Path $ScriptDir 'check-artifact.ps1')
 }
 
-Step '1/8' 'cargo fmt --check' $runFmt
-Step '2/8' 'cargo clippy --all-targets -- -D warnings' $runClippy
-Step '3/8' 'cargo test' $runTest
-Step '4/8' 'cargo build' $runBuild
-Step '5/8' 'pnpm build (tsc -b && vite build)' $runWeb
-Step '6/8' 'pnpm test (vitest run)' $runVitest
-Step '7/8' './scripts/check-i18n.ps1' $runI18n
-Step '8/8' './scripts/check-artifact.ps1' $runArtifact
+Step '1/9' 'cargo fmt --check' $runFmt
+Step '2/9' 'cargo clippy --all-targets -- -D warnings' $runClippy
+Step '3/9' 'cargo test' $runTest
+Step '4/9' 'cargo build' $runBuild
+Step '5/9' 'pnpm lint (eslint .)' $runLint
+Step '6/9' 'pnpm build (tsc -b && vite build)' $runWeb
+Step '7/9' 'pnpm test (vitest run)' $runVitest
+Step '8/9' './scripts/check-i18n.ps1' $runI18n
+Step '9/9' './scripts/check-artifact.ps1' $runArtifact
 
 Write-Host "==> [check] all steps passed"
 exit 0

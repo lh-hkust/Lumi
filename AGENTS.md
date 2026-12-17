@@ -13,21 +13,22 @@ LumiCatch（拾光）：桌面端社交平台作品收藏器。用户粘贴链�
 ## Commands
 
 ```bash
-./scripts/check.sh         # pre-commit full check (8 steps, see below)
+./scripts/check.sh         # pre-commit full check (9 steps, see below)
 ./scripts/dev.sh           # dev mode (tauri dev)
 ./scripts/build.sh         # production build (NSIS / DMG)
 ```
 
-The check chain is **8 steps** — every step must pass; any failure stops the chain:
+The check chain is **9 steps** — every step must pass; any failure stops the chain:
 
 1. `cargo fmt --check` — format check
 2. `cargo clippy --all-targets -- -D warnings` — lint
 3. `cargo test` — Rust unit/integration tests
 4. `cargo build` — Rust build
-5. `pnpm build` — frontend build (tsc -b && vite build)
-6. `pnpm test` — frontend tests (vitest run)
-7. i18n gate (`check-i18n.sh`)
-8. artifact fake-data gate (`check-artifact.sh`)
+5. `pnpm lint` — frontend lint (eslint .)
+6. `pnpm build` — frontend build (tsc -b && vite build)
+7. `pnpm test` — frontend tests (vitest run)
+8. i18n gate (`check-i18n.sh`)
+9. artifact fake-data gate (`check-artifact.sh`)
 
 > The script wraps the full chain. Split commands for individual steps are in the script header comments.
 > Windows PowerShell uses the `.ps1` variant (same behavior); both entry points must be kept in sync when the check chain changes.

@@ -116,8 +116,8 @@ warning: not updating lockfile due to dry run
 
 | 级 | 场景 | 决策 | 条件（全部满足才动） |
 |----|------|------|---------------------|
-| **R1** | 同 semver 区间内刷新（lockfile 级：`cargo update` / `pnpm update`，不改 manifest） | **默认允许** | `./scripts/check.sh` 8/8 全绿；Cargo.lock / pnpm-lock.yaml 与对应 manifest 同一提交（R1 只动 lock 也一样——lock 单独漂移=验证基线失锚） |
-| **R2** | 跨 minor 且 MSRV 内（多为传递依赖被上游拉高） | **允许** | 全链验证（check.sh 8/8）+ CHANGELOG 记录（升级面：哪些包、为什么） |
+| **R1** | 同 semver 区间内刷新（lockfile 级：`cargo update` / `pnpm update`，不改 manifest） | **默认允许** | `./scripts/check.sh` 9/9 全绿；Cargo.lock / pnpm-lock.yaml 与对应 manifest 同一提交（R1 只动 lock 也一样——lock 单独漂移=验证基线失锚） |
+| **R2** | 跨 minor 且 MSRV 内（多为传递依赖被上游拉高） | **允许** | 全链验证（check.sh 9/9）+ CHANGELOG 记录（升级面：哪些包、为什么） |
 | **R3** | major / EOL 强制升级（先例：eslint v9 全线 EOL → v10；deprecated 全线亦同） | **允许，但须独立专项任务** | EOL / deprecated 全线证据（§1.2 全量扫描 + §1.1 安装提示交叉）；**策略等价性验证**（先例：升级前后 lint 有效策略等价的对照法——见下） |
 | **R4** | 跨 MSRV / 跨锁定线（如等 rustc 1.90 才能解锁 tauri 2.12+ / single-instance 2.5） | **默认不做，登记待决** | 解锁条件（如「rust-toolchain.toml 升 1.90」）写进登记，Issue 跟踪 |
 
@@ -150,7 +150,7 @@ warning: not updating lockfile due to dry run
    逐文件暂存（git add <file> 逐个执行，禁 git add .）；
    lock 与 manifest 同一提交
 6. check.sh 全链 + 针对性回归
-   ./scripts/check.sh 8/8 全绿；P0/P1 项加针对性回归（如 R3 工具链升级 → lint 策略对照）
+   ./scripts/check.sh 9/9 全绿；P0/P1 项加针对性回归（如 R3 工具链升级 → lint 策略对照）
 7. 证据表（§四格式：升级清单 + 前后版本 + 验证输出）
 8. CHANGELOG 条目（双语，DEP-B 先例格式）；
    升级伴随缺陷 → Issue 登记（AGENTS.md：无 Issue 不闭缺陷）
@@ -166,9 +166,9 @@ warning: not updating lockfile due to dry run
 
 | 动作 | 包 | 前版本 | 后版本 | 验证方式 | 结果 |
 |------|----|--------|--------|---------|------|
-| 升级（R1 区间内） | vite | 8.3.8 | 8.4.1 | check.sh 8/8 + 构建产物比对 | ✅ 全绿 |
-| 升级（R3 EOL 全线） | eslint | 9.39.5 | 10.16.0 | check.sh 8/8 + lint 策略等价对照 + 升级后全量 registry 扫描零 deprecated | ✅ 策略等价、消警确认 |
-| 升级（R2 MSRV 内） | rustls 等 14 传递依赖 | 0.23.46 等 | 0.23.48 等 | check.sh 8/8 + 锁文件 diff 仅版本位（无增删包） | ✅ 全绿 |
+| 升级（R1 区间内） | vite | 8.3.8 | 8.4.1 | check.sh 9/9 + 构建产物比对 | ✅ 全绿 |
+| 升级（R3 EOL 全线） | eslint | 9.39.5 | 10.16.0 | check.sh 9/9 + lint 策略等价对照 + 升级后全量 registry 扫描零 deprecated | ✅ 策略等价、消警确认 |
+| 升级（R2 MSRV 内） | rustls 等 14 传递依赖 | 0.23.46 等 | 0.23.48 等 | check.sh 9/9 + 锁文件 diff 仅版本位（无增删包） | ✅ 全绿 |
 | 回退 | （某包） | X | 回至 X | check.sh 复跑 + 回退原因 | ✅ 记录在案 |
 
 证据表随任务交付物归档（PR 描述 / 阶段包 evidence 目录），**没有证据 = 没有治理**（与 AGENTS.md 的 Verification evidence 同一律）。

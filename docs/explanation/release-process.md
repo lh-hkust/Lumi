@@ -72,7 +72,7 @@ v{MAJOR}.{MINOR}.{PATCH}
 
 1. 阶段包收尾：本阶段包全部任务已合入 `main`（「一个阶段 = 一个版本」的既有节奏，Agent 交付工作流 §6 收尾清单的「版本号同步 + Tag + 构建制品」项）；
 2. `CHANGELOG.md` 的 `[Unreleased]` 段非空（有可发布内容）；
-3. `main` 上 `./scripts/check.sh` 8/8 全绿。
+3. `main` 上 `./scripts/check.sh` 9/9 全绿。
 
 **可发布（may release）**——维护性 patch，以下全部成立时允许自主裁量发布：
 
@@ -101,7 +101,7 @@ v{MAJOR}.{MINOR}.{PATCH}
 
 | 阶梯 | 内容 | 命令 / 脚本 | 证据归档 |
 |------|------|------------|---------|
-| L1 | 门禁全链 8/8 | `./scripts/check.sh`（Windows 等价 `scripts/check.ps1`）：`cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo build` / `pnpm build` / `pnpm test` / i18n 门禁（`scripts/check-i18n.sh`）/ artifact 门禁（`scripts/check-artifact.sh`） | 完整输出日志（含 8 个步骤的 `ok` 行与总通过行） |
+| L1 | 门禁全链 9/9 | `./scripts/check.sh`（Windows 等价 `scripts/check.ps1`）：`cargo fmt --check` / `cargo clippy --all-targets -- -D warnings` / `cargo test` / `cargo build` / `pnpm lint` / `pnpm build` / `pnpm test` / i18n 门禁（`scripts/check-i18n.sh`）/ artifact 门禁（`scripts/check-artifact.sh`） | 完整输出日志（含 9 个步骤的 `ok` 行与总通过行） |
 | L2 | 干净检出构建 | 全新 `git clone`（或 `git worktree add`）tag 候选提交 → `pnpm install` → `./scripts/build.sh`（Windows：`scripts/build.ps1`）。全新 `target/` 与 `node_modules/`，不依赖本机缓存；干净检出天然不含 `src-tauri/.secrets/`（gitignore 排除）——构建成功即机械证明「正式构建不依赖入库外秘密」（T 4.10 第三硬门槛的直接落点）。通道参数（`LUMICATCH_RELEASE_CHANNEL` / endpoint / 公钥）为构建期环境变量注入的发布工程动作，不落源码 | 构建日志 + build 脚本打印的制品清单 |
 | L3 | 制品三道门禁 | 由 `scripts/build.sh` / `scripts/build.ps1` 在打包后自动执行：① 命名（对照「制品命名规范」表现行版本号；多出的旧版本产物使门禁失败）② 体积 NFR-RES-01（每个制品 < 15 MiB）③ 秘密扫描（bundle 树内无 `.secrets` / `*.seed` 条目） | artifact manifest 与门禁通过行 |
 | L4 | 安装器冒烟 | `./scripts/test-installer.sh`（Windows 上代理到 `scripts/test-installer.ps1`；非 Windows 打印 skip 并 exit 0）：静默安装（`/S /D=`）→ 启动（最小 PATH 干净环境 + 真实启动证据）→ 保留数据卸载 → 重装 → `/DELETEDATA` 卸载 → 系统状态净还原，全走查。通过标准：结尾 `done: N passed, 0 failed` 且退出码 0 | 走查输出日志（含每条 PASS 断言与重试记录）。macOS DMG 的安装走查须真实 macOS（T 4.10 前不可执行），发布记录如实写「未执行」 |
@@ -118,7 +118,7 @@ v{MAJOR}.{MINOR}.{PATCH}
 | 场景 | 验证方式 | 结果 |
 |------|---------|------|
 | 触发判据（应发布 / 可发布） | 三分法逐条核对记录 | ✅ |
-| L1 门禁全链 8/8 | ./scripts/check.sh（日志 phases/evidence/…/vX.Y.Z-l1-check.log） | ✅ |
+| L1 门禁全链 9/9 | ./scripts/check.sh（日志 phases/evidence/…/vX.Y.Z-l1-check.log） | ✅ |
 | L2 干净检出构建 | 全新 clone 构建日志 + 制品清单 | ✅ |
 | L3 制品三道门禁 | build 脚本门禁输出 | ✅ |
 | L4 安装器冒烟 | test-installer 走查日志（N passed, 0 failed） | ✅ |
