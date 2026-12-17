@@ -105,6 +105,7 @@ const LOADED_DOWNLOAD: AppliedState<DownloadValues> = {
     redownloadMissing: false,
     batteryIdleProtection: true,
     libraryDirectory: "D:\\Media\\Lumi",
+    pendingLibraryRoot: null,
   },
   busy: false,
   loaded: true,
@@ -127,6 +128,7 @@ function downloadView(state: AppliedState<DownloadValues>): string {
       onConcurrency: NOOP,
       onRedownloadMissing: NOOP,
       onBatteryIdleProtection: NOOP,
+      onPickLibraryRoot: NOOP,
     } satisfies DownloadSectionViewProps),
   );
 }

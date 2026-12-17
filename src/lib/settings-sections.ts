@@ -332,19 +332,6 @@ export async function applyBatteryIdleProtection(
 /**
  * Opens the native directory picker and persists the path as `library.root` (J6-H1).
  */
-export async function applyLibraryRoot(
-  current: DownloadValues,
-): Promise<ApplyOutcome<DownloadValues>> {
-  const picked = await pickLibraryDirectory();
-  if (picked === null) {
-    return { ok: true, values: current };
-  }
-  await setLibraryRootSetting(picked);
-  const stored = await getLibraryRootSetting();
-  return stored === picked
-    ? { ok: true, values: { ...current, pendingLibraryRoot: stored } }
-    : { ok: false, values: { ...current, pendingLibraryRoot: stored }, error: "save_failed" };
-}
 
 // ---------------------------------------------------------------------------
 // Applies — the content section
@@ -465,19 +452,6 @@ export async function applyNamingTemplate(
 /**
  * Opens the native directory picker and persists the path as `library.root` (J6-H1).
  */
-export async function applyLibraryRoot(
-  current: DownloadValues,
-): Promise<ApplyOutcome<DownloadValues>> {
-  const picked = await pickLibraryDirectory();
-  if (picked === null) {
-    return { ok: true, values: current };
-  }
-  await setLibraryRootSetting(picked);
-  const stored = await getLibraryRootSetting();
-  return stored === picked
-    ? { ok: true, values: { ...current, pendingLibraryRoot: stored } }
-    : { ok: false, values: { ...current, pendingLibraryRoot: stored }, error: "save_failed" };
-}
 
 // ---------------------------------------------------------------------------
 // Applies — the general section
@@ -507,19 +481,6 @@ export async function applyCloseBehavior(
 /**
  * Opens the native directory picker and persists the path as `library.root` (J6-H1).
  */
-export async function applyLibraryRoot(
-  current: DownloadValues,
-): Promise<ApplyOutcome<DownloadValues>> {
-  const picked = await pickLibraryDirectory();
-  if (picked === null) {
-    return { ok: true, values: current };
-  }
-  await setLibraryRootSetting(picked);
-  const stored = await getLibraryRootSetting();
-  return stored === picked
-    ? { ok: true, values: { ...current, pendingLibraryRoot: stored } }
-    : { ok: false, values: { ...current, pendingLibraryRoot: stored }, error: "save_failed" };
-}
 
 // ---------------------------------------------------------------------------
 // Applies — the notifications section

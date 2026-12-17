@@ -228,6 +228,7 @@ describe("the sections' loads", () => {
       redownloadMissing: true,
       batteryIdleProtection: false,
       libraryDirectory: "D:\\Media\\Lumi",
+      pendingLibraryRoot: null,
     });
   });
 
