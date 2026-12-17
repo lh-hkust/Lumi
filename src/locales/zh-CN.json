@@ -689,8 +689,10 @@
     "load_shrunk_floor": "高负载，下载已在最低并发",
     "open_main": "打开主窗口",
     "paste_and_collect": "粘贴并收藏",
-    "pause_resume": "暂停/恢复全部",
-    "quit": "退出"
+    "pause_all": "暂停全部",
+    "paused": "已暂停全部下载",
+    "quit": "退出",
+    "resume_all": "恢复全部"
   },
   "notifications": {
     "run_completed": {

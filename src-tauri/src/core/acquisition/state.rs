@@ -710,6 +710,34 @@ impl WorkEngine {
         self.gate.limit()
     }
 
+    /// Moves the global pause (U16-A1 / TODO-B2-01, 暂停/恢复全部 — the
+    /// tray's one engine-wide action; the design's A2-iii gate-mode bit):
+    /// pausing forgets the gate's free permits and books the in-flight
+    /// ones as reclaim debt — parked executors stay parked, in-flight
+    /// runs run to their terminals, and the scheduler's fires (which
+    /// still spawn) queue at the gate; resuming settles by the
+    /// configured limit and wakes the parked executors
+    /// (FIFO-approximate). Persistence is the caller's concern (the
+    /// tray lane pairs this with the settings write, persist-then-apply
+    /// — the `set_concurrency` precedent).
+    pub fn set_paused(&self, paused: bool) {
+        if paused {
+            self.gate.pause();
+        } else {
+            self.gate.unpause();
+        }
+        tracing::info!(
+            paused,
+            "the engine pause moved (U16-A1: queued runs hold at the gate, in-flight runs run to their terminals)"
+        );
+    }
+
+    /// Whether the engine is paused (U16-A1's status read — the tray
+    /// label and the pause mark render from it).
+    pub fn is_paused(&self) -> bool {
+        self.gate.is_paused()
+    }
+
     /// The engine's per-platform breaker table (T 3.6): the scheduler
     /// publishes its cooldown bindings here — the wiring point for
     /// 挂账 1's "下一个调度周期自动恢复" (the open-circuit rest window

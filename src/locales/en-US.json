@@ -689,8 +689,10 @@
     "load_shrunk_floor": "high load: downloads already at the minimum concurrency",
     "open_main": "Open Main Window",
     "paste_and_collect": "Paste & Collect",
-    "pause_resume": "Pause / Resume All",
-    "quit": "Quit"
+    "pause_all": "Pause All",
+    "paused": "All downloads are paused",
+    "quit": "Quit",
+    "resume_all": "Resume All"
   },
   "notifications": {
     "run_completed": {

@@ -133,14 +133,20 @@ pub fn validate_concurrency(limit: u32) -> Result<(), InvalidConcurrency> {
     }
 }
 
-/// The gate's adjustable bookkeeping: the configured limit plus the
-/// count of permits still to reclaim from finishing runs after a
-/// shrink. Invariant: permits in circulation = `limit + reclaim`, so
-/// `reclaim == 0` means the semaphore alone already bounds the runs.
+/// The gate's adjustable bookkeeping: the configured limit, the count
+/// of permits still to reclaim from finishing runs after a shrink, and
+/// the global pause mode bit (U16-A1 / TODO-B2-01). Invariants: permits
+/// in circulation = `limit + reclaim`, so `reclaim == 0` means the
+/// semaphore alone already bounds the runs; while `paused` the limit's
+/// contribution is temporarily zero (circulation == `reclaim`) — every
+/// free permit was forgotten at pause time and every permit an
+/// in-flight run returns is intercepted by the reclaimer, so the pause
+/// reuses the shrink math wholesale and `acquire` itself never changes.
 #[derive(Debug)]
 struct GateState {
     limit: u32,
     reclaim: u32,
+    paused: bool,
 }
 
 /// The global run-concurrency gate (TSK-05): a tokio semaphore wrapper
@@ -161,13 +167,71 @@ impl ConcurrencyGate {
     pub fn new(limit: u32) -> Self {
         Self {
             semaphore: Arc::new(Semaphore::new(limit as usize)),
-            state: Mutex::new(GateState { limit, reclaim: 0 }),
+            state: Mutex::new(GateState {
+                limit,
+                reclaim: 0,
+                paused: false,
+            }),
         }
     }
 
     /// The configured limit (not the momentarily free permit count).
     pub fn limit(&self) -> u32 {
         self.state.lock().expect("gate state lock").limit
+    }
+
+    /// Whether the gate is paused (U16-A1's status read — the tray
+    /// label, the tooltip mark, and the scheduler's idle fire gate
+    /// render from it).
+    pub fn is_paused(&self) -> bool {
+        self.state.lock().expect("gate state lock").paused
+    }
+
+    /// The global pause (U16-A1: 暂停 = 在闸排队的运行不启动，进行中不
+    /// 中断): forgets every free permit and books the whole limit — the
+    /// portion in flight included — as reclaim debt, the same math a
+    /// shrink runs applied to the entire limit. From that instant the
+    /// invariants make the pause hold by construction: the semaphore
+    /// holds zero free permits (parked executors stay parked — nothing
+    /// can wake them) and every permit an in-flight run returns is
+    /// intercepted by the reclaimer inside the drop's state lock (the
+    /// shrink's own interception), so a freed slot never wakes a parked
+    /// executor. In-flight runs are never disturbed. Idempotent: a
+    /// second `pause` while paused changes nothing.
+    pub fn pause(&self) {
+        let mut state = self.state.lock().expect("gate state lock");
+        if state.paused {
+            return;
+        }
+        // Available never exceeds the limit (every reclaim unit is
+        // matched by a distinct in-flight permit, so free = limit +
+        // reclaim − in-flight ≤ limit), so this forgets every free
+        // permit exactly.
+        let removed = self.semaphore.forget_permits(state.limit as usize) as u32;
+        state.reclaim += state.limit - removed;
+        state.paused = true;
+    }
+
+    /// Lifts the global pause: settles by the **configured** limit —
+    /// growth math from an effective limit of 0 to `limit` (a resize
+    /// that landed while paused already moved the bookkeeping limit): a
+    /// pending reclaim consumes the growth without touching the
+    /// semaphore, only the surplus adds permits, waking the parked
+    /// executors at once (the tokio semaphore's own wake order —
+    /// FIFO-approximate, deliberately not a contract). Idempotent.
+    pub fn unpause(&self) {
+        let mut state = self.state.lock().expect("gate state lock");
+        if !state.paused {
+            return;
+        }
+        state.paused = false;
+        let growth = state.limit;
+        let cancelled = growth.min(state.reclaim);
+        state.reclaim -= cancelled;
+        let added = growth - cancelled;
+        if added > 0 {
+            self.semaphore.add_permits(added as usize);
+        }
     }
 
     /// Admits one run, parking while the gate is full. The permit is
@@ -194,6 +258,17 @@ impl ConcurrencyGate {
     /// so `acquire` cannot fail.
     pub fn resize(&self, new_limit: u32) {
         let mut state = self.state.lock().expect("gate state lock");
+        if state.paused {
+            // Bookkeeping only (U16-A1's composition discipline): a
+            // resize landing while paused — a TSK-13 shrink or restore,
+            // a user edit on the settings page — moves the configured
+            // limit and nothing else. No permits are forgotten (the
+            // pause already forgot every free one) and none are ever
+            // added (that would unpause through the back door); the
+            // [`Self::unpause`] settlement applies the new limit.
+            state.limit = new_limit;
+            return;
+        }
         if new_limit == state.limit {
             return;
         }
@@ -272,6 +347,21 @@ pub fn persisted_limit(store: &SettingsStore) -> Option<u32> {
     // value; out-of-range rows are ignored (the default stands).
     validate_concurrency(limit).ok()?;
     Some(limit)
+}
+
+/// The settings key the global pause bit persists under (U16-A1 / B2:
+/// 重启后保持暂停 — `"1"` = paused, `"0"`/absent = running; the key
+/// rides the same `download.*` namespace the concurrency limit does,
+/// written through the typed `set_setting_bool` face).
+pub const PAUSED_SETTING_KEY: &str = "download.paused";
+
+/// Reads the persisted pause bit: a missing key answers `None` (the
+/// documented default is running); a stored `"1"`/`"0"` round-trips; an
+/// unreadable or corrupted row also answers `None` — the same tolerance
+/// [`persisted_limit`] applies, with the same failure direction: the
+/// documented default (running), never a damaged-row surprise.
+pub fn persisted_paused(store: &SettingsStore) -> Option<bool> {
+    store.get_bool(PAUSED_SETTING_KEY).ok()?
 }
 
 // ---------------------------------------------------------------------------
@@ -738,6 +828,259 @@ mod tests {
             .set_string(CONCURRENCY_SETTING_KEY, "not-a-number")
             .expect("store a corrupted row");
         assert_eq!(persisted_limit(&store), None);
+    }
+
+    /// The persisted-pause reader: missing key → None (the documented
+    /// default is running); `"1"`/`"0"` round-trip; a corrupted row
+    /// falls back to None (running) — the same tolerance the limit
+    /// reader applies, with the same failure direction.
+    #[test]
+    fn persisted_paused_tolerates_missing_and_bad_rows() {
+        let store = SettingsStore::open_in_memory().expect("in-memory settings");
+        assert_eq!(persisted_paused(&store), None, "fresh store → running");
+
+        store
+            .set_bool(PAUSED_SETTING_KEY, true)
+            .expect("store the pause");
+        assert_eq!(persisted_paused(&store), Some(true));
+        store
+            .set_bool(PAUSED_SETTING_KEY, false)
+            .expect("store the resume");
+        assert_eq!(persisted_paused(&store), Some(false));
+
+        // A corrupted row (not "1"/"0") is a loud type-mismatch error
+        // from the store; the reader tolerates it to the default.
+        store
+            .set_string(PAUSED_SETTING_KEY, "maybe")
+            .expect("store a corrupted row");
+        assert_eq!(
+            persisted_paused(&store),
+            None,
+            "a damaged row means running"
+        );
+    }
+
+    // -- the pause gate (U16-A1, TODO-B2-01) --------------------------------
+
+    /// U16-A1's regression nail (the A2-i leak this design closes by
+    /// construction): with the gate full and an executor already parked
+    /// on `acquire`, a pause followed by an in-flight release must NOT
+    /// wake the parked executor — the released permit is intercepted by
+    /// the pause's reclaim debt inside the drop's state lock, never
+    /// returned to the semaphore. 在闸排队的运行不启动.
+    #[tokio::test]
+    async fn pause_holds_parked_executors() {
+        let gate = Arc::new(ConcurrencyGate::new(1));
+        let holder = gate.acquire().await;
+        let mut parked = Box::pin(gate.acquire());
+        let still_parked = tokio::time::timeout(std::time::Duration::from_millis(50), &mut parked)
+            .await
+            .is_err();
+        assert!(still_parked, "the executor parks behind the full gate");
+
+        gate.pause();
+        assert!(gate.is_paused());
+        // The in-flight run finishes: its permit feeds the reclaimer,
+        // not the semaphore — the parked executor stays parked.
+        drop(holder);
+        let still_parked = tokio::time::timeout(std::time::Duration::from_millis(200), &mut parked)
+            .await
+            .is_err();
+        assert!(
+            still_parked,
+            "the released permit must not wake the parked executor while paused"
+        );
+        // The pause drained every free permit: nothing is available.
+        assert_eq!(gate.semaphore.available_permits(), 0);
+
+        // The unpause wakes it at once (add_permits on the settle).
+        gate.unpause();
+        assert!(!gate.is_paused());
+        let admitted = tokio::time::timeout(std::time::Duration::from_secs(1), parked)
+            .await
+            .expect("the unpause wakes the parked executor");
+        drop(admitted);
+    }
+
+    /// The unpause settles to the configured limit: parked executors
+    /// wake (FIFO-approximate — the tokio semaphore's own order, not a
+    /// contract), and the quiescent accounting restores the
+    /// circulation == limit + reclaim invariant exactly.
+    #[tokio::test]
+    async fn unpause_wakes_parked_in_fifo_approx() {
+        let gate = Arc::new(ConcurrencyGate::new(2));
+        // Two holders fill the gate so both newcomers park.
+        let holder_a = gate.acquire().await;
+        let holder_b = gate.acquire().await;
+        let mut first_parked = Box::pin(gate.acquire());
+        let mut second_parked = Box::pin(gate.acquire());
+        // Both newcomers park behind the full gate.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut first_parked)
+                .await
+                .is_err(),
+            "the first executor parks"
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut second_parked)
+                .await
+                .is_err(),
+            "the second executor parks"
+        );
+
+        gate.pause();
+        drop(holder_a);
+        drop(holder_b);
+        gate.unpause();
+        // The settle added the configured 2 permits (no debt stood —
+        // both holders' permits were consumed into it): both parked
+        // executors proceed.
+        let first = tokio::time::timeout(std::time::Duration::from_secs(1), first_parked)
+            .await
+            .expect("the first parked executor wakes");
+        let second = tokio::time::timeout(std::time::Duration::from_secs(1), second_parked)
+            .await
+            .expect("the second parked executor wakes");
+        drop(first);
+        drop(second);
+        // Quiescent accounting: all permits returned, the semaphore
+        // holds exactly the limit again.
+        assert_eq!(gate.limit(), 2);
+        assert_eq!(gate.semaphore.available_permits(), 2);
+    }
+
+    /// A resize landing while paused is bookkeeping only (the TSK-13
+    /// and user-edit composition discipline): the configured limit
+    /// moves, no permit is added (that would unpause through the back
+    /// door), nothing is available, and the unpause settles by the
+    /// **new** limit — whether the resize shrank or grew.
+    #[tokio::test]
+    async fn resize_while_paused_is_bookkeeping_only() {
+        let gate = Arc::new(ConcurrencyGate::new(3));
+        let holder = gate.acquire().await;
+        let mut parked = Box::pin(gate.acquire());
+        gate.pause();
+
+        // A TSK-13-shaped shrink, then a user-shaped grow, then a
+        // shrink again — all while paused.
+        gate.resize(1);
+        assert_eq!(gate.limit(), 1);
+        gate.resize(5);
+        assert_eq!(gate.limit(), 5);
+        gate.resize(2);
+        assert_eq!(gate.limit(), 2);
+        assert!(
+            gate.is_paused(),
+            "a resize while paused must not lift the pause"
+        );
+        assert_eq!(
+            gate.semaphore.available_permits(),
+            0,
+            "a resize while paused must not add permits"
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut parked)
+                .await
+                .is_err(),
+            "the parked executor stays parked through the resizes"
+        );
+
+        // The settle applies the new limit through the growth math:
+        // growth 2 minus the debt the pause booked (1 — the holder's
+        // in-flight permit) adds exactly one permit; the parked
+        // executor takes it, nothing stays free.
+        gate.unpause();
+        let admitted = tokio::time::timeout(std::time::Duration::from_secs(1), parked)
+            .await
+            .expect("the unpause wakes the parked executor at the new limit");
+        assert_eq!(
+            gate.semaphore.available_permits(),
+            0,
+            "the settle added growth minus the pause debt; the parked executor took it"
+        );
+        drop(admitted);
+        drop(holder);
+        // With the holder's permit now returned (the debt consumed it
+        // at the settle), the accounting settles: 2 free at limit 2.
+        assert_eq!(gate.semaphore.available_permits(), 2);
+    }
+
+    /// A pause colliding with a pending shrink (reclaim > 0) mixes the
+    /// debts through the existing growth math: the unpause cancels
+    /// `min(limit, reclaim)` of the growth and adds only the surplus —
+    /// the in-flight runs that owe both debts never over-admit.
+    #[tokio::test]
+    async fn pause_during_pending_reclaim_mixes_debts() {
+        // Two in-flight runs on a 3-gate, shrunk to 1 while both hold:
+        // reclaim 2, one free permit drained.
+        let gate = Arc::new(ConcurrencyGate::new(3));
+        let holder_a = gate.acquire().await;
+        let holder_b = gate.acquire().await;
+        gate.resize(1);
+        let mut parked = Box::pin(gate.acquire());
+
+        // The pause books the whole remaining limit as debt on top.
+        gate.pause();
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut parked)
+                .await
+                .is_err(),
+            "the newcomer parks"
+        );
+
+        // The in-flight runs finish into the mixed debt.
+        drop(holder_a);
+        drop(holder_b);
+
+        // The unpause settles by the growth math: growth = 1, the
+        // pending reclaim (2 after the drops consumed it — the pause
+        // added 1) cancels it whole, no permit is added… the parked
+        // executor stays parked until the debt is spent.
+        gate.unpause();
+        assert_eq!(
+            gate.semaphore.available_permits(),
+            0,
+            "the unpause spent its growth cancelling the reclaim debt"
+        );
+
+        // And the settle is exact from here: a second grow-and-unpause
+        // cycle (resize while running, pause, unpause) admits the
+        // parked executor at the grown limit.
+        gate.resize(2);
+        gate.pause();
+        gate.unpause();
+        let admitted = tokio::time::timeout(std::time::Duration::from_secs(1), parked)
+            .await
+            .expect("the parked executor wakes once the debts settle");
+        assert_eq!(gate.semaphore.available_permits(), 1);
+        drop(admitted);
+        // Quiescent: the limit's permits are all back.
+        assert_eq!(gate.semaphore.available_permits(), 2);
+    }
+
+    /// The accepted µs boundary (recorded, by design): a permit already
+    /// in hand when the pause lands keeps running — the pause holds
+    /// *new* starts, it never interrupts a permit that was acquired
+    /// before it (the same in-flight boundary a resize has).
+    #[tokio::test]
+    async fn permit_in_hand_boundary_accepted() {
+        let gate = Arc::new(ConcurrencyGate::new(2));
+        // The permit is acquired (in hand, "running") before the pause.
+        let in_hand = gate.acquire().await;
+        gate.pause();
+        // The in-hand permit survives the pause and releases normally
+        // on drop — into the reclaimer (the debt), never the semaphore.
+        drop(in_hand);
+        assert_eq!(gate.semaphore.available_permits(), 0);
+        // A newcomer still parks.
+        let mut parked = Box::pin(gate.acquire());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut parked)
+                .await
+                .is_err(),
+            "the pause holds the newcomer"
+        );
+        drop(parked);
     }
 
     // -- the ladder (TSK-11) -------------------------------------------------

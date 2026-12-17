@@ -459,6 +459,12 @@ fn init_engine_state(
     // after the engine is assembled and before it is managed (no run
     // can race the first adjustment).
     let stored_concurrency = crate::core::acquisition::throttle::persisted_limit(&settings);
+    // T B2-01 (U16-A1 B2: 重启后保持暂停): the persisted pause bit, read
+    // in the same one-shot window — applied below, after the engine is
+    // assembled and before any run can spawn (the persisted_limit
+    // precedent; a missing or damaged row keeps the documented default,
+    // running).
+    let stored_paused = crate::core::acquisition::throttle::persisted_paused(&settings);
     let library = Arc::new(crate::storage::library::LibraryStore::new(
         crate::storage::database::Database::open(&db_path)?,
         library_root,
@@ -673,6 +679,16 @@ fn init_engine_state(
         }
     }
 
+    // T B2-01 (U16-A1 B2): apply the persisted pause before the engine
+    // becomes reachable — a restart keeps the pause the user left in
+    // force (重启后保持暂停: an update-restart must not unleash the
+    // traffic the user paused for); the tray menu's label already
+    // rendered from the same settings row, and the badge repaint below
+    // paints the icon-side pause mark the moment the engine exists.
+    if let Some(true) = stored_paused {
+        engine.set_paused(true);
+    }
+
     // T 2.4 (TSK-17 崩溃恢复): the startup sweep runs *before* the engine
     // is managed — no IPC surface exists yet, so no zombie run can be
     // observed or coalesced onto (TSK-02), and no new download can race
@@ -735,6 +751,22 @@ fn init_engine_state(
     spawn_entry_forwarder(handle.clone(), Arc::clone(&engine));
     spawn_run_finished_forwarder(handle.clone(), Arc::clone(&engine));
     app.manage(engine);
+
+    // T B2-01 (U16-A1): a persisted pause leaves the tray carrying the
+    // pause mark from the very first moment the engine exists — the
+    // composed badge repaint paints the mark (top-left) and names it in
+    // the tooltip; the menu label already rendered from the same
+    // settings row at tray creation. The repaint is the icon-side half
+    // of "重启后保持暂停" being visible, not just in force.
+    if app
+        .try_state::<Arc<crate::core::acquisition::WorkEngine>>()
+        .is_some_and(|engine| engine.is_paused())
+    {
+        let badge_handle = handle.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::app::tray_badge::repaint(&badge_handle).await;
+        });
+    }
 
     // T 3.6 (FR-SC-02/03/05) + T 3.7 (FR-SC-06): the scheduler loop —
     // Interval and Idle triggers with the TSK-03 merge, the TSK-04

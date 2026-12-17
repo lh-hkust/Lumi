@@ -103,6 +103,7 @@ use lumicatch_lib::platform::{
 use lumicatch_lib::storage::database::Database;
 use lumicatch_lib::storage::download::{DownloaderConfig, StreamingDownloader};
 use lumicatch_lib::storage::library::LibraryStore;
+use lumicatch_lib::storage::settings::SettingsStore;
 use tokio::sync::Notify;
 
 // ---------------------------------------------------------------------------
@@ -1459,4 +1460,192 @@ async fn tsk_08_the_judge_answers_the_truth_table() {
     // The pure function agrees (the judge is its cached mouthpiece).
     assert!(idle_verdict(Some(IDLE_INPUT_AFTER), Some(0.10)));
     assert!(!idle_verdict(Some(IDLE_INPUT_AFTER), Some(0.50)));
+}
+
+// ---------------------------------------------------------------------------
+// T B2-01 (U16-A1) — the engine pause gate (暂停/恢复全部)
+// ---------------------------------------------------------------------------
+
+/// U16-A1's decision matrix, the interval row: an interval trigger
+/// still fires while the engine is paused (the pause's own semantics —
+/// the scheduler keeps timing, the runs queue at the gate), the run
+/// row lands `queued` and its executor parks (在闸排队的运行不启动);
+/// TSK-03's merge keeps the missed elapses from piling (不堆积 — the
+/// queued run is active, so every further fire coalesces onto it);
+/// and the unpause wakes the parked executor — the run runs to its
+/// terminal (the gate's own FIFO-approximate wake order).
+#[tokio::test(start_paused = true)]
+async fn u16_a1_paused_interval_fires_queue_and_merge_without_piling() {
+    let harness = harness("u16a1-interval").await;
+    let task_id = interval_task(&harness, "w-001", MIN_INTERVAL_SECS).await;
+    let scheduler = harness.start_scheduler();
+
+    // Pause before anything fires: the startup wave's release (30s
+    // grace, no run yet → due) spawns and parks at the gate.
+    harness.engine.set_paused(true);
+    assert!(harness.engine.is_paused());
+    let first = await_run_count(&harness, task_id, 1).await;
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    assert_eq!(
+        harness.store.run(first[0].id).unwrap().state,
+        RunState::Queued,
+        "the parked run stays queued at the gate while paused"
+    );
+
+    // More elapses pass while paused: the scheduler's fires coalesce
+    // through the engine's TSK-02 mutex (the queued run is active) —
+    // exactly one run row, no queue grows behind it.
+    tokio::time::sleep(Duration::from_secs(3 * MIN_INTERVAL_SECS + 90)).await;
+    assert_eq!(
+        harness.store.runs_of_task(task_id).unwrap().len(),
+        1,
+        "paused missed elapses merge onto the parked run (TSK-03), never pile"
+    );
+
+    // The unpause wakes the parked executor: it runs to its terminal.
+    harness.engine.set_paused(false);
+    let run = await_run_state(&harness, first[0].id, RunState::Succeeded).await;
+    assert!(run.finished_at.is_some());
+    scheduler.stop();
+}
+
+/// U16-A1's manual row: a manual spawn while paused lands `queued` and
+/// parks at the gate (no scheduler needed — the gate is every run
+/// source's only funnel), and the unpause wakes it.
+#[tokio::test(start_paused = true)]
+async fn u16_a1_manual_run_parks_while_paused_and_resumes() {
+    let harness = harness("u16a1-manual").await;
+    let task_id = interval_task(&harness, "w-001", 6 * MIN_INTERVAL_SECS).await;
+
+    harness.engine.set_paused(true);
+    let SpawnOutcome::Started(run_id) = harness.engine.spawn_run(task_id).await.unwrap() else {
+        panic!("the manual spawn starts (the run row lands queued)");
+    };
+    // The executor parks: the row stays queued across a long window.
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    assert_eq!(
+        harness.store.run(run_id).unwrap().state,
+        RunState::Queued,
+        "the manual run parks at the gate while paused"
+    );
+
+    harness.engine.set_paused(false);
+    await_run_state(&harness, run_id, RunState::Succeeded).await;
+}
+
+/// U16-A1's in-flight row (进行中不中断): a run that already passed the
+/// gate when the pause landed runs to its terminal undisturbed — the
+/// pause holds *starts*, it never interrupts an executing body.
+#[tokio::test(start_paused = true)]
+async fn u16_a1_inflight_runs_finish_while_paused() {
+    let harness = harness("u16a1-inflight").await;
+    let gate = Arc::new(Notify::new());
+    harness
+        .adapter
+        .set("w-001", WorkBehavior::Gate(Arc::clone(&gate)));
+    let task_id = interval_task(&harness, "w-001", 6 * MIN_INTERVAL_SECS).await;
+
+    // The run starts unpaused and holds mid-flight (the adapter gate).
+    let SpawnOutcome::Started(run_id) = harness.engine.spawn_run(task_id).await.unwrap() else {
+        panic!("the run starts");
+    };
+    await_run_state(&harness, run_id, RunState::Running).await;
+
+    // Pause mid-flight, then let the run finish: it reaches its
+    // terminal undisturbed.
+    harness.engine.set_paused(true);
+    gate.notify_waiters();
+    let finished = await_run_state(&harness, run_id, RunState::Succeeded).await;
+    assert!(finished.finished_at.is_some());
+}
+
+/// The reviewed §7-1 fix (U16-A1): while the engine is paused an idle
+/// trigger does not fire — otherwise the parked run would start at
+/// resume time without re-checking the idle window (an idle run
+/// starting at a non-idle moment). The idle predicate holds true
+/// throughout; the pause holds the fire; the unpause (still idle)
+/// releases it.
+#[tokio::test(start_paused = true)]
+async fn u16_a1_idle_task_does_not_fire_while_paused() {
+    let harness = harness("u16a1-idle").await;
+    harness.idle.set(true);
+    let task_id = harness
+        .engine
+        .create_scheduled_task(
+            "tpipe://work/w-001",
+            &DownloadOptions::default(),
+            None,
+            &TriggerKind::Idle {
+                min_gap_secs: MIN_INTERVAL_SECS,
+            },
+        )
+        .await
+        .expect("the idle task persists");
+
+    let scheduler = harness.start_scheduler();
+    harness.engine.set_paused(true);
+    // The grace releases and several poll cadences pass: the idle
+    // predicate is true, the gap is vacuously satisfied, the pause is
+    // the only thing holding the fire — and it holds.
+    tokio::time::sleep(Duration::from_secs(STARTUP_CATCHUP_DELAY.as_secs() + 240)).await;
+    assert!(
+        harness.store.runs_of_task(task_id).unwrap().is_empty(),
+        "the pause holds the idle fire (§7-1: no run queues that would start un-idle at resume)"
+    );
+
+    // Resume while still idle: the trigger releases.
+    harness.engine.set_paused(false);
+    let first = await_run_count(&harness, task_id, 1).await;
+    await_run_state(&harness, first[0].id, RunState::Succeeded).await;
+    scheduler.stop();
+}
+
+/// U16-A1's persistence round trip (B2: 重启后保持暂停): pause, write
+/// the settings row (the tray lane's persist-then-apply order), then
+/// the startup application on a "restarted" engine — the persisted
+/// reader answers the stored bit, the application (the same formula
+/// the engine wiring runs: read the row, apply before any run can
+/// spawn) leaves the fresh engine paused, and a manual run parks at
+/// its gate until the unpause.
+#[tokio::test(start_paused = true)]
+async fn u16_a1_persisted_pause_applies_to_a_restarted_engine() {
+    let pausing = harness("u16a1-persist").await;
+    pausing.engine.set_paused(true);
+    let store = SettingsStore::open_in_memory().expect("in-memory settings");
+    store
+        .set_bool(
+            lumicatch_lib::core::acquisition::throttle::PAUSED_SETTING_KEY,
+            true,
+        )
+        .expect("the pause row lands");
+    assert_eq!(
+        lumicatch_lib::core::acquisition::throttle::persisted_paused(&store),
+        Some(true)
+    );
+
+    // The "restart": a fresh engine (a second harness over its own
+    // collaborators), the startup wiring's application formula applied
+    // before any run can spawn.
+    let restarted = harness("u16a1-persist-b").await;
+    if let Some(true) = lumicatch_lib::core::acquisition::throttle::persisted_paused(&store) {
+        restarted.engine.set_paused(true);
+    }
+    assert!(
+        restarted.engine.is_paused(),
+        "the restarted engine starts paused (the persisted bit applied)"
+    );
+
+    // The restarted engine parks a manual run until the unpause.
+    let task_id = interval_task(&restarted, "w-001", 6 * MIN_INTERVAL_SECS).await;
+    let SpawnOutcome::Started(run_id) = restarted.engine.spawn_run(task_id).await.unwrap() else {
+        panic!("the manual spawn starts");
+    };
+    tokio::time::sleep(Duration::from_secs(90)).await;
+    assert_eq!(
+        restarted.store.run(run_id).unwrap().state,
+        RunState::Queued,
+        "the restarted (paused) engine parks the run at the gate"
+    );
+    restarted.engine.set_paused(false);
+    await_run_state(&restarted, run_id, RunState::Succeeded).await;
 }

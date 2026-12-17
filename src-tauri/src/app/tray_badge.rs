@@ -13,18 +13,22 @@
 //! ([`paint_badge`]) and named in the tooltip — the two surfaces every
 //! desktop tray offers.
 //!
-//! # The marks render (T 4.7's second mark)
+//! The marks render (T 4.7's second mark; U16-A1's third)
 //!
 //! The tray icon's appearance is **one composition**: since T 4.7 the icon
 //! can carry two marks at once — this badge (unseen archives, an opaque
 //! blue disc in the bottom-right corner) and the load-shrink episode's
 //! amber mark (a sustained-high-CPU episode, bottom-left —
-//! `app::load_shrink`'s state). Both are painted over the same base icon,
-//! so neither feature may render on its own: a solo repaint would wipe
-//! the other's pixels. [`repaint`] is the single entry — it reads every
+//! `app::load_shrink`'s state). U16-A1 adds the third: the engine
+//! pause's slate mark (top-left, `app::tray`'s toggle sets it through
+//! the engine's own paused state). All three paint over the same base
+//! icon, so no feature may render on its own: a solo repaint would wipe
+//! the others' pixels. [`repaint`] is the single entry — it reads every
 //! mark's current state and composes pixels and tooltip together (the
 //! marks occupy disjoint corners, so they can never overwrite each
-//! other).
+//! other). The pause mark reads the **engine** directly (the gate's own
+//! paused bit — the mark can never drift from the gate), so the
+//! badge's callers never set it.
 //!
 //! ASSUMPTION (T 4.2): the badge ignores the notification switch and
 //! 免打扰. The spec pairs it with the system notification but gates only
@@ -32,6 +36,7 @@
 //! a user who turned notifications off still sees what was archived.
 
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
 
 use tauri::{AppHandle, Manager, Runtime};
 
@@ -39,6 +44,7 @@ use crate::app::load_shrink::{MarkState, ShrinkMark};
 use crate::app::notification::texts;
 use crate::app::tray;
 use crate::core::acquisition::RunFinished;
+use crate::core::acquisition::WorkEngine;
 
 /// Unseen new archives since the user last looked at the main window.
 /// Interior mutability over an atomic: the count changes from async tasks
@@ -64,25 +70,36 @@ const RING_RGB: [u8; 3] = [255, 255, 255];
 /// (the same light ring under it).
 const SHRINK_RGB: [u8; 3] = [217, 119, 6];
 
-/// Which corner of the icon a mark's disc sits in. The two marks occupy
-/// disjoint corners so the composition can never overwrite the other's
-/// pixels.
+/// The pause mark's color (U16-A1): slate — distinct from the badge's
+/// blue and the shrink mark's amber at a glance, and deliberately not a
+/// warning color: a pause is the user's own action, an inactive state
+/// rather than an alarm. Readable on light and dark icon backgrounds
+/// alike (the same light ring under it).
+const PAUSE_RGB: [u8; 3] = [71, 85, 105];
+
+/// Which corner of the icon a mark's disc sits in. The three marks
+/// occupy disjoint corners so the composition can never overwrite the
+/// others' pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MarkCorner {
     /// The unseen-archives badge.
     BottomRight,
     /// The load-shrink episode's mark (T 4.7).
     BottomLeft,
+    /// The engine pause's mark (U16-A1).
+    TopLeft,
 }
 
 impl MarkCorner {
-    /// The disc's center coordinate on one axis for an icon of `edge`
-    /// pixels (the disc hugs the corner with the same inset on both
-    /// axes).
-    fn center(self, edge: u32, radius: f64) -> f64 {
+    /// The disc's center coordinates for an icon of `edge` pixels (the
+    /// disc hugs its corner with the same inset on both axes).
+    fn center(self, edge: u32, radius: f64) -> (f64, f64) {
+        let near = radius + 1.0;
+        let far = f64::from(edge) - radius - 1.0;
         match self {
-            MarkCorner::BottomRight => f64::from(edge) - radius - 1.0,
-            MarkCorner::BottomLeft => radius + 1.0,
+            MarkCorner::BottomRight => (far, far),
+            MarkCorner::BottomLeft => (near, far),
+            MarkCorner::TopLeft => (near, near),
         }
     }
 }
@@ -105,8 +122,7 @@ fn paint_disc(rgba: &[u8], width: u32, height: u32, corner: MarkCorner, rgb: [u8
     }
     let edge = width.min(height);
     let radius = badge_radius(edge);
-    let center_x = corner.center(edge, radius);
-    let center_y = f64::from(edge) - radius - 1.0;
+    let (center_x, center_y) = corner.center(edge, radius);
     // The bounding box that can still contain part of the disc.
     let reach = radius + 1.5;
     let first_x = (center_x - reach).max(0.0).floor() as u32;
@@ -150,6 +166,14 @@ pub(crate) fn paint_shrink_mark(rgba: &[u8], width: u32, height: u32) -> Vec<u8>
     paint_disc(rgba, width, height, MarkCorner::BottomLeft, SHRINK_RGB)
 }
 
+/// Paints the engine pause's mark (U16-A1: an opaque slate disc in the
+/// top-left corner — the pause's icon face; the menu label and the
+/// tooltip part carry the words, the tray is the only status surface
+/// by v1 design).
+pub(crate) fn paint_pause_mark(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
+    paint_disc(rgba, width, height, MarkCorner::TopLeft, PAUSE_RGB)
+}
+
 /// The fraction of a pixel covered by an edge at signed distance `d`
 /// (positive inside): a one-pixel linear ramp.
 fn coverage(distance: f64) -> f64 {
@@ -172,7 +196,7 @@ fn blend(pixel: &[u8], color: [u8; 3], coverage: f64) -> [u8; 4] {
 
 /// The tooltip for a marks state: the app title alone, or the title with
 /// each present mark's text named after it (" — "-joined, in a fixed
-/// order — the badge first, the shrink state second).
+/// order — the badge first, the shrink state second, the pause third).
 pub(crate) fn tooltip_for(app_title: &str, parts: &[&str]) -> String {
     if parts.is_empty() {
         app_title.to_owned()
@@ -196,6 +220,13 @@ fn shrink_text(document: &serde_json::Value, state: MarkState) -> Result<String,
         MarkState::Off => "tray.load_shrunk",
     };
     tray::text_from(document, key)
+}
+
+/// The pause mark's tooltip text from a locale document (`tray.paused`
+/// — the same locale source every other mark's copy reads; a missing
+/// key degrades to the pixels only, never a blank tooltip part).
+fn pause_text(document: &serde_json::Value) -> Result<String, String> {
+    tray::text_from(document, "tray.paused")
 }
 
 /// Adds a finished run's new entries to the badge and repaints the tray. A
@@ -246,15 +277,17 @@ pub(crate) async fn clear<R: Runtime>(app: &AppHandle<R>) {
 /// with a trace record — a mark must never take the app down.
 ///
 /// Deprecated shape kept internal since T 4.7: the composition entry is
-/// [`repaint`], which reads every mark's state (the badge count and
-/// the load-shrink episode) — a render from one mark's state alone
-/// would wipe the other's pixels. [`record_finished`] and [`clear`] go
-/// through [`repaint`]; this private render is the shared tail.
-async fn render<R: Runtime>(app: &AppHandle<R>, unseen: i64, mark: MarkState) {
+/// [`repaint`], which reads every mark's state (the badge count, the
+/// load-shrink episode, the engine pause) — a render from one mark's
+/// state alone would wipe the others' pixels. [`record_finished`] and
+/// [`clear`] go through [`repaint`]; this private render is the shared
+/// tail.
+async fn render<R: Runtime>(app: &AppHandle<R>, unseen: i64, mark: MarkState, paused: bool) {
     let Some(tray_icon) = app.tray_by_id(tray::TRAY_ID) else {
         tracing::debug!(
             unseen,
             shrunk = mark != MarkState::Off,
+            paused,
             "no tray icon to mark (degraded mode)"
         );
         return;
@@ -293,6 +326,17 @@ async fn render<R: Runtime>(app: &AppHandle<R>, unseen: i64, mark: MarkState) {
             ),
         }
     }
+    if paused {
+        // A missing key degrades to the mark's pixels only (the same
+        // tolerance every mark's text takes).
+        match pause_text(&document) {
+            Ok(text) => parts.push(text),
+            Err(error) => tracing::warn!(
+                error,
+                "the pause text is missing; the tooltip keeps the other parts"
+            ),
+        }
+    }
     let tooltip = tooltip_for(
         &title,
         &parts.iter().map(String::as_str).collect::<Vec<_>>(),
@@ -305,13 +349,16 @@ async fn render<R: Runtime>(app: &AppHandle<R>, unseen: i64, mark: MarkState) {
         Some(icon) => {
             let mut rgba = icon.rgba().to_vec();
             let (width, height) = (icon.width(), icon.height());
+            if paused {
+                rgba = paint_pause_mark(&rgba, width, height);
+            }
             if mark != MarkState::Off {
                 rgba = paint_shrink_mark(&rgba, width, height);
             }
             if unseen > 0 {
                 rgba = paint_badge(&rgba, width, height);
             }
-            let painted = if mark != MarkState::Off || unseen > 0 {
+            let painted = if paused || mark != MarkState::Off || unseen > 0 {
                 tauri::image::Image::new_owned(rgba, width, height)
             } else {
                 icon.clone()
@@ -325,11 +372,13 @@ async fn render<R: Runtime>(app: &AppHandle<R>, unseen: i64, mark: MarkState) {
 }
 
 /// The one tray-marks composition (since T 4.7): repaints the tray from
-/// **every** mark's current state — the badge's unseen count and the
-/// load-shrink episode's mark. The badge's own mutations
-/// ([`record_finished`], [`clear`]) and the load-shrink monitor's
-/// transitions all go through here, so no single mark's repaint can wipe
-/// another's pixels or tooltip part.
+/// **every** mark's current state — the badge's unseen count, the
+/// load-shrink episode's mark, and the engine pause's mark (U16-A1,
+/// read from the gate itself so the mark can never drift from it). The
+/// badge's own mutations ([`record_finished`], [`clear`]), the
+/// load-shrink monitor's transitions, and the pause toggle
+/// (`app::tray`) all go through here, so no single mark's repaint can
+/// wipe another's pixels or tooltip part.
 pub(crate) async fn repaint<R: Runtime>(app: &AppHandle<R>) {
     let unseen = app
         .try_state::<TrayBadge>()
@@ -339,7 +388,10 @@ pub(crate) async fn repaint<R: Runtime>(app: &AppHandle<R>) {
         .try_state::<ShrinkMark>()
         .map(|mark| mark.state())
         .unwrap_or(MarkState::Off);
-    render(app, unseen, mark).await;
+    let paused = app
+        .try_state::<Arc<WorkEngine>>()
+        .is_some_and(|engine| engine.is_paused());
+    render(app, unseen, mark, paused).await;
 }
 
 #[cfg(test)]
@@ -427,21 +479,6 @@ mod tests {
         assert!(paint_badge(&[], 0, 0).is_empty());
     }
 
-    /// The tooltip names each present mark's part; no mark, the title
-    /// alone.
-    #[test]
-    fn the_tooltip_names_each_present_mark() {
-        assert_eq!(tooltip_for("LumiCatch", &[]), "LumiCatch");
-        assert_eq!(
-            tooltip_for("LumiCatch", &["3 条新归档"]),
-            "LumiCatch — 3 条新归档"
-        );
-        assert_eq!(
-            tooltip_for("LumiCatch", &["3 条新归档", "高负载，下载已减速"]),
-            "LumiCatch — 3 条新归档 — 高负载，下载已减速"
-        );
-    }
-
     /// The shrink mark (T 4.7) is an opaque amber disc in the
     /// **bottom-left** corner — the same disc style the badge paints,
     /// the disjoint corner so the two marks never overwrite each other.
@@ -518,6 +555,121 @@ mod tests {
         // The reverse order composes the same two discs.
         let reversed = paint_shrink_mark(&paint_badge(&icon, width, height), width, height);
         assert_eq!(both, reversed, "the disjoint corners are order-free");
+    }
+
+    /// The pause mark (U16-A1) is an opaque slate disc in the
+    /// **top-left** corner — the third disjoint corner, the same disc
+    /// style the other two marks paint, never touching their corners.
+    #[test]
+    fn the_pause_mark_is_an_opaque_slate_disc_in_the_top_left_corner() {
+        let (width, height) = (32_u32, 32_u32);
+        let icon = vec![10_u8; (width * height * 4) as usize];
+        let painted = paint_pause_mark(&icon, width, height);
+        assert_eq!(painted.len(), icon.len());
+
+        let radius = badge_radius(width);
+        let (cx, cy) = (radius + 1.0, radius + 1.0);
+        let pixel = |x: u32, y: u32, buffer: &[u8]| {
+            let index = ((y * width + x) * 4) as usize;
+            [
+                buffer[index],
+                buffer[index + 1],
+                buffer[index + 2],
+                buffer[index + 3],
+            ]
+        };
+
+        // The disc's center: hugging the top-left corner, opaque pause
+        // color.
+        let center_pixel = pixel(cx.floor() as u32, cy.floor() as u32, &painted);
+        assert_eq!(&center_pixel[..3], &PAUSE_RGB);
+        assert_eq!(center_pixel[3], 255);
+
+        // The other two marks' corners: exactly the original (the
+        // three marks are disjoint).
+        let shrink_x = (radius + 1.0).floor() as u32;
+        let shrink_y = (f64::from(height) - radius - 1.0).floor() as u32;
+        assert_eq!(
+            pixel(shrink_x, shrink_y, &painted),
+            [10, 10, 10, 10],
+            "the pause mark never touches the shrink mark's corner"
+        );
+        let badge_center = (f64::from(width) - radius - 1.0).floor() as u32;
+        assert_eq!(
+            pixel(badge_center, badge_center, &painted),
+            [10, 10, 10, 10],
+            "the pause mark never touches the badge's corner"
+        );
+        // The far corner (bottom-right diagonal): untouched.
+        assert_eq!(pixel(31, 31, &painted), [10, 10, 10, 10]);
+    }
+
+    /// The three marks compose (U16-A1's third): pause + shrink + badge
+    /// over the same base leave all three discs intact in their own
+    /// corners — the order [`render`] paints in, and any order agrees
+    /// (the corners are disjoint).
+    #[test]
+    fn the_three_marks_compose_without_overwriting_each_other() {
+        let (width, height) = (32_u32, 32_u32);
+        let icon = vec![10_u8; (width * height * 4) as usize];
+        let all = paint_badge(
+            &paint_shrink_mark(&paint_pause_mark(&icon, width, height), width, height),
+            width,
+            height,
+        );
+
+        let pixel = |x: u32, y: u32| {
+            let index = ((y * width + x) * 4) as usize;
+            [all[index], all[index + 1], all[index + 2]]
+        };
+        let radius = badge_radius(width);
+        assert_eq!(
+            pixel((radius + 1.0) as u32, (radius + 1.0) as u32),
+            PAUSE_RGB
+        );
+        let shrink_y = (f64::from(height) - radius - 1.0).floor() as u32;
+        assert_eq!(pixel((radius + 1.0) as u32, shrink_y), SHRINK_RGB);
+        let badge_center = (f64::from(width) - radius - 1.0).floor() as u32;
+        assert_eq!(pixel(badge_center, badge_center), BADGE_RGB);
+    }
+
+    /// The tooltip names each present mark's part in order — the pause
+    /// third (U16-A1), after the badge and the shrink state.
+    #[test]
+    fn the_tooltip_names_each_present_mark() {
+        assert_eq!(tooltip_for("LumiCatch", &[]), "LumiCatch");
+        assert_eq!(
+            tooltip_for("LumiCatch", &["3 条新归档"]),
+            "LumiCatch — 3 条新归档"
+        );
+        assert_eq!(
+            tooltip_for("LumiCatch", &["3 条新归档", "高负载，下载已减速"]),
+            "LumiCatch — 3 条新归档 — 高负载，下载已减速"
+        );
+        assert_eq!(
+            tooltip_for("LumiCatch", &["已暂停全部下载"]),
+            "LumiCatch — 已暂停全部下载"
+        );
+        assert_eq!(
+            tooltip_for(
+                "LumiCatch",
+                &["3 条新归档", "高负载，下载已减速", "已暂停全部下载"]
+            ),
+            "LumiCatch — 3 条新归档 — 高负载，下载已减速 — 已暂停全部下载",
+            "all three marks can coexist (暂停+收缩+未读 is a real state)"
+        );
+    }
+
+    /// Both embedded locale documents carry the pause mark's tooltip
+    /// key (`tray.paused`) — the compile-time-adjacent pin that keeps
+    /// the pause render's degrade path the never-taken one.
+    #[test]
+    fn both_languages_carry_the_pause_mark_text() {
+        for language in ["zh-CN", "en-US"] {
+            let document = tray::document(language);
+            let text = pause_text(&document).unwrap_or_else(|error| panic!("{language}: {error}"));
+            assert!(!text.is_empty(), "{language}: empty pause text");
+        }
     }
 
     /// Both embedded locale documents carry the shrink mark's tooltip

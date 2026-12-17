@@ -889,7 +889,16 @@ impl Scheduler {
             .expect("pending map lock")
             .get(&task.id)
             .copied();
-        let idle = matches!(task.trigger, TriggerKind::Idle { .. }) && self.idle.is_idle();
+        // T B2-01 (U16-A1, the reviewed §7-1 fix): while the engine is
+        // paused an idle trigger does not fire — otherwise the parked
+        // run would start at resume time without re-checking the idle
+        // window (an idle run starting at a non-idle moment). Interval
+        // triggers still fire and park at the gate (the pause's own
+        // semantics — 在闸排队的运行不启动), and the catch-up wave
+        // releases into the gate unchanged (TSK-06's obligations hold).
+        let idle = matches!(task.trigger, TriggerKind::Idle { .. })
+            && self.idle.is_idle()
+            && !self.engine.is_paused();
         let plan = evaluate(
             now,
             task.state,

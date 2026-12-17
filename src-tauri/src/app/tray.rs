@@ -78,7 +78,12 @@ pub(crate) const EN_US_LOCALE_JSON: &str = include_str!("../../../src/locales/en
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TrayTexts {
     open_main: String,
-    pause_resume: String,
+    /// The pause action's label — shown while the engine runs (U16-A1:
+    /// the label names the action a click will perform).
+    pause_all: String,
+    /// The resume action's label — shown while the engine is paused
+    /// (U16-A1: the label is the state — seeing "恢复全部" means paused).
+    resume_all: String,
     paste_and_collect: String,
     quit: String,
     /// Tooltip text (`app.title` — the brand title, not a `tray.*` key).
@@ -116,7 +121,8 @@ fn tray_texts_for(language: &str) -> Result<TrayTexts, String> {
 fn tray_texts_from(document: &serde_json::Value) -> Result<TrayTexts, String> {
     Ok(TrayTexts {
         open_main: text_from(document, "tray.open_main")?,
-        pause_resume: text_from(document, "tray.pause_resume")?,
+        pause_all: text_from(document, "tray.pause_all")?,
+        resume_all: text_from(document, "tray.resume_all")?,
         paste_and_collect: text_from(document, "tray.paste_and_collect")?,
         quit: text_from(document, "tray.quit")?,
         app_title: text_from(document, "app.title")?,
@@ -294,11 +300,15 @@ pub(crate) fn set_tray_icon_state<R: Runtime>(app: &AppHandle<R>, state: TrayIco
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TrayMenuAction {
     OpenMain,
+    /// 暂停/恢复全部 (IA §4 / U16-A1): toggle the engine's global pause —
+    /// queued runs hold at the gate, in-flight runs run to their
+    /// terminals; the menu label flips to the pending action.
+    PauseResume,
     /// 粘贴并收藏 (IA §4 / T 4.1): read the clipboard, silently create —
     /// the `app::clipboard` lane (no window raised).
     PasteCollect,
     Quit,
-    /// The remaining placeholder (disabled) and unknown ids.
+    /// The unknown ids.
     Ignored,
 }
 
@@ -306,6 +316,7 @@ enum TrayMenuAction {
 fn menu_action(menu_id: &str) -> TrayMenuAction {
     match menu_id {
         MENU_ID_OPEN_MAIN => TrayMenuAction::OpenMain,
+        MENU_ID_PAUSE_RESUME => TrayMenuAction::PauseResume,
         MENU_ID_PASTE_COLLECT => TrayMenuAction::PasteCollect,
         MENU_ID_QUIT => TrayMenuAction::Quit,
         _ => TrayMenuAction::Ignored,
@@ -325,19 +336,27 @@ pub(crate) fn open_main_window<R: Runtime>(app: &AppHandle<R>) {
 
 /// Builds the four-item tray menu (IA §4) in the given language.
 ///
-/// 暂停/恢复全部 is the remaining placeholder item, **disabled** until
-/// Phase 2's global pause gate enables it — disabled items stay visible
-/// so the menu shape ships whole (FR-SH-01-A1 菜单项齐全) while the
-/// behavior lands with its phase. 粘贴并收藏 went live with T 4.1 (the
-/// clipboard collect lane in `app::clipboard`).
-fn build_menu<R: Runtime>(app: &AppHandle<R>, texts: &TrayTexts) -> tauri::Result<Menu<R>> {
+/// 暂停/恢复全部 is live (U16-A1): enabled, and its label names the
+/// action a click will perform — `pause_all` while the engine runs,
+/// `resume_all` while it is paused (the label is the state, the
+/// Dropbox/qBittorrent tray caliber). 粘贴并收藏 went live with T 4.1
+/// (the clipboard collect lane in `app::clipboard`).
+fn build_menu<R: Runtime>(
+    app: &AppHandle<R>,
+    texts: &TrayTexts,
+    paused: bool,
+) -> tauri::Result<Menu<R>> {
     let open_main =
         MenuItem::with_id(app, MENU_ID_OPEN_MAIN, &texts.open_main, true, None::<&str>)?;
     let pause_resume = MenuItem::with_id(
         app,
         MENU_ID_PAUSE_RESUME,
-        &texts.pause_resume,
-        false,
+        if paused {
+            &texts.resume_all
+        } else {
+            &texts.pause_all
+        },
+        true,
         None::<&str>,
     )?;
     let paste_and_collect = MenuItem::with_id(
@@ -385,7 +404,13 @@ pub(crate) fn init<R: Runtime>(app: &AppHandle<R>) {
 fn create_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     let language = language_at_startup(app);
     let texts = tray_texts_for(language)?;
-    let menu = build_menu(app, &texts).map_err(|error| error.to_string())?;
+    // U16-A1: the tray is built before the engine exists (the fixed
+    // startup sequence), so the label's first render reads the same
+    // settings row the engine application applies moments later — the
+    // two agree, and every post-startup refresh reads the engine (the
+    // live truth).
+    let paused = paused_at_startup(app);
+    let menu = build_menu(app, &texts, paused).map_err(|error| error.to_string())?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
@@ -395,6 +420,16 @@ fn create_tray<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
         .tooltip(&texts.app_title)
         .on_menu_event(|app, event| match menu_action(event.id().as_ref()) {
             TrayMenuAction::OpenMain => open_main_window(app),
+            // U16-A1: the toggle lane never raises a window (the
+            // paste-collect caliber); the async half — the settings
+            // write, the menu re-render, the badge repaint — rides the
+            // async runtime.
+            TrayMenuAction::PauseResume => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    toggle_pause_resume(&app).await;
+                });
+            }
             // IA §4: read the clipboard → silently create (no window
             // raised); the whole lane lives in `app::clipboard`.
             TrayMenuAction::PasteCollect => crate::app::clipboard::paste_and_collect(app),
@@ -446,6 +481,77 @@ fn language_at_startup<R: Runtime>(app: &AppHandle<R>) -> &'static str {
     }
 }
 
+/// The pause toggle's one action (U16-A1 / TODO-B2-01): flip the
+/// engine's global pause. Persist first, then apply — a failed write
+/// leaves both the stored bit and the live gate untouched (the settings
+/// command's order); then re-render the two tray surfaces: the menu
+/// label (and tooltip) through the refresh path, the icon's pause mark
+/// through the composed badge repaint (which re-composes the tooltip
+/// last, so it must run after the menu refresh). The tray lane never
+/// raises a window (the paste-collect caliber) and never posts a
+/// notification — the user acted; the immediate visual change is the
+/// confirmation (静默无干扰).
+pub(crate) async fn toggle_pause_resume<R: Runtime>(app: &AppHandle<R>) {
+    let Some(engine) = app.try_state::<std::sync::Arc<crate::core::acquisition::WorkEngine>>()
+    else {
+        tracing::warn!("the pause toggle found no engine; nothing to pause");
+        return;
+    };
+    let target = !engine.is_paused();
+    // Persist-then-apply: the row lands first, so a failed write
+    // leaves the live engine untouched (they can never diverge through
+    // this lane).
+    let store_app = app.clone();
+    let persisted = tauri::async_runtime::spawn_blocking(move || {
+        let store = store_app.state::<SettingsStore>();
+        store.set_bool(
+            crate::core::acquisition::throttle::PAUSED_SETTING_KEY,
+            target,
+        )
+    })
+    .await;
+    match persisted {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            tracing::warn!(
+                error = %error,
+                "the pause bit could not be persisted; the live engine is untouched"
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "the pause persistence task failed; the live engine is untouched"
+            );
+            return;
+        }
+    }
+    engine.set_paused(target);
+    // The label re-render (the item's text flips to the pending action)
+    // and the composed icon repaint (the pause mark paints on or off).
+    if let Err(error) = refresh_menu(app).await {
+        tracing::warn!(
+            error = %error,
+            "the tray menu could not be re-rendered after the pause toggle"
+        );
+    }
+    super::tray_badge::repaint(app).await;
+}
+
+/// Reads the persisted pause bit at startup (U16-A1): the tray is built
+/// before the engine exists (the fixed startup sequence), so the label's
+/// first render reads the same settings row the engine application
+/// applies moments later — the two agree; every post-startup refresh
+/// reads the engine instead. A missing or damaged row (or a missing
+/// store) keeps the documented default: running.
+fn paused_at_startup<R: Runtime>(app: &AppHandle<R>) -> bool {
+    let Some(store) = app.try_state::<SettingsStore>() else {
+        return false;
+    };
+    crate::core::acquisition::throttle::persisted_paused(&store).unwrap_or(false)
+}
+
 /// Rebuilds the tray menu after a language switch (FR-SH-08 联动).
 ///
 /// Driven by the `refresh_tray_menu` IPC command: reads the persisted
@@ -463,7 +569,10 @@ pub(crate) async fn refresh_menu<R: Runtime>(app: &AppHandle<R>) -> Result<(), S
     let tray: TrayIcon<R> = app
         .tray_by_id(TRAY_ID)
         .ok_or_else(|| "the system tray is unavailable".to_owned())?;
-    let menu = build_menu(app, &texts).map_err(|error| error.to_string())?;
+    // U16-A1: the label renders the engine's live pause state (the
+    // refresh runs post-startup, where the engine always exists in the
+    // live app; a harness without one reads the running default).
+    let menu = build_menu(app, &texts, engine_paused(app)).map_err(|error| error.to_string())?;
     tray.set_menu(Some(menu))
         .map_err(|error| error.to_string())?;
     // The tooltip carries the localized app title; keep it in step with the
@@ -476,7 +585,7 @@ pub(crate) async fn refresh_menu<R: Runtime>(app: &AppHandle<R>) -> Result<(), S
     }
     tracing::info!(
         language = language,
-        "tray menu rebuilt after a language switch"
+        "tray menu rebuilt (the labels re-read: language + engine pause state)"
     );
     Ok(())
 }
@@ -505,6 +614,14 @@ fn tray_mode_of<R: Runtime>(app: &AppHandle<R>) -> TrayMode {
     app.try_state::<TrayMode>()
         .map(|mode| *mode)
         .unwrap_or(TrayMode::Tray)
+}
+
+/// The engine's pause state for the menu label (U16-A1); `false`
+/// without a managed engine (a harness that runs no engine — the
+/// running default, never a panic).
+fn engine_paused<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.try_state::<std::sync::Arc<crate::core::acquisition::WorkEngine>>()
+        .is_some_and(|engine| engine.is_paused())
 }
 
 /// Parsed `shell.close_behavior` setting (FR-SH-02).
@@ -655,7 +772,8 @@ mod tests {
                 tray_texts_for(language).unwrap_or_else(|error| panic!("{language}: {error}"));
             for label in [
                 &texts.open_main,
-                &texts.pause_resume,
+                &texts.pause_all,
+                &texts.resume_all,
                 &texts.paste_and_collect,
                 &texts.quit,
                 &texts.app_title,
@@ -665,12 +783,14 @@ mod tests {
         }
     }
 
-    /// The zh-CN menu copy matches the locale file verbatim (T 0.7 keys).
+    /// The zh-CN menu copy matches the locale file verbatim (T 0.7 keys;
+    /// U16-A1's split pair: the label names the pending action).
     #[test]
     fn zh_cn_tray_texts_match_the_locale_file() {
         let texts = tray_texts_for("zh-CN").expect("zh-CN parses");
         assert_eq!(texts.open_main, "打开主窗口");
-        assert_eq!(texts.pause_resume, "暂停/恢复全部");
+        assert_eq!(texts.pause_all, "暂停全部");
+        assert_eq!(texts.resume_all, "恢复全部");
         assert_eq!(texts.paste_and_collect, "粘贴并收藏");
         assert_eq!(texts.quit, "退出");
     }
@@ -680,7 +800,8 @@ mod tests {
     fn en_us_tray_texts_match_the_locale_file() {
         let texts = tray_texts_for("en-US").expect("en-US parses");
         assert_eq!(texts.open_main, "Open Main Window");
-        assert_eq!(texts.pause_resume, "Pause / Resume All");
+        assert_eq!(texts.pause_all, "Pause All");
+        assert_eq!(texts.resume_all, "Resume All");
         assert_eq!(texts.paste_and_collect, "Paste & Collect");
         assert_eq!(texts.quit, "Quit");
     }
@@ -714,53 +835,57 @@ mod tests {
     // Menu structure (FR-SH-01-A1 four items, placeholders disabled)
     // ------------------------------------------------------------------
 
-    /// The menu carries the four IA items in order, with open-main,
-    /// paste-and-collect (live since T 4.1) and quit enabled and the
-    /// Phase 2 pause placeholder disabled, in both languages —
-    /// direct-called against the mock runtime.
+    /// The menu carries the four IA items in order, all enabled, in both
+    /// languages and both pause states — and the pause item's label
+    /// names the action a click will perform (`pause_all` while
+    /// running, `resume_all` while paused: the label is the state —
+    /// U16-A1's dynamic-label caliber) — direct-called against the mock
+    /// runtime.
     #[test]
-    fn menu_has_four_ia_items_with_the_pause_placeholder_disabled() {
+    fn menu_renders_pause_label_by_state() {
         let app = tauri::test::mock_app();
         for language in ["zh-CN", "en-US"] {
             let texts = tray_texts_for(language).expect("locale parses");
-            let menu = build_menu(app.handle(), &texts).expect("menu builds");
-            let items = menu.items().expect("items are readable");
-            assert_eq!(items.len(), 4, "{language}: four IA items");
+            for (paused, expected) in [(false, &texts.pause_all), (true, &texts.resume_all)] {
+                let menu = build_menu(app.handle(), &texts, paused).expect("menu builds");
+                let items = menu.items().expect("items are readable");
+                assert_eq!(items.len(), 4, "{language}: four IA items");
 
-            let labels: Vec<String> = items
-                .iter()
-                .map(|item| {
-                    item.as_menuitem()
-                        .expect("every tray item is a plain menu item")
-                        .text()
-                        .expect("label is readable")
-                })
-                .collect();
-            assert_eq!(
-                labels,
-                [
-                    texts.open_main.clone(),
-                    texts.pause_resume.clone(),
-                    texts.paste_and_collect.clone(),
-                    texts.quit.clone(),
-                ],
-                "{language}: IA §4 order 打开主窗口/暂停恢复/粘贴收藏/退出"
-            );
+                let labels: Vec<String> = items
+                    .iter()
+                    .map(|item| {
+                        item.as_menuitem()
+                            .expect("every tray item is a plain menu item")
+                            .text()
+                            .expect("label is readable")
+                    })
+                    .collect();
+                assert_eq!(
+                    labels,
+                    [
+                        texts.open_main.clone(),
+                        expected.clone(),
+                        texts.paste_and_collect.clone(),
+                        texts.quit.clone(),
+                    ],
+                    "{language}, paused={paused}: IA §4 order 打开主窗口/暂停恢复/粘贴收藏/退出"
+                );
 
-            let enabled: Vec<bool> = items
-                .iter()
-                .map(|item| {
-                    item.as_menuitem()
-                        .expect("plain menu item")
-                        .is_enabled()
-                        .expect("enabled state is readable")
-                })
-                .collect();
-            assert_eq!(
-                enabled,
-                [true, false, true, true],
-                "{language}: the pause placeholder disabled, the live actions enabled"
-            );
+                let enabled: Vec<bool> = items
+                    .iter()
+                    .map(|item| {
+                        item.as_menuitem()
+                            .expect("plain menu item")
+                            .is_enabled()
+                            .expect("enabled state is readable")
+                    })
+                    .collect();
+                assert_eq!(
+                    enabled,
+                    [true, true, true, true],
+                    "{language}, paused={paused}: every item live (U16-A1 lit the pause item)"
+                );
+            }
         }
     }
 
@@ -771,12 +896,98 @@ mod tests {
     #[test]
     fn menu_ids_map_to_actions() {
         assert_eq!(menu_action("open-main"), TrayMenuAction::OpenMain);
+        assert_eq!(menu_action("pause-resume"), TrayMenuAction::PauseResume);
         assert_eq!(menu_action("paste-collect"), TrayMenuAction::PasteCollect);
         assert_eq!(menu_action("quit"), TrayMenuAction::Quit);
-        // The remaining placeholder item is disabled, and unknown ids
-        // must not act.
-        assert_eq!(menu_action("pause-resume"), TrayMenuAction::Ignored);
+        // Unknown ids must not act.
         assert_eq!(menu_action("anything-else"), TrayMenuAction::Ignored);
+    }
+
+    // ------------------------------------------------------------------
+    // The pause toggle lane (U16-A1: engine + persistence, no window)
+    // ------------------------------------------------------------------
+
+    /// A defaults source that always answers the default options —
+    /// the tray-lane engine fixture's collaborator.
+    struct FixedSource;
+
+    impl crate::core::acquisition::OptionsSource for FixedSource {
+        fn defaults(
+            &self,
+        ) -> Result<crate::core::acquisition::DownloadOptions, crate::storage::database::DbError>
+        {
+            Ok(crate::core::acquisition::DownloadOptions::default())
+        }
+
+        fn redownload_missing(&self) -> Result<bool, crate::storage::database::DbError> {
+            Ok(false)
+        }
+    }
+
+    /// A minimal live engine for the tray-lane tests: an empty registry,
+    /// the real downloader, an in-memory library, and the in-memory task
+    /// store — the collaborators the pause lane touches (the gate), with
+    /// zero platform surface.
+    fn tray_lane_engine() -> std::sync::Arc<crate::core::acquisition::WorkEngine> {
+        let registry = crate::platform::AdapterRegistry::new();
+        let downloader = crate::storage::download::StreamingDownloader::new(Default::default())
+            .expect("the downloader constructs");
+        let library = crate::storage::library::LibraryStore::new(
+            crate::storage::database::Database::open_in_memory().expect("in-memory db"),
+            std::env::temp_dir(),
+        )
+        .expect("the library store opens");
+        let tasks = std::sync::Arc::new(crate::core::acquisition::TaskModelStore::new(
+            crate::storage::database::Database::open_in_memory().expect("in-memory db"),
+        ));
+        std::sync::Arc::new(crate::core::acquisition::WorkEngine::new(
+            std::sync::Arc::new(registry),
+            std::sync::Arc::new(downloader),
+            std::sync::Arc::new(library),
+            std::sync::Arc::new(FixedSource),
+            tasks,
+        ))
+    }
+
+    /// U16-A1: one toggle pauses the engine and persists the row; the
+    /// second toggle resumes and persists the flip back — the
+    /// persist-then-apply order keeps the stored bit and the live gate
+    /// in step through the lane (the toggle runs without a tray icon;
+    /// the menu-label half is `menu_renders_pause_label_by_state`
+    /// above, the icon mark's half is the tray_badge suite).
+    #[test]
+    fn pause_action_toggles_engine_and_persists() {
+        let app = tauri::test::mock_app();
+        app.manage(SettingsStore::open_in_memory().expect("in-memory store"));
+        app.manage(tray_lane_engine());
+        let engine = app.state::<std::sync::Arc<crate::core::acquisition::WorkEngine>>();
+        assert!(!engine.is_paused(), "the fresh engine runs");
+
+        tauri::async_runtime::block_on(toggle_pause_resume(app.handle()));
+        assert!(engine.is_paused(), "the toggle paused the engine");
+        {
+            let store = app.state::<SettingsStore>();
+            assert_eq!(
+                store
+                    .get_bool(crate::core::acquisition::throttle::PAUSED_SETTING_KEY)
+                    .expect("the row reads"),
+                Some(true),
+                "the pause bit persisted (download.paused = 1)"
+            );
+        }
+
+        tauri::async_runtime::block_on(toggle_pause_resume(app.handle()));
+        assert!(!engine.is_paused(), "the second toggle resumed the engine");
+        {
+            let store = app.state::<SettingsStore>();
+            assert_eq!(
+                store
+                    .get_bool(crate::core::acquisition::throttle::PAUSED_SETTING_KEY)
+                    .expect("the row reads"),
+                Some(false),
+                "the resume bit persisted (download.paused = 0)"
+            );
+        }
     }
 
     // ------------------------------------------------------------------
