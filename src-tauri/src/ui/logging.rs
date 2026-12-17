@@ -17,5 +17,11 @@
 pub fn get_log_directory<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<Option<String>, String> {
-    Ok(crate::app::logging::resolve_logs_dir(&app).map(|path| path.display().to_string()))
+    match crate::app::logging::resolve_logs_dir(&app) {
+        Ok(path) => Ok(Some(path.display().to_string())),
+        Err(reason) => {
+            tracing::warn!(reason = %reason, "the logs directory is unavailable");
+            Ok(None)
+        }
+    }
 }

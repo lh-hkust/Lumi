@@ -26,6 +26,7 @@ import {
   applyCloseBehavior,
   applyConcurrency,
   applyContentSwitch,
+  applyLibraryRoot,
   applyNamingTemplate,
   applyNotificationsEnabled,
   applyQuality,
@@ -243,6 +244,7 @@ export interface DownloadSectionViewProps {
   onConcurrency: (limit: number) => void;
   onRedownloadMissing: (value: boolean) => void;
   onBatteryIdleProtection: (value: boolean) => void;
+  onPickLibraryRoot: () => void;
 }
 
 /** The download section's rendered contract (presentational — the tests render it directly). */
@@ -251,6 +253,7 @@ export function DownloadSectionView({
   onConcurrency,
   onRedownloadMissing,
   onBatteryIdleProtection,
+  onPickLibraryRoot,
 }: DownloadSectionViewProps) {
   const { t } = useTranslation();
   const { values, busy, loaded, error } = state;
@@ -262,6 +265,10 @@ export function DownloadSectionView({
         : String(limit),
   }));
   const directoryUnavailable = loaded && values.libraryDirectory === null;
+  const rootPendingRestart =
+    values.pendingLibraryRoot !== null &&
+    values.libraryDirectory !== null &&
+    values.pendingLibraryRoot !== values.libraryDirectory;
 
   return (
     <SectionCard section="download">
@@ -302,14 +309,32 @@ export function DownloadSectionView({
           label={t("settings.download.library_directory")}
           hint={t("settings.download.library_directory_hint")}
         >
-          <AppInput
-            className="font-mono text-xs"
-            readOnly
-            value={values.libraryDirectory ?? ""}
-            placeholder={
-              directoryUnavailable ? t("settings.download.library_directory_unavailable") : ""
-            }
-          />
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-3">
+              <AppInput
+                className="font-mono text-xs"
+                readOnly
+                value={values.libraryDirectory ?? ""}
+                placeholder={
+                  directoryUnavailable ? t("settings.download.library_directory_unavailable") : ""
+                }
+              />
+              <AppButton
+                variant="outline"
+                size="sm"
+                disabled={busy}
+                onClick={onPickLibraryRoot}
+                data-settings-pick-library-root="true"
+              >
+                {t("settings.download.library_directory_change")}
+              </AppButton>
+            </div>
+            {rootPendingRestart && (
+              <p className="text-xs text-muted-foreground" role="status">
+                {t("settings.download.library_directory_pending_restart")}
+              </p>
+            )}
+          </div>
         </SettingField>
         <ApplyError error={error} />
       </div>
@@ -336,6 +361,7 @@ export function DownloadSection() {
           applyBatteryIdleProtection(values, value),
         )
       }
+      onPickLibraryRoot={() => void commit(values, applyLibraryRoot(values))}
     />
   );
 }

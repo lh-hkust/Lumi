@@ -224,6 +224,7 @@ pub fn run() {
             crate::ui::settings::set_battery_idle_protection,
             crate::ui::settings::get_battery_idle_protection,
             crate::ui::settings::get_library_directory,
+            crate::ui::settings::pick_library_directory,
             crate::ui::window_theme::sync_window_theme,
             crate::ui::logging::get_log_directory,
             crate::ui::tray::refresh_tray_menu,

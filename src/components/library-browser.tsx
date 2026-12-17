@@ -41,7 +41,7 @@ import { LibraryTagFilter } from "@/components/library-tag-filter";
 import { RestoreDialog } from "@/components/restore-dialog";
 import { cleanupErrorCode, deleteLibraryOrphan, removeLibraryEntries } from "@/lib/library-cleanup";
 import { VerifyDialog } from "@/components/verify-dialog";
-import { VirtualScroller } from "@/components/virtual-scroller";
+import { VirtualScroller, type ScrollAnchor } from "@/components/virtual-scroller";
 import { revealPath } from "@/lib/acquisition";
 import {
   cachedCover,
@@ -87,6 +87,7 @@ import {
   nextPageQuery,
   refreshQuery,
   ENTRY_REFRESH_DEBOUNCE_MS,
+  ENTRY_REFRESH_MAX_WAIT_MS,
   SEARCH_DEBOUNCE_MS,
 } from "@/lib/library-browse-state";
 import {
@@ -308,6 +309,7 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
   restoreRef.current = restore;
   const inFlight = useRef(false);
   const refreshTimer = useRef<number | null>(null);
+  const refreshMaxWaitTimer = useRef<number | null>(null);
 
   // — the committed search: debounced behind the keystrokes —
   useEffect(() => {
@@ -384,6 +386,7 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
   }, []);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+  const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
   useEffect(() => {
     const sentinel = sentinelRef.current;
     if (!sentinel) return;
@@ -397,34 +400,71 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
     return () => observer.disconnect();
   }, [loadMore, state.hasMore, state.nextOffset, state.entries.length]);
 
-  // — the auto-refresh: the library_entry_created feed, debounced into
-  // one batched re-query of the loaded prefix (the event-side
-  // throttle) — the new cards appear at the top of the
-  // most-recent-first order without disturbing
-  // the scroll position —
+  // — the auto-refresh: debounced with a max-wait cap (TODO-B2-03 item 1)
+  // and scroll preservation (TODO-B2-03 item 2) —
   useEffect(() => {
+    const runRefresh = () => {
+      if (refreshTimer.current !== null) {
+        window.clearTimeout(refreshTimer.current);
+        refreshTimer.current = null;
+      }
+      if (refreshMaxWaitTimer.current !== null) {
+        window.clearTimeout(refreshMaxWaitTimer.current);
+        refreshMaxWaitTimer.current = null;
+      }
+      const latest = stateRef.current;
+      const seq = latest.requestSeq;
+      // Capture the scroll anchor (TODO-B2-03 item 2).
+      const scrollContainer = document.querySelector<HTMLElement>("[data-browse-scroll]");
+      let anchorEntryKey: string | null = null;
+      if (scrollContainer && scrollAnchorRef.current && latest.entries.length > 0) {
+        const scrollFraction =
+          scrollContainer.scrollHeight > scrollContainer.clientHeight
+            ? scrollContainer.scrollTop / (scrollContainer.scrollHeight - scrollContainer.clientHeight)
+            : 0;
+        const anchorEntryIndex = Math.min(
+          Math.max(0, Math.floor(scrollFraction * latest.entries.length)),
+          latest.entries.length - 1,
+        );
+        anchorEntryKey = keyId(keyOf(latest.entries[anchorEntryIndex]));
+        scrollAnchorRef.current.captureAnchor(anchorEntryIndex);
+      }
+      queryLibrary(refreshQuery(latest))
+        .then((page) => {
+          dispatch({ type: "results-loaded", page, seq });
+          // Restore the scroll anchor (TODO-B2-03 item 2).
+          if (anchorEntryKey && scrollAnchorRef.current) {
+            const newIndex = page.entries.findIndex(
+              (e) => keyId(keyOf(e)) === anchorEntryKey,
+            );
+            if (newIndex >= 0) {
+              window.requestAnimationFrame(() => {
+                scrollAnchorRef.current?.restoreAnchor(newIndex);
+              });
+            }
+          }
+        })
+        .catch(() => {
+          /* silent: the next entry event retries the refresh */
+        });
+      libraryFacets()
+        .then((facets) => dispatch({ type: "facets-loaded", facets }))
+        .catch(() => {
+          /* the dropdowns keep their current options */
+        });
+      void loadOrganizeLists();
+    };
     const promise = onLibraryEntryCreated(() => {
       dispatch({ type: "entry-created" });
       if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
-      refreshTimer.current = window.setTimeout(() => {
-        refreshTimer.current = null;
-        const latest = stateRef.current;
-        const seq = latest.requestSeq;
-        queryLibrary(refreshQuery(latest))
-          .then((page) => dispatch({ type: "results-loaded", page, seq }))
-          .catch(() => {
-            /* silent: the next entry event retries the refresh */
-          });
-        libraryFacets()
-          .then((facets) => dispatch({ type: "facets-loaded", facets }))
-          .catch(() => {
-            /* the dropdowns keep their current options */
-          });
-        void loadOrganizeLists();
-      }, ENTRY_REFRESH_DEBOUNCE_MS);
+      refreshTimer.current = window.setTimeout(runRefresh, ENTRY_REFRESH_DEBOUNCE_MS);
+      if (refreshMaxWaitTimer.current === null) {
+        refreshMaxWaitTimer.current = window.setTimeout(runRefresh, ENTRY_REFRESH_MAX_WAIT_MS);
+      }
     });
     return () => {
       if (refreshTimer.current !== null) window.clearTimeout(refreshTimer.current);
+      if (refreshMaxWaitTimer.current !== null) window.clearTimeout(refreshMaxWaitTimer.current);
       void promise.then((unlisten) => unlisten());
     };
   }, [loadOrganizeLists]);
@@ -1182,6 +1222,7 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
               renderRow={renderRow}
               onViewportWidth={handleViewportWidth}
               scrollAttribute="data-browse-scroll"
+              anchorRef={scrollAnchorRef}
               footer={
                 <>
                   {loadingMore ? (

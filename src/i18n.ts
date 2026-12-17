@@ -30,6 +30,10 @@ void i18next.use(initReactI18next).init({
   },
   // React already escapes rendered text; i18next must not double-escape.
   interpolation: { escapeValue: false },
+  parseMissingKeyHandler: (key: string) => {
+    const lastSegment = key.split(".").pop() ?? key;
+    return `[${lastSegment}]`;
+  },
 });
 
 // Dev-only fixture locale key: the `fixture` platform's display name is
@@ -83,6 +87,16 @@ export async function applyPersistedLanguage(): Promise<void> {
     await i18next.changeLanguage(stored);
   }
 }
+
+i18next.on("languageChanged", (lng: string) => {
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = lng;
+    const title = i18next.t("app.title");
+    if (title && !title.startsWith("[") && !title.endsWith("]")) {
+      document.title = title;
+    }
+  }
+});
 
 /**
  * Switches the UI language immediately, then persists the choice.

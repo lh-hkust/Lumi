@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 import {
   createHeightModel,
@@ -9,6 +16,14 @@ import {
   visibleWindow,
   type HeightModel,
 } from "@/lib/virtual-list";
+
+/**
+ * The imperative scroll anchor handle (TODO-B2-03 item 2).
+ */
+export interface ScrollAnchor {
+  captureAnchor: (entryIndex: number) => void;
+  restoreAnchor: (newEntryIndex: number) => void;
+}
 
 /**
  * The windowed list container (T 2.8's core, T 2.7's reuse — IA-03):
@@ -36,6 +51,7 @@ export function VirtualScroller({
   onViewportWidth,
   footer,
   scrollAttribute,
+  anchorRef,
 }: {
   /** Changing this (the view switch) rebuilds the height model — different row semantics. */
   resetKey: string;
@@ -47,6 +63,7 @@ export function VirtualScroller({
   footer: ReactNode;
   /** The scroller container's data attribute name (probe targeting). */
   scrollAttribute?: string;
+  anchorRef?: React.MutableRefObject<ScrollAnchor | null>;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const modelRef = useRef<ScrollerModel>({
@@ -57,6 +74,38 @@ export function VirtualScroller({
   const [viewport, setViewport] = useState(0);
   const [revision, setRevision] = useState(0);
   const rafPending = useRef<number | null>(null);
+
+  // The scroll anchor (TODO-B2-03 item 2).
+  const anchorState = useRef<{ scrollTop: number; entryOffsetY: number } | null>(null);
+
+  const captureAnchor = useCallback((entryIndex: number) => {
+    const container = containerRef.current;
+    if (!container) return;
+    anchorState.current = {
+      scrollTop: container.scrollTop,
+      entryOffsetY: offsetY(modelRef.current, entryIndex),
+    };
+  }, []);
+
+  const restoreAnchor = useCallback((newEntryIndex: number) => {
+    const container = containerRef.current;
+    const anchor = anchorState.current;
+    if (!container || !anchor) return;
+    anchorState.current = null;
+    const newOffsetY = offsetY(modelRef.current, newEntryIndex);
+    const delta = newOffsetY - anchor.entryOffsetY;
+    container.scrollTop = anchor.scrollTop + delta;
+    setScrollTop(container.scrollTop);
+  }, []);
+
+  useEffect(() => {
+    if (anchorRef) {
+      anchorRef.current = { captureAnchor, restoreAnchor };
+    }
+    return () => {
+      if (anchorRef) anchorRef.current = null;
+    };
+  }, [anchorRef, captureAnchor, restoreAnchor]);
 
   // Rebuild/resize the model as the rows change. Idempotent per render
   // (the same inputs rebuild the same model), so Strict Mode's double

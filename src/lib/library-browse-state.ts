@@ -23,6 +23,12 @@ export const SEARCH_DEBOUNCE_MS = 200;
  */
 export const ENTRY_REFRESH_DEBOUNCE_MS = 500;
 
+/**
+ * The maximum wait (ms) before a coalesced refresh fires regardless of
+ * continued entry events (TODO-B2-03 item 1).
+ */
+export const ENTRY_REFRESH_MAX_WAIT_MS = 2000;
+
 /** How several selected tags combine (FR-LB-10: union / intersection). */
 export type TagMatch = "any" | "all";
 

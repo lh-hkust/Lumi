@@ -235,6 +235,15 @@ pub fn get_library_directory<R: tauri::Runtime>(
         .map(|engine| engine.library_root().display().to_string()))
 }
 
+/// Opens the native OS directory picker (J6-H1). Returns None on cancel.
+#[tauri::command]
+pub async fn pick_library_directory() -> Result<Option<String>, String> {
+    let result = tauri::async_runtime::spawn_blocking(|| rfd::FileDialog::new().pick_folder())
+        .await
+        .map_err(|error| format!("the directory picker task could not run: {error}"))?;
+    Ok(result.map(|path_buf| path_buf.display().to_string()))
+}
+
 // ---------------------------------------------------------------------------
 // The paste history (T U.14, UX-R1-08 / IA §3)
 // ---------------------------------------------------------------------------

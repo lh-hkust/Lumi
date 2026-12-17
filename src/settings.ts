@@ -233,6 +233,41 @@ export async function getLibraryDirectory(): Promise<string | null> {
 }
 
 // ---------------------------------------------------------------------------
+// The library root picker (J6-H1, deferred from Phase 3)
+// ---------------------------------------------------------------------------
+
+export const LIBRARY_ROOT_KEY = "library.root";
+
+export async function pickLibraryDirectory(): Promise<string | null> {
+  if (!hasTauriBridge()) return null;
+  try {
+    return await invoke<string | null>("pick_library_directory");
+  } catch (error) {
+    console.warn("settings: the directory picker failed", error);
+    return null;
+  }
+}
+
+export async function getLibraryRootSetting(): Promise<string | null> {
+  if (!hasTauriBridge()) return null;
+  try {
+    return await invoke<string | null>("get_setting", { key: LIBRARY_ROOT_KEY });
+  } catch (error) {
+    console.warn("settings: could not read the library.root setting", error);
+    return null;
+  }
+}
+
+export async function setLibraryRootSetting(path: string): Promise<void> {
+  if (!hasTauriBridge()) return;
+  try {
+    await invoke("set_setting", { key: LIBRARY_ROOT_KEY, value: path });
+  } catch (error) {
+    console.warn("settings: could not persist the library root", error);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // The system-notification switch (T 4.2, FR-SH-12)
 // ---------------------------------------------------------------------------
 

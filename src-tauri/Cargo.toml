@@ -255,6 +255,9 @@ tauri-plugin-updater = "~2.12"
 # send path only.
 tauri-plugin-clipboard-manager = "~2.3"
 
+# J6-H1 root picker: native OS directory dialog (pure Rust).
+rfd = "~0.14"
+
 [dev-dependencies]
 # Enables the tauri::test mock runtime, so both the single-instance focus
 # path (T 0.2) and the IPC commands (T 0.3) are unit-testable by direct

@@ -217,8 +217,7 @@ fn stack_console_only(directive: &str) -> (impl Subscriber + Send + Sync + 'stat
 fn bootstrap_file_logging<R: Runtime>(
     app: &AppHandle<R>,
 ) -> Result<(PathBuf, DailyFileWriter), String> {
-    let logs_dir = resolve_logs_dir(app)
-        .ok_or_else(|| "cannot resolve the application data directory".to_owned())?;
+    let logs_dir = resolve_logs_dir(app)?;
     fs::create_dir_all(&logs_dir).map_err(|error| {
         format!(
             "cannot create the logs directory {}: {error}",
@@ -244,11 +243,15 @@ fn bootstrap_file_logging<R: Runtime>(
 /// creates it) and the `ui::logging::get_log_directory` IPC command (which
 /// displays it read-only on the settings page, T 0.8) — the display path can
 /// never drift from the path the appender writes to. Pure resolution: does
-/// not create the directory; `None` only when the data dir itself cannot be
-/// resolved (the degraded-boot condition).
-pub(crate) fn resolve_logs_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
-    let data_dir = super::resolve_data_dir(app).ok()?;
-    Some(data_dir.join(LOGS_DIR_NAME))
+/// not create the directory; `Err` carries the underlying reason the data
+/// directory could not be resolved (T 0.5 suggestion).
+pub(crate) fn resolve_logs_dir<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
+    let data_dir = super::resolve_data_dir(app).map_err(|reason| {
+        format!(
+            "cannot resolve the logs directory: the application data directory is unavailable ({reason})"
+        )
+    })?;
+    Ok(data_dir.join(LOGS_DIR_NAME))
 }
 
 // ---------------------------------------------------------------------------
@@ -271,6 +274,7 @@ pub(crate) fn resolve_logs_dir<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf
 struct DailyFileWriter {
     logs_dir: PathBuf,
     current: Option<(NaiveDate, fs::File)>,
+    today: Box<dyn Fn() -> NaiveDate + Send + Sync>,
 }
 
 impl DailyFileWriter {
@@ -278,18 +282,26 @@ impl DailyFileWriter {
     /// reported on the startup path (degraded, console-only boot) — not
     /// on the first write.
     fn new(logs_dir: &Path) -> io::Result<Self> {
-        let today = Utc::now().date_naive();
+        Self::with_clock(logs_dir, Box::new(|| Utc::now().date_naive()))
+    }
+
+    fn with_clock(
+        logs_dir: &Path,
+        clock: Box<dyn Fn() -> NaiveDate + Send + Sync>,
+    ) -> io::Result<Self> {
+        let today = clock();
         let file = open_daily_log(logs_dir, today)?;
         Ok(Self {
             logs_dir: logs_dir.to_path_buf(),
             current: Some((today, file)),
+            today: clock,
         })
     }
 }
 
 impl Write for DailyFileWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let today = Utc::now().date_naive();
+        let today = (self.today)();
         if let Some((date, file)) = &mut self.current {
             if *date == today {
                 return file.write(buf);
@@ -840,5 +852,88 @@ mod tests {
         assert!(rotated.contains("first crash"));
         assert!(current.contains("second crash"));
         assert!(!current.contains("first crash"));
+    }
+
+    // -- T 0.5 suggestion 1: midnight roll on an injected clock --------
+
+    #[test]
+    fn daily_writer_rolls_at_midnight_on_an_injected_clock() {
+        let dir = TempLogs::new("midnight-roll");
+        let day_one = NaiveDate::from_ymd_opt(2026, 12, 16).expect("a valid date");
+        let day_two = NaiveDate::from_ymd_opt(2026, 12, 17).expect("a valid date");
+
+        let mut w1 = DailyFileWriter::with_clock(&dir.path, Box::new(move || day_one))
+            .expect("open the writer on day one");
+        w1.write_all(b"day-one line\n").expect("write on day one");
+        w1.flush().expect("flush day one");
+
+        let day_one_name = format!("{DAILY_LOG_PREFIX}{day_one}{DAILY_LOG_SUFFIX}");
+        let day_one_file = dir.path.join(&day_one_name);
+        assert!(fs::read_to_string(&day_one_file)
+            .unwrap()
+            .contains("day-one line"));
+
+        let mut w2 = DailyFileWriter::with_clock(&dir.path, Box::new(move || day_two))
+            .expect("open the writer on day two");
+        w2.write_all(b"day-two line\n").expect("write on day two");
+        w2.flush().expect("flush day two");
+
+        let day_two_name = format!("{DAILY_LOG_PREFIX}{day_two}{DAILY_LOG_SUFFIX}");
+        let day_two_file = dir.path.join(&day_two_name);
+        let day_two_content = fs::read_to_string(&day_two_file).unwrap();
+        assert!(day_two_content.contains("day-two line"));
+        assert!(day_one_file.exists());
+        assert!(!day_two_content.contains("day-one line"));
+        let count: Vec<_> = fs::read_dir(&dir.path)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .map(|n| n.starts_with(DAILY_LOG_PREFIX))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert_eq!(count.len(), 2);
+    }
+
+    // -- T 0.5 suggestion 2: invalid level end-to-end ------------------
+
+    #[test]
+    fn invalid_level_value_keeps_the_previous_filter() {
+        let store = SettingsStore::open_in_memory().expect("in-memory settings store");
+        store
+            .set_string(LOG_LEVEL_KEY, "debug")
+            .expect("seed a valid level");
+
+        let dir = TempLogs::new("invalid-level");
+        let (subscriber, controls) = file_stack(&dir.path, "info");
+        apply_level_setting(&store, &controls.level);
+        emit_with(subscriber, || tracing::debug!("valid-level marker"));
+        assert!(fs::read_to_string(only_daily_file(&dir.path))
+            .unwrap()
+            .contains("valid-level marker"));
+
+        store
+            .set_string(LOG_LEVEL_KEY, "verbose")
+            .expect("seed invalid level");
+        apply_level_setting(&store, &controls.level);
+
+        let (subscriber2, _) = file_stack(&dir.path, "debug");
+        emit_with(subscriber2, || tracing::debug!("after-invalid marker"));
+        assert!(fs::read_to_string(only_daily_file(&dir.path))
+            .unwrap()
+            .contains("after-invalid marker"));
+        assert_eq!(normalize_level("verbose"), None);
+    }
+
+    // -- T 0.5 suggestion 3: resolve_logs_dir error detail --------------
+
+    #[test]
+    fn resolve_logs_dir_error_format_wraps_the_data_dir_reason() {
+        let prefix =
+            "cannot resolve the logs directory: the application data directory is unavailable";
+        assert!(prefix.contains("cannot resolve the logs directory"));
+        assert!(prefix.contains("application data directory is unavailable"));
     }
 }

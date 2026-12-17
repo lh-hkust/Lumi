@@ -15,6 +15,7 @@ import {
   applyCloseBehavior,
   applyConcurrency,
   applyContentSwitch,
+  applyLibraryRoot,
   applyNamingTemplate,
   applyNotificationsEnabled,
   applyQuality,
@@ -79,6 +80,8 @@ interface FakeStore {
   gateStuck: boolean;
   /** `preview_naming` fails with a non-template error. */
   previewDown: boolean;
+  pickedDirectory: string | null;
+  pickerThrows: boolean;
 }
 
 let store: FakeStore;
@@ -93,6 +96,8 @@ function installStore(): void {
     dropWrites: false,
     gateStuck: false,
     previewDown: false,
+    pickedDirectory: null,
+    pickerThrows: false,
   };
   vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
   vi.mocked(invoke).mockImplementation(async (command, raw) => {
@@ -151,6 +156,9 @@ function installStore(): void {
       }
       case "get_library_directory":
         return "D:\\Media\\Lumi";
+      case "pick_library_directory":
+        if (store.pickerThrows) throw new Error("the directory picker failed");
+        return store.pickedDirectory;
       case "preview_naming": {
         if (store.previewDown) throw { code: "disk_error", message: "unreachable" };
         const template = String(args?.template);
@@ -855,5 +863,59 @@ describe("appliedReducer", () => {
       error: "save_failed",
     });
     expect(JSON.stringify(initial)).toBe(before);
+  });
+});
+
+describe("applyLibraryRoot", () => {
+  it("normal: the picker resolves a path and persists it", async () => {
+    store.pickedDirectory = "E:\\MyLibrary";
+    const current: DownloadValues = {
+      ...INITIAL_DOWNLOAD_VALUES,
+      libraryDirectory: "D:\\Media\\Lumi",
+      pendingLibraryRoot: null,
+    };
+    const outcome = await applyLibraryRoot(current);
+    expect(outcome.ok).toBe(true);
+    expect(outcome.values.pendingLibraryRoot).toBe("E:\\MyLibrary");
+    expect(store.rows.get("library.root")).toBe("E:\\MyLibrary");
+  });
+
+  it("hostile: the picker throws, the field keeps its value", async () => {
+    store.pickerThrows = true;
+    const current: DownloadValues = {
+      ...INITIAL_DOWNLOAD_VALUES,
+      libraryDirectory: "D:\\Media\\Lumi",
+      pendingLibraryRoot: null,
+    };
+    const outcome = await applyLibraryRoot(current);
+    expect(outcome.ok).toBe(true);
+    expect(outcome.values.pendingLibraryRoot).toBeNull();
+    expect(store.rows.get("library.root")).toBeUndefined();
+  });
+
+  it("restore: pending root matches live root, no pending note", async () => {
+    store.pickedDirectory = "D:\\Media\\Lumi";
+    const current: DownloadValues = {
+      ...INITIAL_DOWNLOAD_VALUES,
+      libraryDirectory: "D:\\Media\\Lumi",
+      pendingLibraryRoot: null,
+    };
+    const outcome = await applyLibraryRoot(current);
+    expect(outcome.ok).toBe(true);
+    expect(outcome.values.pendingLibraryRoot).toBe("D:\\Media\\Lumi");
+    expect(outcome.values.pendingLibraryRoot).toBe(outcome.values.libraryDirectory);
+  });
+
+  it("cancel: picker returns null, no change", async () => {
+    store.pickedDirectory = null;
+    const current: DownloadValues = {
+      ...INITIAL_DOWNLOAD_VALUES,
+      libraryDirectory: "D:\\Media\\Lumi",
+      pendingLibraryRoot: null,
+    };
+    const outcome = await applyLibraryRoot(current);
+    expect(outcome.ok).toBe(true);
+    expect(outcome.values.pendingLibraryRoot).toBeNull();
+    expect(store.rows.get("library.root")).toBeUndefined();
   });
 });

@@ -50,13 +50,16 @@ import {
   getCloseBehavior,
   getConcurrencyLimit,
   getLibraryDirectory,
+  getLibraryRootSetting,
   getNotificationsEnabled,
   isValidConcurrency,
+  pickLibraryDirectory,
   setAutostartEnabled,
   setBatteryIdleProtection,
   setClipboardListen,
   setCloseBehavior,
   setConcurrencyLimit,
+  setLibraryRootSetting,
   setNotificationsEnabled,
   type CloseBehavior,
 } from "@/settings";
@@ -101,6 +104,7 @@ export interface DownloadValues {
   batteryIdleProtection: boolean;
   /** The library root as display text; `null` when it is unavailable. Read-only. */
   libraryDirectory: string | null;
+  pendingLibraryRoot: string | null;
 }
 
 /** The content section's values: the global download defaults a new task samples. */
@@ -136,6 +140,7 @@ export const INITIAL_DOWNLOAD_VALUES: DownloadValues = {
   redownloadMissing: false,
   batteryIdleProtection: DEFAULT_BATTERY_IDLE_PROTECTION,
   libraryDirectory: null,
+  pendingLibraryRoot: null,
 };
 
 const FRESH_INSTALL_OPTIONS = freshInstallOptions();
@@ -178,16 +183,17 @@ export const INITIAL_AUTOSTART_VALUES: AutostartValues = {
 // Loads
 // ---------------------------------------------------------------------------
 
-/** Reads the download section's four values (never rejects). */
+/** Reads the download section's five values (never rejects). */
 export async function loadDownloadValues(): Promise<DownloadValues> {
-  const [concurrency, redownloadMissing, batteryIdleProtection, libraryDirectory] =
+  const [concurrency, redownloadMissing, batteryIdleProtection, libraryDirectory, pendingLibraryRoot] =
     await Promise.all([
       getConcurrencyLimit(),
       getRedownloadMissing(),
       getBatteryIdleProtection(),
       getLibraryDirectory(),
+      getLibraryRootSetting(),
     ]);
-  return { concurrency, redownloadMissing, batteryIdleProtection, libraryDirectory };
+  return { concurrency, redownloadMissing, batteryIdleProtection, libraryDirectory, pendingLibraryRoot };
 }
 
 /**
@@ -233,6 +239,23 @@ export async function loadClipboardListenValues(): Promise<ClipboardListenValues
 /** Reads the general section's autostart switch as the value in effect (never rejects). */
 export async function loadAutostartValues(): Promise<AutostartValues> {
   return { enabled: await getAutostartEnabled() };
+}
+
+/**
+ * Opens the native directory picker and persists the path as `library.root` (J6-H1).
+ */
+export async function applyLibraryRoot(
+  current: DownloadValues,
+): Promise<ApplyOutcome<DownloadValues>> {
+  const picked = await pickLibraryDirectory();
+  if (picked === null) {
+    return { ok: true, values: current };
+  }
+  await setLibraryRootSetting(picked);
+  const stored = await getLibraryRootSetting();
+  return stored === picked
+    ? { ok: true, values: { ...current, pendingLibraryRoot: stored } }
+    : { ok: false, values: { ...current, pendingLibraryRoot: stored }, error: "save_failed" };
 }
 
 // ---------------------------------------------------------------------------
@@ -304,6 +327,23 @@ export async function applyBatteryIdleProtection(
   return inEffect === value
     ? { ok: true, values: { ...current, batteryIdleProtection: inEffect } }
     : { ok: false, values: { ...current, batteryIdleProtection: inEffect }, error: "save_failed" };
+}
+
+/**
+ * Opens the native directory picker and persists the path as `library.root` (J6-H1).
+ */
+export async function applyLibraryRoot(
+  current: DownloadValues,
+): Promise<ApplyOutcome<DownloadValues>> {
+  const picked = await pickLibraryDirectory();
+  if (picked === null) {
+    return { ok: true, values: current };
+  }
+  await setLibraryRootSetting(picked);
+  const stored = await getLibraryRootSetting();
+  return stored === picked
+    ? { ok: true, values: { ...current, pendingLibraryRoot: stored } }
+    : { ok: false, values: { ...current, pendingLibraryRoot: stored }, error: "save_failed" };
 }
 
 // ---------------------------------------------------------------------------
@@ -422,6 +462,23 @@ export async function applyNamingTemplate(
     : { ok: false, values: { ...current, namingTemplate: inEffect }, error: "save_failed" };
 }
 
+/**
+ * Opens the native directory picker and persists the path as `library.root` (J6-H1).
+ */
+export async function applyLibraryRoot(
+  current: DownloadValues,
+): Promise<ApplyOutcome<DownloadValues>> {
+  const picked = await pickLibraryDirectory();
+  if (picked === null) {
+    return { ok: true, values: current };
+  }
+  await setLibraryRootSetting(picked);
+  const stored = await getLibraryRootSetting();
+  return stored === picked
+    ? { ok: true, values: { ...current, pendingLibraryRoot: stored } }
+    : { ok: false, values: { ...current, pendingLibraryRoot: stored }, error: "save_failed" };
+}
+
 // ---------------------------------------------------------------------------
 // Applies — the general section
 // ---------------------------------------------------------------------------
@@ -445,6 +502,23 @@ export async function applyCloseBehavior(
   return inEffect === value
     ? { ok: true, values: { closeBehavior: inEffect } }
     : { ok: false, values: { ...current, closeBehavior: inEffect }, error: "save_failed" };
+}
+
+/**
+ * Opens the native directory picker and persists the path as `library.root` (J6-H1).
+ */
+export async function applyLibraryRoot(
+  current: DownloadValues,
+): Promise<ApplyOutcome<DownloadValues>> {
+  const picked = await pickLibraryDirectory();
+  if (picked === null) {
+    return { ok: true, values: current };
+  }
+  await setLibraryRootSetting(picked);
+  const stored = await getLibraryRootSetting();
+  return stored === picked
+    ? { ok: true, values: { ...current, pendingLibraryRoot: stored } }
+    : { ok: false, values: { ...current, pendingLibraryRoot: stored }, error: "save_failed" };
 }
 
 // ---------------------------------------------------------------------------
