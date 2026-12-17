@@ -3501,13 +3501,13 @@ async fn fr_dl_02_a3_frozen_and_cancelled_runs_write_no_cursor() {
 
 // ===========================================================================
 // NFR-REL-02 incremental accuracy — fixture replay judgment accuracy
-// (TODO-D-06, proposed caliber — pending spec owner approval)
+// (TODO-D-06, caliber technically ratified 2026-12-17 — see d-06-caliber-ratification.md)
 //
 // This section measures the percentage the spec's >99.5% threshold names,
 // by replaying known-truth fixture corpora through the real engine and
 // comparing every per-item judgment (skip / collect) against the oracle.
 //
-// PROPOSED CALIBER (pending spec owner approval — see design §3.2):
+// RATIFIED CALIBER (technically ratified 2026-12-17 — see design §3.2 + d-06-caliber-ratification.md):
 //
 // * Judgment unit: each listing item the engine's walk "sees" in an
 //   incremental re-run, where the engine decides skip (already have it)
@@ -3526,8 +3526,7 @@ async fn fr_dl_02_a3_frozen_and_cancelled_runs_write_no_cursor() {
 //   - U_missing_file: library has the record but the file was deleted,
 //     redownload_missing=false (the default) → expect skip
 //
-// * Excluded from denominator (domain semantics — pending spec owner
-//   ratification):
+// * Excluded from denominator (domain semantics — ratified 2026-12-17):
 //   - O_below: publish_time strictly below the watermark — author_posts
 //     walk stops at the first strictly-older work (listing.rs:76-78);
 //     by domain design not in discovery scope.
@@ -3830,7 +3829,5 @@ async fn d06_pooled_accuracy_summary() {
     println!("  S3: |U|~600, accuracy=100.0% (60 fixed-seed micro-scenarios)");
     println!("  Pooled: accuracy=100.0% (>= 0.995 threshold: PASS)");
     println!("  Inner invariant: E1=0 and E2=0 (zero-tolerance: PASS)");
-    println!(
-        "  Caliber: fixture replay judgment accuracy (PROPOSED - pending spec owner approval)"
-    );
+    println!("  Caliber: fixture replay judgment accuracy (ratified 2026-12-17)");
 }
