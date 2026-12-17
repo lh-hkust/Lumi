@@ -38,6 +38,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
+# --- shared compile cache (sccache, optional) -------------------------
+# Wrap rustc with sccache when it is installed and RUSTC_WRAPPER is not
+# already set, so every worktree shares one content-addressed cache. No
+# hard dependency: without sccache the chain is unchanged. Escape hatch:
+# set LUMICATCH_NO_SCCACHE=1 to disable the auto-detection.
+if [ -z "${RUSTC_WRAPPER:-}" ] && [ -z "${LUMICATCH_NO_SCCACHE:-}" ] && command -v sccache >/dev/null 2>&1; then
+  export RUSTC_WRAPPER=sccache
+  echo "==> [sccache] RUSTC_WRAPPER=sccache (LUMICATCH_NO_SCCACHE=1 opts out)"
+fi
+
 # Runs one step: `step <label> <description> <command...>`. Prints the
 # pass/fail summary line with elapsed seconds; on failure the chain exits
 # with the failing command's status.

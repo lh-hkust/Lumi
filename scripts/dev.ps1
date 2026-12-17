@@ -36,6 +36,16 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RootDir = (Resolve-Path (Join-Path $ScriptDir '..')).Path
 
+# --- shared compile cache (sccache, optional) -------------------------
+# Wrap rustc with sccache when it is installed and RUSTC_WRAPPER is not
+# already set, so every worktree shares one content-addressed cache. No
+# hard dependency: without sccache the launch is unchanged. Escape hatch:
+# set LUMICATCH_NO_SCCACHE=1 to disable the auto-detection.
+if (-not $env:RUSTC_WRAPPER -and -not $env:LUMICATCH_NO_SCCACHE -and (Get-Command sccache -ErrorAction SilentlyContinue)) {
+    $env:RUSTC_WRAPPER = 'sccache'
+    Write-Host "==> [sccache] RUSTC_WRAPPER=sccache (LUMICATCH_NO_SCCACHE=1 opts out)"
+}
+
 # Run pnpm, falling back to the zero-install npx wrapper when pnpm is
 # not on PATH (useful with -Install on a fresh machine).
 function Invoke-Pnpm {

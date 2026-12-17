@@ -129,8 +129,30 @@ git worktree remove .worktrees/sign-engine
 | 目录位置 | `.worktrees/` 目录下，不在其他路径创建 |
 | 命名 | 使用特性分支名（kebab-case），**不带日期时间** |
 | 隔离 | 不同 worktree 不互相切换分支 |
-| 清理 | 开发完成合并后清理 worktree 和构建缓存 |
+| 清理 | 合并后 `git worktree remove`（连带构建产物）；残留元数据用 `git worktree prune` |
 | 复用 | 非并行开发可复用同一 worktree 目录 |
+
+**清理顺序（构建产物才是占盘大头）**：`src-tauri/target` 单目录即 GB 级（主仓实测 36G），只删 worktree 目录回收不了多少——先删 target 再移除 worktree：
+
+```bash
+du -sh .worktrees/*/src-tauri/target                  # 巡检：谁还压着盘
+./scripts/clean-worktrees.sh                          # 报告；默认 dry-run，不删任何东西
+./scripts/clean-worktrees.sh --targets --only <name>  # 只删该 worktree 的 target
+```
+
+`--targets` 默认作用于**全部**干净 worktree——并行开发时可能清掉同辈正在用的 target，建议用 `--only <name>`（匹配 `.worktrees/` 目录名或分支名）限定；不带 `--only` 时会先列出目标并要求二次确认（非交互加 `--yes`）。
+
+### 共享编译缓存（sccache，可选）
+
+每个 worktree 各建一份 target 是重复劳动；sccache 提供跨 worktree 共用的内容寻址缓存（本仓 `[profile.dev] incremental = true`，incremental 的 crate 不进缓存，收益主要来自依赖 crate；全量缓存需 `CARGO_INCREMENTAL=0`，代价是放弃增量构建）。
+
+```bash
+cargo install sccache           # 一次性安装；本机已在 PATH
+export RUSTC_WRAPPER=sccache    # 或交给下面的脚本自动探测
+```
+
+- `scripts/{check,dev,build}.{sh,ps1}` 自动探测：`RUSTC_WRAPPER` 未设且 `sccache` 在 PATH 时启用并打印 `==> [sccache] ...` 自证；未安装则整块跳过，**无硬依赖**（构建行为不变）。
+- 显式禁用（排障）：`LUMICATCH_NO_SCCACHE=1`；想控盘：`export SCCACHE_DIR=<专用盘位>`，`sccache --show-stats` 看命中率与占用。
 
 ### 公共分支
 
