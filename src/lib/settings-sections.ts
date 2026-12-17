@@ -329,10 +329,6 @@ export async function applyBatteryIdleProtection(
     : { ok: false, values: { ...current, batteryIdleProtection: inEffect }, error: "save_failed" };
 }
 
-/**
- * Opens the native directory picker and persists the path as `library.root` (J6-H1).
- */
-
 // ---------------------------------------------------------------------------
 // Applies — the content section
 // ---------------------------------------------------------------------------
@@ -449,10 +445,6 @@ export async function applyNamingTemplate(
     : { ok: false, values: { ...current, namingTemplate: inEffect }, error: "save_failed" };
 }
 
-/**
- * Opens the native directory picker and persists the path as `library.root` (J6-H1).
- */
-
 // ---------------------------------------------------------------------------
 // Applies — the general section
 // ---------------------------------------------------------------------------
@@ -477,10 +469,6 @@ export async function applyCloseBehavior(
     ? { ok: true, values: { closeBehavior: inEffect } }
     : { ok: false, values: { ...current, closeBehavior: inEffect }, error: "save_failed" };
 }
-
-/**
- * Opens the native directory picker and persists the path as `library.root` (J6-H1).
- */
 
 // ---------------------------------------------------------------------------
 // Applies — the notifications section
