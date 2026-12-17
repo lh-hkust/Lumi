@@ -765,8 +765,7 @@ pub(super) fn cookie_value<'a>(header: &'a str, name: &str) -> Option<&'a str> {
     header
         .split(';')
         .filter_map(|item| item.split_once('='))
-        .filter(|(key, _)| key.trim() == name)
-        .next_back()
+        .rfind(|(key, _)| key.trim() == name)
         .map(|(_, value)| value.trim())
         .filter(|value| !value.is_empty())
 }

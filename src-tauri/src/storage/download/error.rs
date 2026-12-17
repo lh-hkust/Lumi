@@ -247,7 +247,7 @@ fn summarize_attempts(attempts: &[CandidateFailure]) -> String {
 /// Formats a byte-per-second rate for humans (KiB/s when it round-trips
 /// cleanly, raw bytes otherwise).
 fn format_rate(bps: u64) -> String {
-    if bps >= 1024 && bps % 1024 == 0 {
+    if bps >= 1024 && bps.is_multiple_of(1024) {
         format!("{}KiB", bps / 1024)
     } else {
         format!("{bps}B")

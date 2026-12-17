@@ -1,6 +1,7 @@
-# Prefer dependency versions whose MSRV fits the pinned toolchain (rustc 1.89
+# Prefer dependency versions whose MSRV fits the pinned toolchain (rustc 1.98
 # on this project's baseline machines). The resolver falls back to newer
 # versions only when no MSRV-compatible candidate satisfies a requirement.
-# Remove this once the toolchain is upgraded past the newest tauri MSRV.
+# Keep it while any dependency in range needs a newer rustc — the setting is
+# what turns those candidates into a "fallback" instead of a resolution error.
 [resolver]
 incompatible-rust-versions = "fallback"

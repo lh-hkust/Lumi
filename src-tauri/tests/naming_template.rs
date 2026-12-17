@@ -776,7 +776,7 @@ fn property_random_metadata_is_deterministic_clean_and_id_preserving() {
             title: (rng.chance(7, 10)).then(|| rng.random_text(600)),
             author_nickname: rng.random_text(300),
             author_id: rng.random_text(300),
-            published_at: (rng.chance(7, 10)).then(|| (rng.below(2_000_000_000) as i64)),
+            published_at: (rng.chance(7, 10)).then(|| rng.below(2_000_000_000) as i64),
             fallback_date: Some(rng.random_date()),
             work_kind: *rng.pick(&[WorkKind::Video, WorkKind::ImageGallery, WorkKind::Image]),
             mode: *rng.pick(&[ListMode::Post, ListMode::Like, ListMode::Collect]),

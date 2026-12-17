@@ -465,7 +465,9 @@ mod tests {
         assert!(icon.iter().all(|byte| *byte == 0));
         assert!(painted.iter().any(|byte| *byte != 0));
         let opaque = painted
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|pixel| pixel[3] == 255)
             .count();
         assert!(opaque > 10, "{opaque} opaque pixels in the badge");

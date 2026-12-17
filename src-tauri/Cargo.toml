@@ -4,7 +4,7 @@ version = "1.4.0"
 description = "LumiCatch (拾光) — desktop collector for social platform works"
 authors = ["LumiCatch contributors"]
 edition = "2021"
-rust-version = "1.89.0"
+rust-version = "1.98.0"
 
 [lib]
 name = "lumicatch_lib"
@@ -36,13 +36,27 @@ embed-resource = "~3.0"
 # `tray-icon` (T 0.4 / FR-SH-01) enables tauri::tray and tauri::menu; the
 # tray-icon and muda crates it pulls in were already resolved in the lock
 # (the mock runtime's test feature links muda on Windows — see build.rs).
+# Sibling pairing (1.98 floor note): tauri 2.11.6 requires `tauri-macros` /
+# `tauri-codegen` / `tauri-plugin` / `tauri-utils` through caret ranges, so a
+# bare `cargo update` at the 1.98 floor now selects the 2.8.0 / 2.11.0 line —
+# which is built against tauri 2.13's error and config surface and does NOT
+# compile against 2.11.6 (tauri-macros 2.8.0's `do_menu_item!` emits
+# `Error::UnexpectedMenuKind`, a 2.13 variant; tauri-utils 2.11.0 adds
+# AppConfig fields 2.11.6 never fills). The lock therefore stays on the
+# 2.6.3 / 2.9.3 pairing tauri 2.11.6 shipped with — after any `cargo update`,
+# re-apply the holds (`cargo update -p tauri-macros --precise 2.6.3`, same
+# for tauri-codegen / tauri-plugin / tauri-utils 2.9.3; the recipe and its
+# evidence live in dependency-governance.md §1.3). The whole sibling line
+# moves together with a tauri ~2.13 cross-line task.
 tauri = { version = "~2.11", features = ["tray-icon"] }
 
 # Single-instance lock (T 0.2 / FR-SH-13): a second launch focuses the
 # existing main window and exits the new process. Rust-only plugin — no npm
-# counterpart is needed. Pinned to ~2.4: the 2.5 line raises MSRV to rustc
-# 1.90 (this toolchain is 1.89) while 2.4.5 requires tauri ^2.10, which our
-# ~2.11 pin satisfies; move to ~2.5 together with a 1.90 toolchain.
+# counterpart is needed. Pinned to ~2.4: its recorded reason was the 2.5
+# line's MSRV 1.90 gate, which the 1.98 floor now satisfies — the pin
+# nevertheless holds until a dedicated cross-line task (the keyring
+# precedent: a satisfied unlock condition does not itself move a pin); 2.4.5
+# requires tauri ^2.10, which our ~2.11 pin satisfies.
 tauri-plugin-single-instance = "~2.4"
 
 # Phase-4 plugins: declared but deliberately NOT registered in the builder
@@ -50,10 +64,12 @@ tauri-plugin-single-instance = "~2.4"
 # through a dedicated PR with a full `scripts/check.sh` run.
 #   - autostart / updater / notification / clipboard-manager → Phase 4
 # tray (T 0.4) is added by its own task.
-# Version floor note: the local toolchain is rustc 1.89, so the stack is
-# pinned to the newest minors whose MSRV is <= 1.89 (tauri 2.12+ and
-# single-instance 2.5 still need rustc 1.90). Revisit those pins together
-# with a 1.90 toolchain.
+# Version floor note: the local toolchain is rustc 1.98, so the 1.90 MSRV
+# gates that once produced these pins (tauri 2.12+, single-instance 2.5)
+# have expired — the pins now stay by decision, not by MSRV: crossing a
+# locked line is still its own task. Everything the 1.98 floor makes newly
+# selectable sits inside the tauri builder stack (see the `tauri` comment
+# above), so the floor lift moves no lock entries on its own.
 # T 0.3 storage: SQLite via rusqlite with the bundled feature, so the app
 # ships its own SQLite and never depends on a system library. Upgrades go
 # through a dedicated PR (this one): the 1.89 floor lifts the old ~0.40
@@ -131,8 +147,8 @@ thiserror = "~2.0"
 
 # T 0.5 logging (FR-SH-10): tracing events plus a subscriber stack with
 # a reloadable EnvFilter. Minors are locked (~) per repo policy; the
-# stack's MSRVs (1.63+) sit well below this repo's rustc 1.89 /
-# rust-version 1.89.0 baseline.
+# stack's MSRVs (1.63+) sit well below this repo's rustc 1.98 /
+# rust-version 1.98.0 baseline.
 #   - "env-filter" enables EnvFilter (level routing + reload target);
 #   - "registry" enables the Registry the layers compose on;
 #     the reload module needs no extra feature.
@@ -150,7 +166,7 @@ regex = "~1.11"
 # PlatformAdapter trait dyn-compatible async methods, so the adapter
 # registry can hold `Box<dyn PlatformAdapter>` — the hand-written
 # boxed-future alternative is exactly what this macro emits. MSRV 1.56,
-# well below this repo's rustc 1.89 baseline; already in the dependency
+# well below this repo's rustc 1.98 baseline; already in the dependency
 # tree through tauri's plugins, so no new crates enter the lock.
 async-trait = "~0.1"
 
@@ -159,7 +175,7 @@ async-trait = "~0.1"
 # sign_config.toml — these crates are algorithm primitives only.
 # MD5 digests for websign (x-secsdk-web-signature), XBogus and XGorgon.
 # The classic zero-dependency md5 crate (`md5::compute`, LowerHex digest) —
-# MSRV 1.41-era, well below this repo's 1.77.2 baseline.
+# MSRV 1.41-era, well below this repo's rust-version 1.98.0 baseline.
 md5 = "~0.7"
 # Standard Base64 (XBogus packs its UA digest); the sign algorithms' custom
 # alphabets stay hand-rolled inside the sign module.
@@ -209,8 +225,9 @@ serde = { version = "~1", features = ["derive"] }
 # derived (HKDF-SHA256) from a per-install master key stored in the OS
 # credential vault — Windows Credential Manager via the keyring crate.
 #   - keyring ~3.6: the old MSRV reason (4.x needs 1.88, above the
-#     1.77.2 floor) is cleared by the 1.89 floor, but a major bump stays
-#     its own dedicated task — pinned until then; "windows-native" turns on the
+#     1.77.2 floor) is cleared by the 1.89 floor and again by 1.98, but a
+#     major bump stays its own dedicated task — pinned until then;
+#     "windows-native" turns on the
 #     Windows Credential Manager store (M1's target platform — other
 #     platforms add their own native feature later).
 #   - aes-gcm / hkdf / sha2 (RustCrypto, MSRV ≤1.65): AES-256-GCM
@@ -238,7 +255,7 @@ uuid = { version = "~1.20", features = ["v4"] }
 #   - Offline note (T 3.7's dependency decision): 0.32.1 with the
 #     `system` feature resolves fully from the local registry cache
 #     (verified with `cargo build --offline` on a scratch crate); its
-#     MSRV is 1.74, below this repo's rust-version 1.77.2 baseline.
+#     MSRV is 1.74, below this repo's rust-version 1.98.0 baseline.
 #     The pin adds a parallel `windows` 0.57 line to the lock (the
 #     tree's tauri uses 0.61) — both versions coexist and both are
 #     cached offline.
@@ -321,7 +338,7 @@ rustls = { version = "~0.23", default-features = false, features = ["ring"] }
 # Windows leg of tauri-plugin-notification → notify-rust 4.19, so this
 # direct pin only adds the lumicatch→tauri-winrt-notification edge (the
 # ring/reqwest direct-pin precedent); source crates.io via the internal
-# mirror; license MIT OR Apache-2.0; rust-version 1.82, below the 1.89
+# mirror; license MIT OR Apache-2.0; rust-version 1.82, below the 1.98
 # floor. The probe ran 0.7.3 — the 0.7.3→0.8.1 diff was checked line by
 # line (on_activated FnMut→Fn only; show()'s register-show-drop mechanism
 # identical) and the integration evidence re-verifies the click on

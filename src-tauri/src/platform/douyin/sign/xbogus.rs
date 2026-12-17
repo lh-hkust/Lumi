@@ -82,7 +82,7 @@ fn md5_str_to_array(input: &str) -> SignResult<Vec<u8>> {
         Ok(bytes)
     } else {
         let chars: Vec<char> = input.chars().collect();
-        if chars.len() % 2 != 0 {
+        if !chars.len().is_multiple_of(2) {
             return Err(SignError::InvalidInput {
                 reason: "xbogus short input (≤ 32 chars) must be even-length hex",
             });

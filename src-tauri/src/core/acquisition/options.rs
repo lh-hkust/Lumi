@@ -93,19 +93,14 @@ impl Default for ContentSwitches {
 /// `Preferred(label)` asks for one named tier (e.g. `"1080p"`) and falls
 /// back to the nearest available one below it when absent — the
 /// pipeline records the tier actually served in the run outcome.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum QualityChoice {
     /// The highest available tier (默认最高).
+    #[default]
     Highest,
     /// A named tier label, e.g. `"1080p"`; falls back to the
     /// next-highest available tier when missing.
     Preferred(String),
-}
-
-impl Default for QualityChoice {
-    fn default() -> Self {
-        Self::Highest
-    }
 }
 
 impl QualityChoice {

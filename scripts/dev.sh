@@ -5,7 +5,7 @@
 #   ./scripts/dev.sh [--install]
 #
 #   --install  Auto-install missing dependencies (pnpm install +
-#              rustup toolchain install 1.89.0) before launching dev.
+#              rustup toolchain install 1.98.0) before launching dev.
 #
 # Split command (run from repo root):
 #   pnpm tauri dev
@@ -14,7 +14,7 @@
 # dependencies):
 #   node_modules/            — frontend dependencies (pnpm install)
 #   node_modules/.bin/tauri  — Tauri CLI (@tauri-apps/cli in devDependencies)
-#   Rust toolchain 1.89.0    — this repo pins rustc 1.89; https://rustup.rs
+#   Rust toolchain 1.98.0    — this repo pins rustc 1.98; https://rustup.rs
 # The dev server binds http://localhost:1420 (not 127.0.0.1).
 set -euo pipefail
 
@@ -51,7 +51,7 @@ echo "==> [dev] preflight"
 
 # cargo — always required
 if ! command -v cargo >/dev/null 2>&1; then
-  echo "    cargo not found. Install the Rust toolchain (rustup; this repo pins rustc 1.89) and retry." >&2
+  echo "    cargo not found. Install the Rust toolchain (rustup; this repo pins rustc 1.98) and retry." >&2
   exit 1
 fi
 
@@ -84,11 +84,11 @@ elif [ ! -x "${ROOT_DIR}/node_modules/.bin/tauri" ]; then
   NEED_INSTALL=true
 fi
 
-# Rust toolchain 1.89.0 (only checked when rustup is present)
+# Rust toolchain 1.98.0 (only checked when rustup is present)
 NEED_TOOLCHAIN=false
 if command -v rustup >/dev/null 2>&1; then
-  if ! rustup toolchain list 2>/dev/null | grep -q "1.89.0"; then
-    echo "    Rust toolchain 1.89.0 not installed. Run 'rustup toolchain install 1.89.0' first." >&2
+  if ! rustup toolchain list 2>/dev/null | grep -q "1.98.0"; then
+    echo "    Rust toolchain 1.98.0 not installed. Run 'rustup toolchain install 1.98.0' first." >&2
     NEED_TOOLCHAIN=true
   fi
 fi
@@ -106,7 +106,7 @@ if command -v rustc >/dev/null 2>&1; then
       echo "    WARNING: dlltool not found on PATH. MinGW (gnu) builds need it." >&2
       echo "    If the build fails with 'dlltool not found', either:" >&2
       echo "      (1) Add MinGW bin/ to PATH" >&2
-      echo "      (2) Switch to MSVC: 'rustup default 1.89.0-x86_64-pc-windows-msvc'" >&2
+      echo "      (2) Switch to MSVC: 'rustup default 1.98.0-x86_64-pc-windows-msvc'" >&2
       echo "    Or run this script with --install to auto-switch to MSVC." >&2
       NEED_MSWITCH=true
     fi
@@ -137,8 +137,8 @@ if [ "$NEED_INSTALL" = true ] || [ "$NEED_TOOLCHAIN" = true ] || [ "$NEED_MSWITC
       run_pnpm install
     fi
     if [ "$NEED_TOOLCHAIN" = true ]; then
-      echo "    --install: running rustup toolchain install 1.89.0 …"
-      rustup toolchain install 1.89.0
+      echo "    --install: running rustup toolchain install 1.98.0 …"
+      rustup toolchain install 1.98.0
     fi
     # Re-check tauri CLI after install
     if [ ! -x "${ROOT_DIR}/node_modules/.bin/tauri" ]; then
@@ -147,8 +147,8 @@ if [ "$NEED_INSTALL" = true ] || [ "$NEED_TOOLCHAIN" = true ] || [ "$NEED_MSWITC
     fi
     if [ "$NEED_MSWITCH" = true ]; then
       echo "    --install: switching to MSVC toolchain (x86_64-pc-windows-msvc) …"
-      rustup toolchain install 1.89.0-x86_64-pc-windows-msvc
-      rustup default 1.89.0-x86_64-pc-windows-msvc
+      rustup toolchain install 1.98.0-x86_64-pc-windows-msvc
+      rustup default 1.98.0-x86_64-pc-windows-msvc
     fi
   else
     # NEED_INSTALL / NEED_TOOLCHAIN are hard requirements — exit.

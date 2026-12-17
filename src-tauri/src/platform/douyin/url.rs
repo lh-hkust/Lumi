@@ -237,10 +237,8 @@ fn classify_path(url: &Url) -> RecognizedLink {
                     return listing_variant(ListingVariant::Collection, id);
                 }
             }
-            "music" => {
-                if is_digits(id) {
-                    return listing_variant(ListingVariant::MusicPage, id);
-                }
+            "music" if is_digits(id) => {
+                return listing_variant(ListingVariant::MusicPage, id);
             }
             _ => {}
         }

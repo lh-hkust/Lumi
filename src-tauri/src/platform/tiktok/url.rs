@@ -188,10 +188,8 @@ fn classify_path(url: &Url) -> RecognizedLink {
             // 视频 — and 图集: TikTok's photo posts carry the photo id in
             // the same slot; the work-type distinction arrives with
             // metadata (never from the URL).
-            "video" | "photo" => {
-                if is_digits(id) {
-                    return single_work(id);
-                }
+            "video" | "photo" if is_digits(id) => {
+                return single_work(id);
             }
             _ => {}
         }

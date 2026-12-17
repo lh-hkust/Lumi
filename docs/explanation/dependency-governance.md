@@ -80,7 +80,7 @@ cargo update --dry-run        # Rust：MSRV 内可升的传递依赖清单
 └────────────────────────────┴─────────┴─────────┘
 ```
 
-`cargo update --dry-run` 实测输出样例（节选）——注意首行的 MSRV 收敛语义（Rust 1.77.2 是 `src-tauri/Cargo.toml` 的 `rust-version` 声明，实际工具链 1.87 更低约束在 §1.3）：
+`cargo update --dry-run` 实测输出样例（节选，1.77.2 地板时期）——注意首行的 MSRV 收敛语义（数字取自 `src-tauri/Cargo.toml` 的 `rust-version` 声明——该地板已随工具链抬到 1.98.0，实际工具链同版，约束在 §1.3）：
 
 ```
 Locking 7 packages to latest Rust 1.77.2 compatible versions
@@ -91,7 +91,7 @@ Locking 7 packages to latest Rust 1.77.2 compatible versions
 warning: not updating lockfile due to dry run
 ```
 
-**读法**：`Updating X -> Y` 行是 MSRV 内可动的项（R1/R2 候选）；`requires Rust 1.85` 括注是版本自身的 MSRV 声明（1.85 ≤ 工具链 1.87，可升）；全无 Updating 行 = 锁定已收敛。cargo 不会列出「不可升」的行——被 §1.3 锁定线拦下的更新（如 tauri 2.12+）不会出现在 dry-run 输出里，须对照锁定清单解读。
+**读法**：`Updating X -> Y` 行是 MSRV 内可动的项（R1/R2 候选）；`requires Rust 1.85` 括注是版本自身的 MSRV 声明（1.85 ≤ 工具链 1.98，可升）；全无 Updating 行 = 锁定已收敛。cargo 不会列出「不可升」的行——被 §1.3 锁定线拦下的更新（如 tauri 2.12+）不会出现在 dry-run 输出里，须对照锁定清单解读。
 
 **网络使用边界（硬规则）**：允许的网络动作**只有** `pnpm view` / `pnpm outdated` / `cargo update --dry-run` 这类只读 registry 元数据查询（加上 §七 vuln lane 的 `pnpm audit` / advisory-db fetch）；**锁定变更（lock 与 manifest）只能经包管理器**（`pnpm update` / `cargo update`）落地，禁止手改 lockfile、禁止 curl 旁路下载。工具机网络现实：公司代理环境下 `npm view` 偶发被代理拦截（本机曾遇 407；`.npmrc` 注释亦记录有 504 / Artifactory 语境）——若 `npm view` 在代理环境下被拦（407 / 504 等），改用 `pnpm view`，pnpm 的 fetch 路径不受影响；`pnpm outdated` 对部分包会 ETIMEDOUT 重试后仍能出全表。本仓库 `.npmrc` 已把 registry 钉在公共 npm registry（防内网 Artifactory 泄漏进 lock），这是 DEP-B 立下的规则，不在本规范内改动。
 
@@ -103,14 +103,26 @@ warning: not updating lockfile due to dry run
 
 | 约束 | 权威文件 | 锁定含义 | 当前基线（示例） |
 |------|---------|---------|-----------------|
-| MSRV 工具链 | `rust-toolchain.toml` | rustc 版本天花板，一切 Rust 侧升级的先决条件 | 1.89.0 |
+| MSRV 工具链 | `rust-toolchain.toml` | rustc 版本天花板，一切 Rust 侧升级的先决条件 | 1.98.0 |
 | tauri 双侧对齐 | `package.json`（`@tauri-apps/api` ~2.11、`@tauri-apps/cli` ~2.11）+ `src-tauri/Cargo.toml`（`tauri` ~2.11） | npm 侧与 Rust 侧同一 major.minor——错配会让运行时弹版本错误覆盖层而非应用 | ~2.11 线（2.11.6 / 2.11.1 / 2.11.5） |
-| tauri 锁定 | `src-tauri/Cargo.toml` | 2.12+ 要求 rustc 1.90（> MSRV 1.89），不得跨线 | ~2.11 → 2.11.6 |
-| single-instance 锁定 | `src-tauri/Cargo.toml` | 2.5 线抬 MSRV 到 1.90（> MSRV 1.89），不得跨线 | ~2.4 → 2.4.5 |
+| tauri 锁定 | `src-tauri/Cargo.toml` | 原锁定线是 2.12+ 的「rustc 1.90」门槛——1.98 地板已满足该门槛，理由到期；pin 保持 ~2.11，跨线升级按 keyring 先例另立专项 | ~2.11 → 2.11.6 |
+| single-instance 锁定 | `src-tauri/Cargo.toml` | 原锁定线是 2.5 线的「rustc 1.90」门槛——1.98 地板已满足，理由到期；pin 保持 ~2.4，跨线升级另立专项 | ~2.4 → 2.4.5 |
 | rusqlite 锁定 | `src-tauri/Cargo.toml` | 旧边界 0.41 抬 MSRV 越过 1.87 基线；1.89 地板下 MSRV 感知解析器接受 0.43.0（全链验证过），锁定解除 | 0.43 → 0.43.0 |
 | 前端区间约束 | `package.json` 各 `semver` 区间 + `pnpm-lock.yaml` | 区间决定 R1（区内刷新）与 R3（跨区）的分界 | 见 package.json |
 
-补充：`Cargo.toml` 内每条 pin 都带注释理由（reqwest 的 no-provider 架构、rusqlite bundled、keyring 的 1.88 边界等）——动 pin 前先读注释，注释是决策记录的一部分。`Cargo.toml` 的 `rust-version` 是发布兼容下限与 cargo 解析的 MSRV 地板（1.89 工具链抬升时随抬到 1.89.0——MSRV 感知解析按它收敛，只抬工具链不动它则解析面纹丝不动），实际工具链约束取 `rust-toolchain.toml` 的 1.89——两个数字作用不同，勿混。
+补充：`Cargo.toml` 内每条 pin 都带注释理由（reqwest 的 no-provider 架构、rusqlite bundled、keyring 的 major 升级专项等）——动 pin 前先读注释，注释是决策记录的一部分。`Cargo.toml` 的 `rust-version` 是发布兼容下限与 cargo 解析的 MSRV 地板（1.89 / 1.98 两次工具链抬升时逐次随抬到 1.98.0——MSRV 感知解析按它收敛，只抬工具链不动它则解析面纹丝不动），实际工具链约束取 `rust-toolchain.toml` 的 1.98——两个数字作用不同，勿混。
+
+**tauri 构建器栈的 precise-hold 配方（2026-12-18 实测，1.98.0 工具链）**：`tauri ~2.13` 跨线之前，cargo 侧的锁定刷新必须按下列顺序回钉——否则会选中按 tauri 2.13 的错误与配置面生成的 `tauri-macros` / `tauri-codegen` / `tauri-plugin` 2.8.0 + `tauri-utils` 2.11.0 线，那条线对 pin 住的 `tauri 2.11.6` 编译不过：
+
+```
+cargo update
+cargo update -p tauri-macros  --precise 2.6.3
+cargo update -p tauri-codegen --precise 2.6.3
+cargo update -p tauri-plugin  --precise 2.6.3
+cargo update -p tauri-utils   --precise 2.9.3
+```
+
+实测结果：回钉后**包集合与基线完全一致（658/658 name+version，零增删）**；只有 **13 条 `windows-sys` / `windows-core` 依赖边重新解析到 lock 中已存在的更低线索**（arboard→0.59.0、muda→0.60.2、winapi-util→0.52.0、iana-time-zone→windows-core 0.61.2 等；`git diff --numstat` 13 插入 / 13 删除、13 个 hunk，`diff -u` 全文 119 行含上下文）。**回钉形态与基线形态均通过 `cargo metadata --locked`**；这份边级差异属预期——不是重排，是真实的解析版本回落，故判别标准只看**包集合是否零增删**，不看字节。裸 `cargo update` 后直接构建的失败面是 `tauri` lib 的 10 个错误（E0599 ×9 + E0063 ×1）。
 
 ## 二、升级决策分级
 
@@ -118,10 +130,12 @@ warning: not updating lockfile due to dry run
 
 | 级 | 场景 | 决策 | 条件（全部满足才动） |
 |----|------|------|---------------------|
-| **R1** | 同 semver 区间内刷新（lockfile 级：`cargo update` / `pnpm update`，不改 manifest） | **默认允许** | `./scripts/check.sh` 9/9 全绿；Cargo.lock / pnpm-lock.yaml 与对应 manifest 同一提交（R1 只动 lock 也一样——lock 单独漂移=验证基线失锚） |
+| **R1** | 同 semver 区间内刷新（lockfile 级：`cargo update` / `pnpm update`，不改 manifest） | **默认允许** | `./scripts/check.sh` 9/9 全绿；Cargo.lock / pnpm-lock.yaml 与对应 manifest 同一提交（R1 只动 lock 也一样——lock 单独漂移=验证基线失锚）；cargo 侧另受 **tauri 构建器栈守卫**约束——`tauri ~2.13` 跨线前，**裸 `cargo update` 不算 R1 完成**（须按下方守卫回钉再跑全链） |
 | **R2** | 跨 minor 且 MSRV 内（多为传递依赖被上游拉高） | **允许** | 全链验证（check.sh 9/9）+ CHANGELOG 记录（升级面：哪些包、为什么） |
 | **R3** | major / EOL 强制升级（先例：eslint v9 全线 EOL → v10；deprecated 全线亦同） | **允许，但须独立专项任务** | EOL / deprecated 全线证据（§1.2 全量扫描 + §1.1 安装提示交叉）；**策略等价性验证**（先例：升级前后 lint 有效策略等价的对照法——见下） |
-| **R4** | 跨 MSRV / 跨锁定线（如等 rustc 1.90 才能解锁 tauri 2.12+ / single-instance 2.5） | **默认不做，登记待决** | 解锁条件（如「rust-toolchain.toml 升 1.90」）写进登记，Issue 跟踪 |
+| **R4** | 跨 MSRV / 跨锁定线（如 tauri 2.12+ / single-instance 2.5 的跨线升级） | **默认不做，登记待决** | 解锁条件（如「rust-toolchain.toml 升到某版」）写进登记，Issue 跟踪 |
+
+> **R1 守卫（cargo 侧，2026-12-18 裁决）**：自 1.98 地板起，`cargo update` 会选中 tauri **构建器栈**的新版本线（`tauri-macros` / `tauri-codegen` / `tauri-plugin` 2.8.0、`tauri-utils` 2.11.0），那组版本按 tauri 2.13 的错误与配置面生成，对 pin 住的 `tauri 2.11.6` **编译不过**（`tauri-macros 2.8.0` 的 `do_menu_item!` 展开出仅 2.13 才有的 `Error::UnexpectedMenuKind`；`tauri-utils 2.11.0` 新增 `AppConfig` 字段，2.11.6 不填）。因此 **`tauri ~2.13` 跨线之前，cargo 侧的 R1 刷新必须以 precise-hold 配方回钉并跑全链验证**：`cargo update` 之后依次 `cargo update -p tauri-macros --precise 2.6.3`、`cargo update -p tauri-codegen --precise 2.6.3`、`cargo update -p tauri-plugin --precise 2.6.3`、`cargo update -p tauri-utils --precise 2.9.3`；**裸 `cargo update` 不视为 R1 完成**。回钉后**包集合与基线完全一致（658/658，零增删）**，只有 **13 条 `windows-sys` / `windows-core` 依赖边重新解析到 lock 中已存在的更低线索**（不是重排，是真实的解析版本回落）；回钉形态与基线形态都通过 `cargo metadata --locked`。配方、实测输出与包集合/依赖边的比对见 §1.3 的 precise-hold 段与 `src-tauri/Cargo.toml` 的 `tauri` 注释。
 
 **R3 的策略等价性验证（先例方法）**：升级工具链大版本时，必须证明「有效行为策略」前后等价，而不仅是测试通过。ESLint v9 → v10 先例的对照法：
 
@@ -286,7 +300,7 @@ pnpm audit             # npm 侧（exit 0 = 零漏洞）
 
 - **高危发现 = P0 最高优先**：RustSec severity high/critical（含 cargo audit 输出里 severity ≥7 的条目）或 npm audit critical/high 命中已锁版本 → §三 第 4 步分类表直接归 P0。
 - **修复可作为跨 R 级的举证理由**：正常情况下跨 R3（major 跳、换载体）要独立专项 + EOL 全线证据；**漏洞修复构成第二类正当理由**——如需跨 R3 紧急升级消洞，走 R3 专项但**验证面不降**：策略等价性验证 + check.sh 全链一个不能少（漏洞的紧迫性改变「该不该动」，不改变「怎么验」）。
-- 修复路径被 upstream 卡死时（传递依赖的洞、上游钉死版本线）：**登记待决并入 R4 解锁条件**（首跑实例：zip 4.6.1 六洞[1 critical + 2 high]，修复线 ≥9.0.0 被 tauri-plugin-updater 2.12.0 的 `zip = "4"` 钉死——与 tauri 2.12+/rustc 1.90 的既有 R4 锁定线同栈同钥匙，登记随 §1.3 的 R4 待决项走）。
+- 修复路径被 upstream 卡死时（传递依赖的洞、上游钉死版本线）：**登记待决并入 R4 解锁条件**（首跑实例：zip 4.6.1 六洞[1 critical + 2 high]，修复线 ≥9.0.0 被 tauri-plugin-updater 2.12.0 的 `zip = "4"` 钉死——与 tauri 2.12+ / single-instance 2.5 的既有 R4 待决线同栈，登记随 §1.3 的 R4 待决项走）。
 - **unmaintained 类 warning ≠ 漏洞**：cargo audit 的 unmaintained 警告（chrono / proc-macro-error / unic 系 / zvariant 系等）登记为 P1/P3 巡检观察项，不按 P0 处置——「上游不维护」是 EOL 信号，归 §1.2/§1.1 的既有通道。
 
 ### 7.4 首跑事实（dep-governance-v2，2026-12-17）

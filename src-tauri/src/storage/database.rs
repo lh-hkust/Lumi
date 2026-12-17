@@ -304,14 +304,12 @@ fn migrate_with(conn: &Connection, migrations: &[Migration]) -> Result<(), DbErr
 /// hole would silently skip a script), so they are a configuration bug and
 /// fail fast — before any statement runs.
 fn validate_migrations(migrations: &[Migration]) -> Result<(), DbError> {
-    let mut expected = 1;
-    for migration in migrations {
+    for (expected, migration) in (1_i64..).zip(migrations) {
         if migration.version != expected {
             return Err(DbError::InvalidMigrationList {
                 reason: "versions must start at 1 and ascend by one with no gaps",
             });
         }
-        expected += 1;
     }
     Ok(())
 }
@@ -383,13 +381,11 @@ mod tests {
 
     #[test]
     fn migration_list_is_contiguous_from_one() {
-        let mut expected = 1;
-        for migration in MIGRATIONS {
+        for (expected, migration) in (1_i64..).zip(MIGRATIONS) {
             assert_eq!(
                 migration.version, expected,
                 "MIGRATIONS must ascend from 1 with no gaps"
             );
-            expected += 1;
         }
     }
 
