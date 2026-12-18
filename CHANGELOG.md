@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- **登录窗口标题栏跟随新主题值域，不再降级跟随 OS / login window chrome follows the expanded theme domain**（T6.3a，M6-001，DR-4 批准的 Rust 定向 scope 扩展；根因 = themes.md §4.3 规格遗漏）：`login_window_theme`（`src-tauri/src/ui/window_theme.rs`）在登录窗 builder 处直读原始 `ui.theme` 行（External URL 登录页不跑 app JS boot，无 `sync_window_theme` 纠正），T6.3 把值域扩到 `warm/night/stream/custom:<id>` 后旧解析仅识 `light/dark/system`，新值→Err→warn→降级跟随 OS——OS 浅+夜航深时登录窗标题栏浅/内容深，违反 `account/login.rs` 的 child chrome 契约。修复：新增 `resolve_persisted_theme` 宽松解析器覆盖全值域——旧值三态语义不变、`warm/stream`→Light、`night`→Dark、`custom:<id>` 读 `ui.theme.custom` 定义集取 `overrides.mode`（缺 mode 回退 base 预设 mode）；定义缺失/JSON 损坏/mode 非法/base 缺失或非法→跟随 OS+warn（登录永不阻塞）。**`forced_theme_for_preference` 的 IPC 严格语义保留不动**（JS 路径始终传解析后 mode，unknown→Err 是 typed settings 命令的故意设计）。themes.md §4.3 补注直读路径解析规则（规格遗漏根因修补）。Tests: 3 新 cargo 测试（`the_login_window_theme_resolves_the_full_persisted_domain` / `the_login_window_theme_resolves_custom_references_against_the_definition_set` / `the_ipc_command_keeps_its_strict_resolved_mode_domain`，表驱动 + mock runtime 存储注入）+ 既有 window_theme 套件零改动。Evidence: `phases/evidence/m6/t6.3a/`。
+
 - **M2 five minor UI polish items + shell i18n / M2 五项 minor UI 打磨 + 壳层 i18n**（TODO-B2-03 + B1-03 partial）：① 防拖 max-wait（ENTRY_REFRESH_MAX_WAIT_MS = 2000）；② 深滚动刷新跳动（ScrollAnchor 保留滚动位置）；③ J6 禁用按钮视觉（opacity-40 + saturate-50）；④ collect 文案清扫（归档/archive 动词）；⑤ i18n 畸形键身份桩（parseMissingKeyHandler 返回 [key] 占位符）；壳层 i18n（languageChanged 更新 documentElement.lang + document.title）。Tests: 14 vitest。
 
 ### Added / 新增

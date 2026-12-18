@@ -899,8 +899,10 @@ fn spawn_login_flow<R: Runtime>(
         // app theme too — the persisted `ui.theme` preference's forcing,
         // read the way the tray reads `ui.language` (one-shot settings-row
         // read; the builder itself is the far heavier blocking work here).
-        // Degrades to follow-the-OS (the builder default) when the row is
-        // unavailable so the login flow never blocks on presentation.
+        // The raw row's full domain (presets + custom, themes.md §4.1) is
+        // resolved by `login_window_theme` (M6-001); it degrades to
+        // follow-the-OS (the builder default) when the row is unavailable
+        // or unresolvable, so the login flow never blocks on presentation.
         .theme(crate::ui::window_theme::login_window_theme(app))
         // T U.9 point 3 — the window shape: 520×760 portrait → 880×640
         // landscape, calibrated against the douyin login page's own

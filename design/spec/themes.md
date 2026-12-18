@@ -334,6 +334,13 @@ L/C 由下表按 mode 取（从三预设表面值归纳统一），hue 按②（
 - 现有 IPC `sync_window_theme` 接受 `light/dark/system`（`src/theme.ts:63-70`）。
 - 预设/自定义解析出 `mode`（light/dark）后，**以 mode 作为 chrome 偏好**传入；`system` 偏好原样传 `system`。
 - 语义不变：标题栏与内容同主题同呼吸；chrome 同步失败**静默告警不回滚**（error-silent by contract）。
+- **登录窗口直读路径（M6-001 补注，T6.3a/DR-4）**：`login_window_theme`（`src-tauri/src/ui/window_theme.rs`）在登录窗
+  builder 处**直读原始 `ui.theme` 行**——External URL 登录页不跑 app JS boot，无 `sync_window_theme` 纠正，故其解析器
+  `resolve_persisted_theme` 必须覆盖 §4.1 全值域：旧值 `light`/`dark`/`system` 语义不变；`warm`/`stream`→Light、
+  `night`→Dark；`custom:<id>` 读 `ui.theme.custom` 定义集按 id 取定义、取 `overrides.mode`（light/dark），缺 mode 回退
+  base 预设 mode（warm/stream→light、night→dark）；定义缺失/JSON 损坏/mode 非法/base 缺失或非法 → 跟随 OS +
+  `tracing::warn`（优雅降级，登录永不阻塞）。`sync_window_theme` 的 IPC 严格值域（解析后 mode，unknown→Err）**保留不动**——
+  两条路径契约有意不对称：IPC 收解析后的 mode，登录 builder 收原始持久化行。
 
 ### 4.4 boot 预应用防闪烁（沿用 applyPersistedTheme 管线）
 

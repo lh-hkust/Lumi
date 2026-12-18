@@ -19,6 +19,22 @@
 //! * `system` — the chrome is explicitly un-forced ([`set_theme`] with
 //!   `None`), so both sides track the OS together.
 //!
+//! # Two read paths, two contracts (M6-001 / DR-4)
+//!
+//! The IPC command and the login builder read different shapes of the
+//! same row, so they keep deliberately different contracts:
+//!
+//! * `sync_window_theme` receives the **resolved mode** from `theme.ts`
+//!   (`light` / `dark` / `system`, themes.md §4.3) and stays strict —
+//!   [`forced_theme_for_preference`] rejects anything else as a readable
+//!   IPC type error;
+//! * `login_window_theme` reads the **raw persisted row**, whose domain
+//!   grew to `warm` / `night` / `stream` / `custom:<id>` (themes.md §4.1)
+//!   and whose External-URL page never runs the app's JS boot — so
+//!   `resolve_persisted_theme` resolves the full domain leniently, and
+//!   an unresolvable row degrades to follow-the-OS (warn, never block
+//!   the login flow).
+//!
 //! # The wiring (three application points, one source of truth)
 //!
 //! The `ui.theme` settings row stays the only source of truth — the same
@@ -59,14 +75,23 @@ use crate::storage::settings::SettingsStore;
 /// module's `UI_LANGUAGE_KEY` stance for `ui.language`).
 const THEME_SETTING_KEY: &str = "ui.theme";
 
+/// Settings-table key holding the custom-theme definition set — the
+/// JSON map `{ [id]: CustomTheme }` `src/theme.ts` owns (themes.md §4.1),
+/// read only by the login builder's `custom:<id>` resolution.
+const CUSTOM_THEMES_SETTING_KEY: &str = "ui.theme.custom";
+
 /// Maps one persisted `ui.theme` preference onto the native window theme
 /// to force: `Some(Light/Dark)` for an explicit preference, `None`
 /// (follow the OS) for `system` — the rule that keeps the title bar and
 /// the content on the same side.
 ///
-/// Mirrors `theme.ts`'s `SUPPORTED_THEMES` domain; anything else is a
-/// readable error (the corrupted-value stance of the typed settings
-/// commands: fail loudly, never coerce).
+/// This is the IPC command's **resolved-mode** contract: `theme.ts`
+/// always passes the resolved `light` / `dark` / `system` (themes.md
+/// §4.3), never the raw persisted row — the wider persisted domain
+/// (`warm` / `night` / `stream` / `custom:<id>`) is the login builder's
+/// `resolve_persisted_theme`'s job. Anything else is a readable error
+/// (the corrupted-value stance of the typed settings commands: fail
+/// loudly, never coerce).
 pub fn forced_theme_for_preference(preference: &str) -> Result<Option<Theme>, String> {
     match preference {
         "light" => Ok(Some(Theme::Light)),
@@ -142,28 +167,146 @@ pub async fn sync_window_theme<R: tauri::Runtime>(
     Ok(())
 }
 
+/// The login builder's resolver for the **raw persisted** `ui.theme`
+/// row (M6-001 / DR-4): the full themes.md §4.1 domain, resolved to the
+/// chrome forcing the content will show —
+///
+/// * legacy `light` / `dark` / `system` keep their exact meaning;
+/// * `warm` / `stream` force light, `night` forces dark (the presets'
+///   mode base, themes.md §1);
+/// * `custom:<id>` resolves against the `ui.theme.custom` definition
+///   set (`resolve_custom_theme`);
+/// * anything unresolvable degrades to `None` (follow the OS) with a
+///   warn — the login window's chrome must never block the login flow.
+///
+/// Deliberately lenient where [`forced_theme_for_preference`] is strict:
+/// that one guards the IPC's resolved-mode input, this one reads the
+/// row the frontend persists.
+fn resolve_persisted_theme<R: Runtime>(
+    app: &tauri::AppHandle<R>,
+    preference: &str,
+) -> Option<Theme> {
+    if let Some(id) = preference.strip_prefix("custom:") {
+        return resolve_custom_theme(app, id);
+    }
+    match preference {
+        "light" | "warm" | "stream" => Some(Theme::Light),
+        "dark" | "night" => Some(Theme::Dark),
+        "system" => None,
+        other => {
+            tracing::warn!(
+                preference = other,
+                "unknown ui.theme value; the login window's theme degrades to follow-the-OS"
+            );
+            None
+        }
+    }
+}
+
+/// Resolves one `custom:<id>` reference against the persisted
+/// `ui.theme.custom` definition set: the definition's `overrides.mode`
+/// wins; a missing mode falls back to the base preset's mode
+/// (`warm`/`stream` → light, `night` → dark). Every unresolvable lane
+/// (no store / unreadable row / missing set / corrupt JSON / missing
+/// definition / illegal mode / missing or unknown base) degrades to
+/// follow-the-OS with a warn — the same never-block posture as
+/// [`persisted_preference`].
+fn resolve_custom_theme<R: Runtime>(app: &tauri::AppHandle<R>, id: &str) -> Option<Theme> {
+    let Some(store) = app.try_state::<SettingsStore>() else {
+        tracing::warn!(
+            id,
+            "no settings store for ui.theme.custom; the login window's theme degrades to follow-the-OS"
+        );
+        return None;
+    };
+    let stored = match store.get_string(CUSTOM_THEMES_SETTING_KEY) {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "could not read ui.theme.custom; the login window's theme degrades to follow-the-OS"
+            );
+            return None;
+        }
+    };
+    let Some(json) = stored else {
+        tracing::warn!(
+            id,
+            "the ui.theme.custom definition set is missing; the login window's theme degrades to follow-the-OS"
+        );
+        return None;
+    };
+    custom_theme_mode(&json, id)
+}
+
+/// The pure half of the custom resolution (the table-driven suite's
+/// seam): parse the definition-set JSON, look the id up, and take
+/// `overrides.mode` — falling back to the base preset's mode when the
+/// override is absent. A present-but-illegal mode degrades (never
+/// coerced); a missing or unknown base leaves no mode to fall back to,
+/// so it degrades too.
+fn custom_theme_mode(definitions_json: &str, id: &str) -> Option<Theme> {
+    let definitions: serde_json::Value = match serde_json::from_str(definitions_json) {
+        Ok(definitions) => definitions,
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "the ui.theme.custom definition set is corrupt JSON; the login window's theme degrades to follow-the-OS"
+            );
+            return None;
+        }
+    };
+    let Some(definition) = definitions.get(id) else {
+        tracing::warn!(
+            id,
+            "the ui.theme.custom definition set has no such theme; the login window's theme degrades to follow-the-OS"
+        );
+        return None;
+    };
+    if let Some(mode) = definition.pointer("/overrides/mode") {
+        return match mode.as_str() {
+            Some("light") => Some(Theme::Light),
+            Some("dark") => Some(Theme::Dark),
+            other => {
+                tracing::warn!(
+                    id,
+                    mode = ?other,
+                    "the custom theme's overrides.mode is illegal; the login window's theme degrades to follow-the-OS"
+                );
+                None
+            }
+        };
+    }
+    match definition.get("base").and_then(serde_json::Value::as_str) {
+        Some("warm" | "stream") => Some(Theme::Light),
+        Some("night") => Some(Theme::Dark),
+        other => {
+            tracing::warn!(
+                id,
+                base = ?other,
+                "the custom theme's base preset is missing or unknown; the login window's theme degrades to follow-the-OS"
+            );
+            None
+        }
+    }
+}
+
 /// The login window's builder theme: the persisted preference's forcing
 /// read from the managed settings row — the same row `theme.ts` owns,
 /// read the way `app::tray::language_at_startup` reads `ui.language`
 /// (one synchronous row-read on a worker thread; the tray does the same
 /// read on the setup thread).
 ///
+/// The raw row goes through `resolve_persisted_theme` (the full
+/// themes.md §4.1 domain — the External-URL login page never runs the
+/// app's JS boot, so no `sync_window_theme` correction follows).
 /// Degrades to follow-the-OS (the builder default) when the store is
-/// missing (the mock runtime of the test suite) or the row is unreadable
-/// or corrupted — the login window's chrome must never block the login
-/// flow itself.
+/// missing (the mock runtime of the test suite), the row is unreadable,
+/// or the preference cannot be resolved to a mode — the login window's
+/// chrome must never block the login flow itself.
 pub fn login_window_theme<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<Theme> {
     let preference = persisted_preference(app).unwrap_or_else(|| "system".to_owned());
-    match forced_theme_for_preference(&preference) {
-        Ok(forced) => forced,
-        Err(error) => {
-            tracing::warn!(
-                error = %error,
-                "the login window's theme degrades to follow-the-OS"
-            );
-            None
-        }
-    }
+    resolve_persisted_theme(app, &preference)
 }
 
 /// Reads the persisted `ui.theme` row; `None` when the store or the row
@@ -361,5 +504,158 @@ mod tests {
             Some(Theme::Dark),
             "the persisted dark preference forces the login window's chrome"
         );
+    }
+
+    /// A mock app whose managed in-memory store carries the `ui.theme`
+    /// row (and optionally the `ui.theme.custom` definition set) — the
+    /// stored-row injection lane of the login-resolution matrices below
+    /// (the same mock-runtime paradigm as the stored-row test above).
+    fn app_with_theme_rows(
+        preference: &str,
+        custom_definitions: Option<&str>,
+    ) -> tauri::App<tauri::test::MockRuntime> {
+        let app = tauri::test::mock_app();
+        app.manage(SettingsStore::open_in_memory().expect("the in-memory settings store opens"));
+        let store = app.state::<SettingsStore>();
+        store
+            .set_string(THEME_SETTING_KEY, preference)
+            .expect("the theme row writes");
+        if let Some(definitions) = custom_definitions {
+            store
+                .set_string(CUSTOM_THEMES_SETTING_KEY, definitions)
+                .expect("the custom definition set writes");
+        }
+        app
+    }
+
+    /// M6-001's core matrix: the login builder resolves the **full
+    /// persisted domain** — legacy rows keep their exact forcing, the
+    /// M6 presets resolve to their mode base (themes.md §1), and an
+    /// unknown row keeps the graceful follow-the-OS degradation (never
+    /// a block, never a panic).
+    #[test]
+    fn the_login_window_theme_resolves_the_full_persisted_domain() {
+        let table: &[(&str, Option<Theme>)] = &[
+            // legacy rows (pre-M6 users) keep their exact meaning
+            ("light", Some(Theme::Light)),
+            ("dark", Some(Theme::Dark)),
+            ("system", None),
+            // M6 presets resolve to their mode base
+            ("warm", Some(Theme::Light)),
+            ("night", Some(Theme::Dark)),
+            ("stream", Some(Theme::Light)),
+            // unknown values keep the graceful degradation
+            ("neon", None),
+            ("", None),
+        ];
+        for (preference, expected) in table {
+            let app = app_with_theme_rows(preference, None);
+            assert_eq!(
+                login_window_theme(app.handle()),
+                *expected,
+                "the {preference:?} row must resolve to {expected:?}"
+            );
+        }
+    }
+
+    /// M6-001's custom-reference matrix: `custom:<id>` resolves against
+    /// the persisted definition set — `overrides.mode` wins directly, a
+    /// missing mode falls back to the base preset's mode, and every
+    /// unresolvable lane (missing definition / missing set / corrupt
+    /// JSON / non-object shapes / illegal mode / missing or unknown
+    /// base) degrades to follow-the-OS.
+    #[test]
+    fn the_login_window_theme_resolves_custom_references_against_the_definition_set() {
+        let table: &[(&str, Option<&str>, Option<Theme>)] = &[
+            // overrides.mode wins directly, regardless of the base
+            (
+                "custom:sunset",
+                Some(r#"{"sunset":{"base":"warm","overrides":{"mode":"dark"}}}"#),
+                Some(Theme::Dark),
+            ),
+            (
+                "custom:sunset",
+                Some(r#"{"sunset":{"base":"night","overrides":{"mode":"light"}}}"#),
+                Some(Theme::Light),
+            ),
+            // a missing mode falls back to the base preset's mode
+            (
+                "custom:sunset",
+                Some(r#"{"sunset":{"base":"night","overrides":{}}}"#),
+                Some(Theme::Dark),
+            ),
+            (
+                "custom:sunset",
+                Some(r#"{"sunset":{"base":"warm"}}"#),
+                Some(Theme::Light),
+            ),
+            (
+                "custom:sunset",
+                Some(r#"{"sunset":{"base":"stream"}}"#),
+                Some(Theme::Light),
+            ),
+            // the definition is missing from the set
+            ("custom:ghost", Some(r#"{"sunset":{"base":"warm"}}"#), None),
+            // an empty id names no definition either
+            ("custom:", Some(r#"{"sunset":{"base":"warm"}}"#), None),
+            // the definition-set row itself is absent
+            ("custom:sunset", None, None),
+            // corrupt JSON (truncated)
+            ("custom:sunset", Some(r#"{"sunset":{"base":"warm"#), None),
+            // the top level is not an object
+            ("custom:sunset", Some(r#"["sunset"]"#), None),
+            // the definition is not an object
+            ("custom:sunset", Some(r#"{"sunset":42}"#), None),
+            // overrides.mode is present but illegal (not light/dark)
+            (
+                "custom:sunset",
+                Some(r#"{"sunset":{"base":"warm","overrides":{"mode":"neon"}}}"#),
+                None,
+            ),
+            (
+                "custom:sunset",
+                Some(r#"{"sunset":{"base":"warm","overrides":{"mode":null}}}"#),
+                None,
+            ),
+            // mode absent and the base is missing or unknown
+            (
+                "custom:sunset",
+                Some(r#"{"sunset":{"overrides":{}}}"#),
+                None,
+            ),
+            (
+                "custom:sunset",
+                Some(r#"{"sunset":{"base":"neon","overrides":{}}}"#),
+                None,
+            ),
+        ];
+        for (preference, definitions, expected) in table {
+            let app = app_with_theme_rows(preference, *definitions);
+            assert_eq!(
+                login_window_theme(app.handle()),
+                *expected,
+                "the {preference:?} row with definitions {definitions:?} must resolve to {expected:?}"
+            );
+        }
+    }
+
+    /// DR-4's asymmetry pin: `sync_window_theme` keeps its strict
+    /// resolved-mode domain — the raw persisted-domain values are the
+    /// login resolver's input, not the IPC command's (the frontend
+    /// always passes the resolved mode, themes.md §4.3).
+    #[test]
+    fn the_ipc_command_keeps_its_strict_resolved_mode_domain() {
+        let app = tauri::test::mock_app();
+        for raw in ["warm", "night", "stream", "custom:sunset"] {
+            let error = tauri::async_runtime::block_on(sync_window_theme(
+                app.handle().clone(),
+                raw.to_owned(),
+            ))
+            .expect_err("the IPC command keeps rejecting raw persisted-domain values");
+            assert!(
+                error.contains(raw),
+                "the error names the offending value: {error}"
+            );
+        }
     }
 }
