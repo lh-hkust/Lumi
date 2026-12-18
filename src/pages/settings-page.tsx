@@ -7,6 +7,7 @@ import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import {
   AboutSection,
+  AppearanceSections,
   AutostartField,
   ClipboardListenField,
   CloseBehaviorField,
@@ -24,23 +25,24 @@ import {
   isValidLogRetentionDays,
   setLogRetentionDays,
 } from "@/settings";
-import { SUPPORTED_THEMES, isSupportedTheme } from "@/theme";
-import { useTheme } from "@/theme-provider";
 import { cn } from "@/lib/utils";
 
-// The settings page (T 0.8 / FR-SH-11): eight sections. This module keeps
-// the navigation plus its two original sections (general, logs); the
-// sections T U.15 lit up — download, content, about, the general
-// section's close-behavior field — and the guidance sections for the
-// concerns without a settings surface live in
+// The settings page (T 0.8 / FR-SH-11, extended by M6 T6.3): nine
+// sections. This module keeps the navigation plus its two original
+// sections (general, logs); the sections T U.15 lit up — download,
+// content, about, the general section's close-behavior field — and the
+// guidance sections for the concerns without a settings surface live in
 // `src/components/settings-sections.tsx` (with the shared card frame).
+// M6 T6.3 moved the theme choice out of general into the appearance
+// section (preset cards + custom editor + reduced motion).
 // Section selection is URL state (#/settings?section=logs) so the
 // navigation is deep-linkable and survives re-renders; the section list
 // itself is plain data with i18n label keys.
 
-/** Section ids in navigation order (FR-SH-11: eight sections). */
+/** Section ids in navigation order (FR-SH-11's eight + M6 appearance). */
 const SECTION_ORDER = [
   "general",
+  "appearance",
   "download",
   "content",
   "account",
@@ -55,6 +57,7 @@ type SectionId = (typeof SECTION_ORDER)[number];
 /** One entry per section: the i18n key for its nav label and heading. */
 const SECTION_LABEL_KEYS = {
   general: "settings.sections.general",
+  appearance: "settings.sections.appearance",
   download: "settings.sections.download",
   content: "settings.sections.content",
   account: "settings.sections.account",
@@ -97,14 +100,14 @@ function SectionNavItem({ id, active }: { id: SectionId; active: boolean }) {
 }
 
 // ---------------------------------------------------------------------------
-// General section: language + theme (both apply immediately and persist
-// through the existing setLanguage / setTheme pipelines, tray included)
-// and, since T U.15, the window-close behavior (FR-SH-02)
+// General section: language (applies immediately and persists through the
+// setLanguage pipeline, tray included) and, since T U.15, the window-close
+// behavior (FR-SH-02). The theme choice lives in the appearance section
+// since M6 T6.3.
 // ---------------------------------------------------------------------------
 
 function GeneralSection() {
   const { t, i18n } = useTranslation();
-  const { theme, setTheme } = useTheme();
   const currentLanguage = isSupportedLanguage(i18n.resolvedLanguage)
     ? i18n.resolvedLanguage
     : DEFAULT_LANGUAGE;
@@ -112,10 +115,6 @@ function GeneralSection() {
   const languageOptions: readonly AppSelectOption[] = SUPPORTED_LANGUAGES.map((language) => ({
     value: language,
     label: t(`settings.language_options.${language}`),
-  }));
-  const themeOptions: readonly AppSelectOption[] = SUPPORTED_THEMES.map((option) => ({
-    value: option,
-    label: t(`settings.theme_options.${option}`),
   }));
 
   return (
@@ -136,22 +135,6 @@ function GeneralSection() {
             onChange={(event) => {
               const next = event.target.value;
               if (isSupportedLanguage(next)) void setLanguage(next);
-            }}
-          />
-        </SettingField>
-        <SettingField
-          labelFor="settings-theme"
-          label={t("settings.theme")}
-          hint={t("settings.general.theme_hint")}
-        >
-          <AppSelect
-            id="settings-theme"
-            className="w-48"
-            value={theme}
-            options={themeOptions}
-            onChange={(event) => {
-              const next = event.target.value;
-              if (isSupportedTheme(next)) setTheme(next);
             }}
           />
         </SettingField>
@@ -293,6 +276,8 @@ export function SettingsPage() {
         <div className="min-w-0 flex-1">
           {section === "general" ? (
             <GeneralSection />
+          ) : section === "appearance" ? (
+            <AppearanceSections />
           ) : section === "logs" ? (
             <LogsSection />
           ) : section === "download" ? (

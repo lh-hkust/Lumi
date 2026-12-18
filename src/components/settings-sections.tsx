@@ -6,6 +6,9 @@ import { AppButton, appButtonVariants } from "@/components/app/app-button";
 import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import { AppSwitch } from "@/components/app/app-switch";
+import { SegmentedControl } from "@/components/app/segmented-control";
+import { ThemeEditor } from "@/components/app/theme-editor";
+import { ThemePicker } from "@/components/app/theme-picker";
 import { checkForUpdates } from "@/lib/update";
 import { APP_VERSION, buildScopeKey, isAppVersion } from "@/app-info";
 import { ActivationPanel } from "@/components/activation-panel";
@@ -56,6 +59,8 @@ import {
   DEFAULT_CONCURRENCY,
   isCloseBehavior,
 } from "@/settings";
+import { REDUCE_MOTION_VALUES, isReduceMotionPreference, type CustomTheme } from "@/theme";
+import { useTheme } from "@/theme-provider";
 
 // The settings page's lit-up sections (T U.15, UX-R1-09) and the frame the
 // page's sections share. The page (`src/pages/settings-page.tsx`) keeps the
@@ -89,12 +94,25 @@ const GUIDE_LINKS = {
 // Card frame and field layout shared by every section panel
 // ---------------------------------------------------------------------------
 
-/** One section panel: the card every settings section renders inside. */
-export function SectionCard({ section, children }: { section: string; children: ReactNode }) {
+/** One section panel: the card every settings section renders inside.
+ * `wide` opens the card to max-w-3xl for the appearance grid (M6 T6.3). */
+export function SectionCard({
+  section,
+  wide,
+  children,
+}: {
+  section: string;
+  wide?: boolean;
+  children: ReactNode;
+}) {
   return (
     <section
       data-settings-section={section}
-      className="flex w-full max-w-xl flex-col gap-4 rounded-lg border bg-card p-4 shadow-elevation-1"
+      className={
+        wide
+          ? "flex w-full max-w-3xl flex-col gap-4 rounded-lg border bg-card p-4 shadow-elevation-1"
+          : "flex w-full max-w-xl flex-col gap-4 rounded-lg border bg-card p-4 shadow-elevation-1"
+      }
     >
       {children}
     </section>
@@ -819,5 +837,70 @@ export function GuideSection({ id }: { id: GuideSectionId }) {
         </div>
       )}
     </SectionCard>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The appearance sections (M6 T6.3): built-in themes, the custom editor,
+// and the reduced-motion preference — the approved settings-themes mockup
+// ---------------------------------------------------------------------------
+
+/** The reduced-motion three-way choice (design-language §4.2 channel B). */
+export function ReduceMotionField() {
+  const { t } = useTranslation();
+  const { reduceMotion, setReduceMotion } = useTheme();
+  return (
+    <SettingField
+      label={t("settings.appearance.motion_label")}
+      hint={t("settings.appearance.motion_hint")}
+    >
+      <SegmentedControl
+        name="reduce-motion"
+        ariaLabel={t("settings.appearance.motion_label")}
+        value={reduceMotion}
+        options={REDUCE_MOTION_VALUES.map((value) => ({
+          value,
+          label: t(`settings.appearance.motion_option_${value}`),
+        }))}
+        onChange={(value) => {
+          if (isReduceMotionPreference(value)) setReduceMotion(value);
+        }}
+      />
+    </SettingField>
+  );
+}
+
+/**
+ * The appearance panel: three cards in the mockup's order — the built-in
+ * theme grid, the custom-theme editor, and the motion preference. The
+ * picker's edit action loads a saved definition into the editor.
+ */
+export function AppearanceSections() {
+  const { t } = useTranslation();
+  const [editingTheme, setEditingTheme] = useState<CustomTheme | null>(null);
+  return (
+    <div className="flex w-full flex-col gap-4">
+      <SectionCard section="appearance" wide>
+        <h2 className="text-sm font-semibold">{t("settings.appearance.presets_title")}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t("settings.appearance.presets_description")}
+        </p>
+        <ThemePicker onEditCustom={setEditingTheme} />
+      </SectionCard>
+      <SectionCard section="appearance-custom" wide>
+        <h2 className="text-sm font-semibold">{t("settings.appearance.custom_title")}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t("settings.appearance.custom_description")}
+        </p>
+        <ThemeEditor editingTheme={editingTheme} />
+      </SectionCard>
+      <SectionCard section="appearance-motion">
+        <h2 className="text-sm font-semibold">{t("settings.appearance.motion_title")}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t("settings.appearance.motion_description")}
+        </p>
+        <ReduceMotionField />
+      </SectionCard>
+    </div>
   );
 }

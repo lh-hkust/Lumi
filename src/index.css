@@ -3,98 +3,202 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* ---------------------------------------------------------------------------
+   Token layer (M6 T6.3, design/spec/themes.md §2): three complete oklch
+   palettes. Token names are stable across themes; values change per theme.
+   - :root carries 暖光 warm (the default light theme) so the first paint is
+     a real theme even before the boot pipeline runs.
+   - [data-theme="night"] / [data-theme="stream"] carry the other presets;
+     src/theme.ts writes data-theme on <html> before the first React render.
+   - Custom themes apply the base preset's table plus inline CSS variables
+     (the derivation engine's output) on <html>; the .dark class stays the
+     dark-variant scope only and carries no color tokens of its own.
+   Layout tokens (§2.4) live beside the colors: --sidebar-w is the single
+   source of truth for the nav rail width (--spacing-sidebar aliases it).
+--------------------------------------------------------------------------- */
+
 :root {
+  /* Layout tokens — warm (themes.md §2.4 authored values). */
   --radius: 0.625rem;
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
+  --content-max: none;
+  --sidebar-w: 13rem;
+  --card-min: 11rem;
+  --grid-gap: 0.75rem;
+  --card-pad: 0.5rem;
+
+  /* Warm palette (themes.md §2.1). */
+  --background: oklch(0.985 0.006 85);
+  --foreground: oklch(0.25 0.02 60);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
+  --card-foreground: oklch(0.25 0.02 60);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.25 0.02 60);
+  --primary: oklch(0.59 0.137 63.2);
+  --primary-foreground: oklch(0.15 0.03 63);
+  --secondary: oklch(0.96 0.015 80);
+  --secondary-foreground: oklch(0.35 0.03 60);
+  --muted: oklch(0.96 0.012 80);
+  --muted-foreground: oklch(0.52 0.03 65);
+  --accent: oklch(0.94 0.04 75);
+  --accent-foreground: oklch(0.35 0.06 60);
   --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --chart-1: oklch(0.646 0.222 41.116);
-  --chart-2: oklch(0.6 0.118 184.704);
-  --chart-3: oklch(0.398 0.07 227.392);
-  --chart-4: oklch(0.828 0.189 84.429);
-  --chart-5: oklch(0.769 0.188 70.08);
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
-  /* Elevation tokens (two complete theme sets): soft shadows that stay
-     visible on dark surfaces. Mapped into Tailwind shadow utilities below. */
+  --border: oklch(0.92 0.015 80);
+  --input: oklch(0.92 0.015 80);
+  --ring: oklch(0.59 0.137 63.2);
+  --favorite: oklch(0.8 0.16 85);
+  --favorite-foreground: oklch(0.3 0.06 70);
+  --love: oklch(0.65 0.19 25);
+  --love-foreground: oklch(0.2 0.04 25);
+  --add: oklch(0.6 0.11 182);
+  --add-foreground: oklch(0.2 0.04 182);
+  --restore: oklch(0.7 0.16 159);
+  --restore-foreground: oklch(0.25 0.05 160);
+  --sidebar: oklch(0.97 0.012 78);
+  --sidebar-foreground: oklch(0.3 0.02 60);
+  --sidebar-primary: oklch(0.59 0.137 63.2);
+  --sidebar-primary-foreground: oklch(0.15 0.03 63);
+  --sidebar-accent: oklch(0.94 0.035 76);
+  --sidebar-accent-foreground: oklch(0.35 0.05 60);
+  --sidebar-border: oklch(0.92 0.015 80);
+  --sidebar-ring: oklch(0.59 0.137 63.2);
+  --chart-1: oklch(0.59 0.137 63);
+  --chart-2: oklch(0.6 0.11 182);
+  --chart-3: oklch(0.65 0.19 25);
+  --chart-4: oklch(0.7 0.16 159);
+  --chart-5: oklch(0.55 0.12 300);
+
+  /* Elevation (design-language §3.3, light column): soft shadows. */
   --elevation-1: 0 1px 2px 0 oklch(0 0 0 / 0.05);
   --elevation-2: 0 4px 8px -2px oklch(0 0 0 / 0.1), 0 2px 4px -2px oklch(0 0 0 / 0.06);
+
+  /* Brand gradient (design-language §1.4): icon/brand assets only, never a
+     semantic interaction token. Theme-invariant. */
+  --brand-from: oklch(0.709 0.183 49.4);
+  --brand-to: oklch(0.827 0.164 81.9);
 }
 
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
+/* 夜航 night (themes.md §2.2) — deep charcoal + warm gold, cinema dark. */
+[data-theme="night"] {
+  --radius: 0.75rem;
+  --content-max: 90rem;
+  --sidebar-w: 13rem;
+  --card-min: 13rem;
+  --grid-gap: 1rem;
+  --card-pad: 0.5rem;
+
+  --background: oklch(0.17 0.02 265);
+  --foreground: oklch(0.95 0.01 85);
+  --card: oklch(0.22 0.02 265);
+  --card-foreground: oklch(0.95 0.01 85);
+  --popover: oklch(0.24 0.02 265);
+  --popover-foreground: oklch(0.95 0.01 85);
+  --primary: oklch(0.82 0.14 85);
+  --primary-foreground: oklch(0.2 0.03 70);
+  --secondary: oklch(0.27 0.02 265);
+  --secondary-foreground: oklch(0.92 0.01 85);
+  --muted: oklch(0.27 0.02 265);
+  --muted-foreground: oklch(0.7 0.02 265);
+  --accent: oklch(0.3 0.03 265);
+  --accent-foreground: oklch(0.95 0.01 85);
   --destructive: oklch(0.704 0.191 22.216);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
-  --chart-1: oklch(0.488 0.243 264.376);
-  --chart-2: oklch(0.696 0.17 162.48);
-  --chart-3: oklch(0.769 0.188 70.08);
-  --chart-4: oklch(0.627 0.265 303.9);
-  --chart-5: oklch(0.645 0.246 16.439);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --ring: oklch(0.82 0.14 85);
+  --favorite: oklch(0.85 0.16 90);
+  --favorite-foreground: oklch(0.25 0.05 80);
+  --love: oklch(0.72 0.18 25);
+  --love-foreground: oklch(0.2 0.04 25);
+  --add: oklch(0.75 0.12 182);
+  --add-foreground: oklch(0.2 0.04 182);
+  --restore: oklch(0.8 0.16 159);
+  --restore-foreground: oklch(0.22 0.05 160);
+  --sidebar: oklch(0.2 0.02 265);
+  --sidebar-foreground: oklch(0.92 0.01 85);
+  --sidebar-primary: oklch(0.82 0.14 85);
+  --sidebar-primary-foreground: oklch(0.2 0.03 70);
+  --sidebar-accent: oklch(0.28 0.025 265);
+  --sidebar-accent-foreground: oklch(0.95 0.01 85);
   --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --sidebar-ring: oklch(0.82 0.14 85);
+  --chart-1: oklch(0.82 0.14 85);
+  --chart-2: oklch(0.75 0.12 182);
+  --chart-3: oklch(0.72 0.18 25);
+  --chart-4: oklch(0.8 0.16 159);
+  --chart-5: oklch(0.7 0.12 300);
+
   /* Dark surfaces absorb shadows: raise opacity so elevation still reads. */
   --elevation-1: 0 1px 2px 0 oklch(0 0 0 / 0.5);
   --elevation-2: 0 4px 8px -2px oklch(0 0 0 / 0.6), 0 2px 4px -2px oklch(0 0 0 / 0.5);
 }
 
+/* 流式 stream (themes.md §2.3) — cool paper + celadon, ~600px timeline column. */
+[data-theme="stream"] {
+  --radius: 0.5rem;
+  --content-max: 37.5rem;
+  --sidebar-w: 13rem;
+  --card-min: 100%;
+  --grid-gap: 0.5rem;
+  --card-pad: 0.75rem;
+
+  --background: oklch(0.98 0.005 200);
+  --foreground: oklch(0.25 0.02 220);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.25 0.02 220);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.25 0.02 220);
+  --primary: oklch(0.59 0.09 190);
+  --primary-foreground: oklch(0.15 0.02 190);
+  --secondary: oklch(0.96 0.01 200);
+  --secondary-foreground: oklch(0.35 0.02 220);
+  --muted: oklch(0.96 0.008 200);
+  --muted-foreground: oklch(0.52 0.02 210);
+  --accent: oklch(0.94 0.03 190);
+  --accent-foreground: oklch(0.35 0.04 190);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.92 0.01 200);
+  --input: oklch(0.92 0.01 200);
+  --ring: oklch(0.59 0.09 190);
+  --favorite: oklch(0.8 0.16 85);
+  --favorite-foreground: oklch(0.3 0.06 70);
+  --love: oklch(0.65 0.19 25);
+  --love-foreground: oklch(0.2 0.04 25);
+  --add: oklch(0.6 0.11 182);
+  --add-foreground: oklch(0.2 0.04 182);
+  --restore: oklch(0.7 0.16 159);
+  --restore-foreground: oklch(0.25 0.05 160);
+  --sidebar: oklch(0.97 0.008 200);
+  --sidebar-foreground: oklch(0.3 0.02 220);
+  --sidebar-primary: oklch(0.59 0.09 190);
+  --sidebar-primary-foreground: oklch(0.15 0.02 190);
+  --sidebar-accent: oklch(0.94 0.025 190);
+  --sidebar-accent-foreground: oklch(0.35 0.03 190);
+  --sidebar-border: oklch(0.92 0.01 200);
+  --sidebar-ring: oklch(0.59 0.09 190);
+  --chart-1: oklch(0.59 0.09 190);
+  --chart-2: oklch(0.7 0.13 159);
+  --chart-3: oklch(0.65 0.15 25);
+  --chart-4: oklch(0.75 0.12 85);
+  --chart-5: oklch(0.6 0.1 300);
+
+  --elevation-1: 0 1px 2px 0 oklch(0 0 0 / 0.05);
+  --elevation-2: 0 4px 8px -2px oklch(0 0 0 / 0.1), 0 2px 4px -2px oklch(0 0 0 / 0.06);
+}
+
 /* Static token set (theme-invariant): typography and spacing.
    - Font sizes stay on Tailwind's default rem-based text-* scale; px font
      sizes must not appear anywhere (design-principles.md: relative sizing).
-   - --spacing is the explicit rem base of the whole spacing scale.
-   - --spacing-sidebar is the semantic width of the primary nav rail. */
+   - --spacing is the explicit rem base of the whole spacing scale. */
 @theme {
   --font-sans:
     ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
     "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   --spacing: 0.25rem;
-  --spacing-sidebar: 13rem;
 
   /* AppProgress (components/app/app-progress.tsx): the indeterminate
      track slide for unknown-total progress — a slow sweep, never a fake
-     percentage (feedback-and-progress §1.2). */
+     percentage (feedback-and-progress §1.2). Subject to the global
+     reduced-motion kill below (functional feedback, not decoration). */
   --animate-app-progress-indeterminate: app-progress-indeterminate 1.6s ease-in-out infinite;
 
   @keyframes app-progress-indeterminate {
@@ -107,11 +211,21 @@
   }
 }
 
+/* Tailwind wiring contract (design/spec/design-language.md §1.5):
+   - semantic colors register as --color-* so utilities (bg-card,
+     text-favorite, …) resolve the live token value at use time;
+   - layout tokens are consumed via var() or the spacing utilities below;
+   - --spacing-sidebar aliases --sidebar-w (themes.md §2.4 P1-1): the
+     existing w-sidebar utility follows the theme's single width source
+     without any component class change. */
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 0.25rem);
+  --radius-md: calc(var(--radius) - 0.125rem);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 0.25rem);
+  --spacing-sidebar: var(--sidebar-w);
+  --spacing-card-pad: var(--card-pad);
+  --spacing-grid-gap: var(--grid-gap);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -130,6 +244,14 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-favorite: var(--favorite);
+  --color-favorite-foreground: var(--favorite-foreground);
+  --color-love: var(--love);
+  --color-love-foreground: var(--love-foreground);
+  --color-add: var(--add);
+  --color-add-foreground: var(--add-foreground);
+  --color-restore: var(--restore);
+  --color-restore-foreground: var(--restore-foreground);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -143,6 +265,8 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --color-brand-from: var(--brand-from);
+  --color-brand-to: var(--brand-to);
   --shadow-elevation-1: var(--elevation-1);
   --shadow-elevation-2: var(--elevation-2);
 }
@@ -154,4 +278,66 @@
   body {
     @apply bg-background text-foreground font-sans;
   }
+}
+
+/* The theme editor's hue sliders (components/app/theme-editor.tsx): the
+   spectrum track is generated hue data set inline; the thumb follows the
+   live tokens so it reads on every theme. */
+input[type="range"].hue-slider {
+  appearance: none;
+  height: 0.375rem;
+  border-radius: 999px;
+  cursor: pointer;
+}
+input[type="range"].hue-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 999px;
+  background: var(--card);
+  border: 2px solid var(--primary);
+  box-shadow: var(--elevation-1);
+}
+input[type="range"].hue-slider::-moz-range-thumb {
+  width: 1rem;
+  height: 1rem;
+  border-radius: 999px;
+  background: var(--card);
+  border: 2px solid var(--primary);
+  box-shadow: var(--elevation-1);
+}
+
+/* ---------------------------------------------------------------------------
+   Reduced-motion dual-channel global kill (design-language §4.2, PB-6).
+   Channel A: the OS preference (prefers-reduced-motion). Channel B: the
+   user setting ui.reduceMotion, resolved by the boot pipeline into
+   <html data-reduced-motion="true|false">. Either channel hitting kills
+   all animation/transition durations — states still switch, they just do
+   not animate (kill is not state removal). An explicit user "off"
+   (data-reduced-motion="false") opts out of channel A as well.
+--------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  html:not([data-reduced-motion="false"]),
+  html:not([data-reduced-motion="false"]) *,
+  html:not([data-reduced-motion="false"]) *::before,
+  html:not([data-reduced-motion="false"]) *::after {
+    animation-delay: 0s !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-delay: 0s !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+html[data-reduced-motion="true"],
+html[data-reduced-motion="true"] *,
+html[data-reduced-motion="true"] *::before,
+html[data-reduced-motion="true"] *::after {
+  animation-delay: 0s !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-delay: 0s !important;
+  transition-duration: 0s !important;
+  scroll-behavior: auto !important;
 }

@@ -404,5 +404,6 @@ const RUN_STATE_KEYS = {
 /** A run state's label (the task center's own spelling — one vocabulary). */
 function runStateLabel(state: string, t: ReturnType<typeof useTranslation>["t"]): string {
   const key = RUN_STATE_KEYS[state as keyof typeof RUN_STATE_KEYS];
-  return key ? t(key) : state;
+  // Cast narrows the i18next TFunction deep instantiation (TS2589) once the key union grows; no runtime change (DR-3).
+  return key ? (t as (k: string) => string)(key) : state;
 }
