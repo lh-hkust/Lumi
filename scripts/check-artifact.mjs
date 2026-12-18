@@ -39,7 +39,7 @@
 // The bare token "fixture" is NOT in v1 because serde JSON traces may appear
 // in the Rust binary; it tightens to "fixture" after Must-2 lands.
 //
-// Standalone gate; scripts/check.sh adopts it as step 8/8 (audit-r1).
+// Standalone gate; scripts/check.sh adopts it as step 9/9 (audit-r1).
 // Usage: node scripts/check-artifact.mjs  (or: bash scripts/check-artifact.sh)
 
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";

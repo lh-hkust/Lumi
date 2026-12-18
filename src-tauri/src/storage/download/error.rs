@@ -253,3 +253,45 @@ fn format_rate(bps: u64) -> String {
         format!("{bps}B")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pins [`format_rate`]'s two branches on both sides of the 1024
+    /// boundary: an exact KiB multiple renders as an integer KiB figure,
+    /// everything else stays raw bytes — no rounding, no unit promotion
+    /// past KiB, and no truncation at the top of the range.
+    ///
+    /// The `is_multiple_of(1024)` spelling is clippy 1.98's rewrite of
+    /// `bps % 1024 == 0` (`manual_is_multiple_of`, pure equivalence), so
+    /// the boundary rows below (1023 / 1024 / 2048 / 1536) are what keeps
+    /// the two spellings equivalent — a `>` instead of `>=`, or a
+    /// `% 2048`, breaks exactly one of them.
+    #[test]
+    fn format_rate_rounds_exact_kib_multiples_only() {
+        // Below the branch's floor: 0 is trivially a multiple of 1024 but
+        // must never render as "0KiB"; 1023 is the last byte row.
+        assert_eq!(format_rate(0), "0B");
+        assert_eq!(format_rate(1), "1B");
+        assert_eq!(format_rate(1023), "1023B");
+        // The boundary itself and the multiples above it.
+        assert_eq!(format_rate(1024), "1KiB");
+        assert_eq!(format_rate(2048), "2KiB");
+        // A non-multiple inside the KiB range (1.5KiB) stays unfudged —
+        // no "1.5KiB", no rounding to "2KiB".
+        assert_eq!(format_rate(1536), "1536B");
+        assert_eq!(format_rate(5000), "5000B");
+        // No unit promotion: a MiB-sized exact multiple is still KiB.
+        assert_eq!(format_rate(1024 * 1024), "1024KiB");
+        // The top of the range. `u64::MAX % 1024 == 1023`, so the maximum
+        // itself is NOT a KiB multiple and the largest one is one KiB
+        // below it; neither path may overflow.
+        assert_eq!(format_rate(u64::MAX), format!("{}B", u64::MAX));
+        let largest_kib_multiple = u64::MAX - (u64::MAX % 1024);
+        assert_eq!(
+            format_rate(largest_kib_multiple),
+            format!("{}KiB", largest_kib_multiple / 1024)
+        );
+    }
+}

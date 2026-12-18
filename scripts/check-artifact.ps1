@@ -6,7 +6,7 @@ LumiCatch artifact fake-data gate (audit-r1, Must-4, v2).
 .DESCRIPTION
 PowerShell twin of scripts/check-artifact.sh - a thin wrapper so Windows
 PowerShell callers invoke it uniformly; scripts/check.ps1 adopts this
-gate as step 8/8 in its full chain. The logic lives in check-artifact.mjs
+gate as step 9/9 in its full chain. The logic lives in check-artifact.mjs
 (plain Node 18+, no npm dependencies).
 
 v2 scans (rules 1/2 frozen from v1, rules 3/4 added by TODO-D-04):

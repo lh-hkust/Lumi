@@ -4,7 +4,7 @@
 # tokens (fixture.local, 样例, mock-, LUMICATCH_DEV_FIXTURES, …).
 #
 # Thin wrapper so bash callers invoke it uniformly; scripts/check.sh adopts
-# this gate as step 8/8 in its full chain. The logic lives in
+# this gate as step 9/9 in its full chain. The logic lives in
 # check-artifact.mjs (plain Node 18+, no npm dependencies).
 #
 # Usage:

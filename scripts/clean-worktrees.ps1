@@ -26,6 +26,10 @@ Safety boundary
       branches, commits, untracked files and the main checkout are never
       touched.
     * A worktree with uncommitted changes is skipped with the reason.
+    * -Only with a missing or empty value is a usage error: exit 2 with the
+      same one-line message the .sh twin prints. It is never treated as "no
+      -Only" -- an empty value on -Targets would silently widen the delete
+      scope from one worktree to every clean one.
     * `git worktree remove` stays a manual decision: this script prints the
       command instead of running it.
 
@@ -44,14 +48,14 @@ powershell -ExecutionPolicy Bypass -File scripts/clean-worktrees.ps1 -Targets -O
 powershell -ExecutionPolicy Bypass -File scripts/clean-worktrees.ps1 -Targets -Yes
     Delete every clean worktree's src-tauri/target without prompting.
 #>
-[CmdletBinding()]
-param(
-    [switch]$Targets,
-    [string]$Only = '',
-    [switch]$Yes,
-    [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest = @()
-)
-
+# No param() block on purpose (T D.8). PowerShell's binder claims `--only` as
+# `-Only` and answers a missing value with a *binder* error -- exit 1, with a
+# localized message the script cannot control -- while the .sh twin answers
+# exit 2 from its own argument loop. Parsing $args here puts both entry points
+# on one code path, so every spelling of the flag answers exit 2 with one
+# usage line. The -Targets / -Only / -Yes spellings stay supported (parsed
+# below), only the common -Verbose/-ErrorAction parameters are gone: no caller
+# or doc used them.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3.0
 # Make child-process output (git) decode as UTF-8 where the console allows
@@ -78,39 +82,53 @@ Usage:
 -Yes          answer the confirmation prompt of unscoped -Targets
               (automation); an unscoped run without a terminal refuses
 
+A -Only (or --only) without a value, or with an empty one, is a usage
+error: exit 2.
+
 Safety: only src-tauri/target is ever removed, and only for worktrees with
 no uncommitted changes. Worktree bodies and branches are never touched.
 '@
 }
 
-# Accept the .sh spellings too, so the two entry points read alike.
-$rest = @($Rest)
-for ($i = 0; $i -lt $rest.Count; $i++) {
-    $a = $rest[$i]
-    switch ($a) {
-        '--targets' { $Targets = $true }
-        '--yes' { $Yes = $true }
-        '-y' { $Yes = $true }
-        '-h' { Show-Usage; exit 0 }
-        '--help' { Show-Usage; exit 0 }
-        '--only' {
-            if (($i + 1) -ge $rest.Count) {
-                Write-Host '--only needs a value (a worktree directory or branch name)'
-                exit 2
-            }
-            $i++
-            $Only = $rest[$i]
+# Both spellings of every flag are accepted (-Targets / --targets), so the two
+# entry points read alike; matching is case-insensitive like the .sh's case
+# arms. Flags and their values are two tokens, or one with `=`/`:` between.
+$Targets = $false
+$Only = ''
+$Yes = $false
+# The one usage-error line both entry points print, byte for byte.
+$OnlyNeedsValue = '--only needs a value (usage: --only <name>)'
+$argList = @($args)
+for ($i = 0; $i -lt $argList.Count; $i++) {
+    $a = [string]$argList[$i]
+    $lower = $a.ToLowerInvariant()
+    if ($lower -eq '-targets' -or $lower -eq '--targets') { $Targets = $true; continue }
+    if ($lower -eq '-yes' -or $lower -eq '--yes' -or $lower -eq '-y') { $Yes = $true; continue }
+    if ($lower -eq '-h' -or $lower -eq '--help' -or $lower -eq '-help') { Show-Usage; exit 0 }
+    if ($lower -eq '-only' -or $lower -eq '--only') {
+        # Missing or empty: a usage error (exit 2), never "unscoped" -- see
+        # the header note; same message and code as the .sh twin.
+        if (($i + 1) -ge $argList.Count -or [string]::IsNullOrEmpty([string]$argList[$i + 1])) {
+            [Console]::Error.WriteLine($OnlyNeedsValue)
+            exit 2
         }
-        default {
-            if ($a -like '--only=*') {
-                $Only = $a.Substring('--only='.Length)
-            } else {
-                Write-Host "unknown argument: $a"
-                Show-Usage
-                exit 2
-            }
-        }
+        $i++
+        $Only = [string]$argList[$i]
+        continue
     }
+    if ($lower.StartsWith('-only=') -or $lower.StartsWith('--only=') -or
+        $lower.StartsWith('-only:') -or $lower.StartsWith('--only:')) {
+        $value = $a.Substring($a.IndexOfAny([char[]]@('=', ':')) + 1)
+        if ([string]::IsNullOrEmpty($value)) {
+            [Console]::Error.WriteLine($OnlyNeedsValue)
+            exit 2
+        }
+        $Only = $value
+        continue
+    }
+    [Console]::Error.WriteLine("unknown argument: $a")
+    Show-Usage
+    exit 2
 }
 
 # Human-readable size from a KB count - same thresholds as the .sh twin, so

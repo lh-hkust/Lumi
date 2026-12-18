@@ -20,6 +20,10 @@
 #     branches, commits, untracked files and the main checkout are never
 #     touched.
 #   * A worktree with uncommitted changes is skipped with the reason.
+#   * `--only` with a missing or empty value is a usage error: exit 2 with
+#     the same one-line message the .ps1 twin prints. It is never treated
+#     as "no --only" -- an empty value on --targets would silently widen
+#     the delete scope from one worktree to every clean one.
 #   * `git worktree remove` stays a manual decision: this script prints the
 #     command instead of running it.
 #
@@ -55,6 +59,8 @@ Usage:
 --yes          answer the confirmation prompt of an unscoped --targets
                (automation); an unscoped run without a terminal refuses
 
+A --only without a value (or with an empty one) is a usage error: exit 2.
+
 Safety: only src-tauri/target is ever removed, and only for worktrees with
 no uncommitted changes. Worktree bodies and branches are never touched.
 EOF
@@ -63,18 +69,31 @@ EOF
 TARGETS=false
 ONLY=""
 ASSUME_YES=false
+# The one usage-error line both entry points print, byte for byte.
+ONLY_NEEDS_VALUE="--only needs a value (usage: --only <name>)"
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --targets) TARGETS=true; shift ;;
     --only)
-      if [ "$#" -lt 2 ]; then
-        echo "--only needs a value (a worktree directory or branch name)" >&2
+      # Missing or empty: a usage error (exit 2), never "unscoped" -- an
+      # empty scope on --targets would widen the delete to every clean
+      # worktree. The .ps1 twin answers this spelling with the same
+      # message and the same code.
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "${ONLY_NEEDS_VALUE}" >&2
         exit 2
       fi
       ONLY="$2"
       shift 2
       ;;
-    --only=*) ONLY="${1#--only=}"; shift ;;
+    --only=*)
+      ONLY="${1#--only=}"
+      if [ -z "${ONLY}" ]; then
+        echo "${ONLY_NEEDS_VALUE}" >&2
+        exit 2
+      fi
+      shift
+      ;;
     --yes|-y) ASSUME_YES=true; shift ;;
     -h|--help) usage; exit 0 ;;
     *)

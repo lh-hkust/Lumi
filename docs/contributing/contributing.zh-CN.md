@@ -153,6 +153,7 @@ export RUSTC_WRAPPER=sccache    # 或交给下面的脚本自动探测
 
 - `scripts/{check,dev,build}.{sh,ps1}` 自动探测：`RUSTC_WRAPPER` 未设且 `sccache` 在 PATH 时启用并打印 `==> [sccache] ...` 自证；未安装则整块跳过，**无硬依赖**（构建行为不变）。
 - 显式禁用（排障）：`LUMICATCH_NO_SCCACHE=1`；想控盘：`export SCCACHE_DIR=<专用盘位>`，`sccache --show-stats` 看命中率与占用。
+- 本机 sccache 0.17.0 与 rustc 1.98 兼容实测通过（2026-12-18）——包装构建不失败，缓存按内容寻址。
 
 ### 公共分支
 

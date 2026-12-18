@@ -365,10 +365,20 @@ fn recognition_table() -> Vec<(&'static str, Expected)> {
             Expected::Work(VIDEO_ID),
         ),
         // Unsupported douyin shapes — live rooms, douyin's logged-in
-        // `self` placeholder, long video, bare hosts.
+        // `self` placeholder, long video, a 音乐页 id that is not a
+        // number, bare hosts.
         (
             "https://live.douyin.com/1234567890",
             Expected::Unrecognized("https://live.douyin.com/1234567890"),
+        ),
+        // The music route's digit guard, the mirror of tiktok's
+        // `/video/not-digits` row: the `/music/` keyword alone names no
+        // page id, so a non-numeric segment falls through to the
+        // unrecognized echo instead of becoming a listing target (the id
+        // is handed to the platform endpoint as a numeric `music_id`).
+        (
+            "https://www.douyin.com/music/abc",
+            Expected::Unrecognized("https://www.douyin.com/music/abc"),
         ),
         (
             "https://www.douyin.com/user/self",
