@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="LumiCatch 光轨入匣">
+  <defs>
+    <linearGradient id="lt-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f87716"/>
+      <stop offset="1" stop-color="#fbba22"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#lt-bg)"/>
+  <path d="M34 70 h60 v18 a8 8 0 0 1 -8 8 h-44 a8 8 0 0 1 -8 -8 z" fill="#fffdf8"/>
+  <path d="M88 26 Q98 52 66 61" stroke="#fffdf8" stroke-width="10" fill="none" stroke-linecap="round"/>
+  <circle cx="64" cy="61" r="7" fill="#fffdf8"/>
+</svg>

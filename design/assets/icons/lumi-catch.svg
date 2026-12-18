@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="LumiCatch 接住的光点">
+  <defs>
+    <linearGradient id="lc-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f87716"/>
+      <stop offset="1" stop-color="#fbba22"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#lc-bg)"/>
+  <path d="M34 66 Q64 100 94 66" stroke="#fffdf8" stroke-width="12" fill="none" stroke-linecap="round"/>
+  <circle cx="64" cy="48" r="11" fill="#fffdf8"/>
+  <circle cx="64" cy="26" r="4" fill="#fffdf8" opacity="0.85"/>
+  <circle cx="64" cy="15" r="2.5" fill="#fffdf8" opacity="0.6"/>
+</svg>

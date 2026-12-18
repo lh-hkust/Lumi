@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>拾光 · 图标候选预览（16 / 32 / 128）</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; margin: 0; }
+  body {
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: oklch(0.97 0.005 80); color: oklch(0.25 0.02 60);
+    padding: 2rem; display: flex; flex-direction: column; gap: 1.5rem;
+  }
+  h1 { font-size: 1.25rem; font-weight: 650; }
+  p.note { font-size: 0.8125rem; color: oklch(0.5 0.03 60); max-width: 60rem; line-height: 1.6; }
+  .row {
+    display: grid; grid-template-columns: 11rem 1fr; gap: 1rem; align-items: center;
+    background: oklch(1 0 0); border: 1px solid oklch(0.92 0.01 80);
+    border-radius: 0.75rem; padding: 1rem 1.25rem;
+  }
+  .row h2 { font-size: 0.9375rem; font-weight: 600; }
+  .row .desc { font-size: 0.75rem; color: oklch(0.5 0.03 60); margin-top: 0.25rem; line-height: 1.5; }
+  .sizes { display: flex; align-items: flex-end; gap: 2rem; }
+  .cell { display: flex; flex-direction: column; align-items: center; gap: 0.5rem; }
+  .cell span { font-size: 0.6875rem; color: oklch(0.55 0.02 60); font-variant-numeric: tabular-nums; }
+  .checker {
+    background:
+      linear-gradient(45deg, oklch(0.93 0 0) 25%, transparent 25%, transparent 75%, oklch(0.93 0 0) 75%),
+      linear-gradient(45deg, oklch(0.93 0 0) 25%, transparent 25%, transparent 75%, oklch(0.93 0 0) 75%);
+    background-size: 8px 8px; background-position: 0 0, 4px 4px;
+    padding: 4px; border-radius: 6px; line-height: 0;
+  }
+  .marks { display: flex; gap: 1.5rem; align-items: center; }
+  .mark-chip {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 3rem; height: 3rem; border-radius: 0.625rem;
+  }
+  .mark-chip svg { width: 1.75rem; height: 1.75rem; }
+  .on-light { background: oklch(0.985 0.006 80); color: oklch(0.55 0.14 63); border: 1px solid oklch(0.9 0.02 80); }
+  .on-dark { background: oklch(0.2 0.02 265); color: oklch(0.85 0.13 85); }
+  .on-brand { background: linear-gradient(135deg, #f87716, #fbba22); color: #fffdf8; }
+  .tag { display:inline-block; font-size: 0.6875rem; padding: 0.125rem 0.5rem; border-radius: 999px;
+         background: oklch(0.93 0.06 80); color: oklch(0.45 0.12 63); margin-left: 0.5rem; vertical-align: 0.125rem; }
+</style>
+</head>
+<body>
+  <h1>拾光 · 应用图标候选（自绘 SVG，保留暖橙→暖金渐变品牌资产）</h1>
+  <p class="note">
+    现状图标为白色 X 形 mark，被读作「关闭 / 错误」。四个候选均替换为正向图形，
+    渐变取自现图标实测色值（左上 #f87716 → 右下 #fbba22，对角方向）。
+    每行给出 128 / 32 / 16px 渲染；16px 为托盘与列表小尺寸底线。
+    下方单色 mark 演示 currentColor 可达（BrandLogo 用）。
+  </p>
+
+  <div class="row">
+    <div><h2>现状（对照）</h2><div class="desc">X 形 mark：误读为故障/关闭，需替换。</div></div>
+    <div class="sizes">
+      <div class="cell"><img src="../../../src-tauri/icons/128x128.png" width="128" height="128" alt="现状图标"><span>128px</span></div>
+      <div class="cell"><img src="../../../src-tauri/icons/128x128.png" width="32" height="32" alt="现状图标 32px"><span>32px</span></div>
+      <div class="cell"><div class="checker"><img src="../../../src-tauri/icons/128x128.png" width="16" height="16" alt="现状图标 16px"></div><span>16px</span></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div><h2>候选 A · 萤光罐<span class="tag">推荐</span></h2><div class="desc">把散落的喜欢收进罐子：罐体 + 三粒萤光。收藏器的情绪直译。</div></div>
+    <div class="sizes">
+      <div class="cell"><img src="lumi-jar.svg" width="128" height="128" alt="萤光罐 128px"><span>128px</span></div>
+      <div class="cell"><img src="lumi-jar.svg" width="32" height="32" alt="萤光罐 32px"><span>32px</span></div>
+      <div class="cell"><div class="checker"><img src="lumi-jar.svg" width="16" height="16" alt="萤光罐 16px"></div><span>16px</span></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div><h2>候选 B · 接住的光点</h2><div class="desc">一道弧光接住坠落的光点：「拾」的动作本身。形状最简，小尺寸最稳。</div></div>
+    <div class="sizes">
+      <div class="cell"><img src="lumi-catch.svg" width="128" height="128" alt="接住的光点 128px"><span>128px</span></div>
+      <div class="cell"><img src="lumi-catch.svg" width="32" height="32" alt="接住的光点 32px"><span>32px</span></div>
+      <div class="cell"><div class="checker"><img src="lumi-catch.svg" width="16" height="16" alt="接住的光点 16px"></div><span>16px</span></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div><h2>候选 C · 棱镜书签</h2><div class="desc">书签里嵌一枚棱镜：收藏 + 光的折射。书签轮廓辨识度高。</div></div>
+    <div class="sizes">
+      <div class="cell"><img src="lumi-prism.svg" width="128" height="128" alt="棱镜书签 128px"><span>128px</span></div>
+      <div class="cell"><img src="lumi-prism.svg" width="32" height="32" alt="棱镜书签 32px"><span>32px</span></div>
+      <div class="cell"><div class="checker"><img src="lumi-prism.svg" width="16" height="16" alt="棱镜书签 16px"></div><span>16px</span></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div><h2>候选 D · 光轨入匣</h2><div class="desc">一道光轨落进匣子：归档的轨迹。方向感强，但 16px 下轨迹偏细。</div></div>
+    <div class="sizes">
+      <div class="cell"><img src="lumi-trail.svg" width="128" height="128" alt="光轨入匣 128px"><span>128px</span></div>
+      <div class="cell"><img src="lumi-trail.svg" width="32" height="32" alt="光轨入匣 32px"><span>32px</span></div>
+      <div class="cell"><div class="checker"><img src="lumi-trail.svg" width="16" height="16" alt="光轨入匣 16px"></div><span>16px</span></div>
+    </div>
+  </div>
+
+  <div class="row">
+    <div><h2>单色 mark · currentColor</h2><div class="desc">同一图形以 currentColor 着色：浅底 / 深底 / 品牌渐变底均成立（BrandLogo 内联 SVG 或 CSS mask）。</div></div>
+    <div class="marks">
+      <span class="mark-chip on-light"><svg viewBox="0 0 128 128" aria-hidden="true"><defs><mask id="pm-j"><rect width="128" height="128" fill="black"/><rect x="46" y="27" width="36" height="11" rx="4" fill="white"/><rect x="50" y="38" width="28" height="8" fill="white"/><rect x="40" y="45" width="48" height="56" rx="13" fill="white"/><circle cx="56" cy="65" r="5" fill="black"/><circle cx="73" cy="79" r="4.5" fill="black"/><circle cx="59" cy="89" r="3.5" fill="black"/></mask></defs><rect width="128" height="128" fill="currentColor" mask="url(#pm-j)"/></svg></span>
+      <span class="mark-chip on-dark"><svg viewBox="0 0 128 128" aria-hidden="true"><defs><mask id="pm-j2"><rect width="128" height="128" fill="black"/><rect x="46" y="27" width="36" height="11" rx="4" fill="white"/><rect x="50" y="38" width="28" height="8" fill="white"/><rect x="40" y="45" width="48" height="56" rx="13" fill="white"/><circle cx="56" cy="65" r="5" fill="black"/><circle cx="73" cy="79" r="4.5" fill="black"/><circle cx="59" cy="89" r="3.5" fill="black"/></mask></defs><rect width="128" height="128" fill="currentColor" mask="url(#pm-j2)"/></svg></span>
+      <span class="mark-chip on-brand"><svg viewBox="0 0 128 128" aria-hidden="true"><defs><mask id="pm-j3"><rect width="128" height="128" fill="black"/><rect x="46" y="27" width="36" height="11" rx="4" fill="white"/><rect x="50" y="38" width="28" height="8" fill="white"/><rect x="40" y="45" width="48" height="56" rx="13" fill="white"/><circle cx="56" cy="65" r="5" fill="black"/><circle cx="73" cy="79" r="4.5" fill="black"/><circle cx="59" cy="89" r="3.5" fill="black"/></mask></defs><rect width="128" height="128" fill="currentColor" mask="url(#pm-j3)"/></svg></span>
+      <span class="mark-chip on-light"><svg viewBox="0 0 128 128" aria-hidden="true"><path d="M34 66 Q64 100 94 66" stroke="currentColor" stroke-width="12" fill="none" stroke-linecap="round"/><circle cx="64" cy="48" r="11" fill="currentColor"/><circle cx="64" cy="26" r="4" fill="currentColor" opacity="0.85"/><circle cx="64" cy="15" r="2.5" fill="currentColor" opacity="0.6"/></svg></span>
+      <span class="mark-chip on-dark"><svg viewBox="0 0 128 128" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="M44 30 a6 6 0 0 1 6-6 h28 a6 6 0 0 1 6 6 v74 l-20-13 l-20 13 z M64 50 L51 74 L77 74 Z"/></svg></span>
+      <span class="mark-chip on-brand"><svg viewBox="0 0 128 128" aria-hidden="true"><path d="M34 70 h60 v18 a8 8 0 0 1 -8 8 h-44 a8 8 0 0 1 -8 -8 z" fill="currentColor"/><path d="M88 26 Q98 52 66 61" stroke="currentColor" stroke-width="10" fill="none" stroke-linecap="round"/><circle cx="64" cy="61" r="7" fill="currentColor"/></svg></span>
+    </div>
+  </div>
+</body>
+</html>

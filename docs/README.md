@@ -29,6 +29,7 @@
 | 理解激活码设计 | [原理：激活码设计](explanation/activation.md) |
 | 理解数据模型与三层存储 | [原理：数据模型与存储](explanation/data-model.md) |
 | 理解设计系统与 UI 原则 | [原理：设计系统与 UI 原则](explanation/design-principles.md) |
+| 理解设计语言与主题/图标/多端决策（M6 视觉复兴） | [原理：拾光设计语言 · 为什么这样设计](explanation/design-language.md) |
 | 理解缺陷审查方法论 | [原理：缺陷审查方法论](explanation/audit-methodology.md) |
 | 新增一条系统通知 | [原理：系统通知设计](explanation/notifications.md) |
 | 新增一个平台插件 | 操作指南：新增平台插件（待编写） |

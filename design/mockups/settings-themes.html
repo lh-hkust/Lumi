@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="warm">
+<head>
+<meta charset="utf-8">
+<title>拾光 · 设置 · 外观与主题</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  .tp-main.stream-preview { grid-template-columns: 1fr; }
+  .sys-split { display:flex; width:100%; }
+  .sys-half { flex:1; padding:0.375rem; display:grid; grid-template-columns:1fr 1fr; gap:0.25rem; align-content:start; }
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 128 128" aria-hidden="true"><defs><mask id="bm-st"><rect width="128" height="128" fill="black"/><rect x="46" y="27" width="36" height="11" rx="4" fill="white"/><rect x="50" y="38" width="28" height="8" fill="white"/><rect x="40" y="45" width="48" height="56" rx="13" fill="white"/><circle cx="56" cy="65" r="5" fill="black"/><circle cx="73" cy="79" r="4.5" fill="black"/><circle cx="59" cy="89" r="3.5" fill="black"/></mask></defs><rect width="128" height="128" fill="currentColor" mask="url(#bm-st)"/></svg>
+      <div><div class="brand-name">拾光</div><div class="brand-sub">LumiCatch</div></div>
+    </div>
+    <nav class="nav">
+      <a class="nav-item" href="#"><svg class="ic" viewBox="0 0 24 24"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>收藏库</a>
+      <a class="nav-item" href="#"><svg class="ic" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></svg>任务</a>
+      <a class="nav-item" href="#"><svg class="ic" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>账号</a>
+      <a class="nav-item" href="#"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>计划</a>
+    </nav>
+    <div class="sidebar-foot">
+      <a class="nav-item active" href="#"><svg class="ic" viewBox="0 0 24 24"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/></svg>设置</a>
+    </div>
+  </aside>
+  <main class="main">
+    <div class="content-card">
+      <div class="page-scroll">
+        <div class="page-head"><h1 class="page-title">外观与主题</h1><span class="page-count">选一种光线，收藏你的回忆</span></div>
+
+        <div class="settings-section">
+          <h2 class="settings-title">内置主题</h2>
+          <p class="settings-desc">三套主题不只是换色——布局、内容宽度与卡片密度随之改变。切换即时生效，并同步窗口标题栏。</p>
+          <div class="theme-grid">
+            <div class="theme-card on">
+              <span class="theme-check"><svg class="ic" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></svg></span>
+              <div class="theme-preview">
+                <div class="tp-side" style="background:oklch(0.97 0.012 78)"></div>
+                <div class="tp-main" style="background:oklch(0.985 0.006 85)">
+                  <div class="tp-cell" style="background:oklch(1 0 0);border:1px solid oklch(0.92 0.015 80)"></div>
+                  <div class="tp-cell" style="background:oklch(0.59 0.137 63.2)"></div>
+                  <div class="tp-cell" style="background:oklch(1 0 0);border:1px solid oklch(0.92 0.015 80)"></div>
+                  <div class="tp-cell" style="background:oklch(1 0 0);border:1px solid oklch(0.92 0.015 80)"></div>
+                </div>
+              </div>
+              <div class="theme-name">暖光 · 默认浅色</div>
+              <div class="theme-desc">纸白 + 琥珀珊瑚，Mac 浮动内容卡，标准卡片网格。</div>
+              <div class="swatches">
+                <span class="swatch" style="background:oklch(0.985 0.006 85)"></span>
+                <span class="swatch" style="background:oklch(0.59 0.137 63.2)"></span>
+                <span class="swatch" style="background:oklch(0.65 0.19 25)"></span>
+                <span class="swatch" style="background:oklch(0.8 0.16 85)"></span>
+              </div>
+            </div>
+            <div class="theme-card">
+              <div class="theme-preview">
+                <div class="tp-side" style="background:oklch(0.2 0.02 265)"></div>
+                <div class="tp-main" style="background:oklch(0.17 0.02 265)">
+                  <div class="tp-cell" style="background:oklch(0.22 0.02 265)"></div>
+                  <div class="tp-cell" style="background:oklch(0.82 0.14 85)"></div>
+                  <div class="tp-cell" style="background:oklch(0.22 0.02 265)"></div>
+                  <div class="tp-cell" style="background:oklch(0.22 0.02 265)"></div>
+                </div>
+              </div>
+              <div class="theme-name">夜航 · 深色影院</div>
+              <div class="theme-desc">深炭 + 暖金，海报墙沉浸网格，更宽内容区、可收拢侧栏。</div>
+              <div class="swatches">
+                <span class="swatch" style="background:oklch(0.17 0.02 265)"></span>
+                <span class="swatch" style="background:oklch(0.82 0.14 85)"></span>
+                <span class="swatch" style="background:oklch(0.72 0.18 25)"></span>
+                <span class="swatch" style="background:oklch(0.85 0.16 90)"></span>
+              </div>
+            </div>
+            <div class="theme-card">
+              <div class="theme-preview">
+                <div class="tp-side" style="background:oklch(0.97 0.008 200)"></div>
+                <div class="tp-main stream-preview" style="background:oklch(0.98 0.005 200)">
+                  <div class="tp-cell" style="background:oklch(1 0 0);border:1px solid oklch(0.92 0.01 200);height:1rem"></div>
+                  <div class="tp-cell" style="background:oklch(0.59 0.09 190);height:0.5rem"></div>
+                  <div class="tp-cell" style="background:oklch(1 0 0);border:1px solid oklch(0.92 0.01 200);height:1rem"></div>
+                </div>
+              </div>
+              <div class="theme-name">流式 · 时间轴</div>
+              <div class="theme-desc">~600px 内容列，按收起日期分组的时间轴，安静顺读。</div>
+              <div class="swatches">
+                <span class="swatch" style="background:oklch(0.98 0.005 200)"></span>
+                <span class="swatch" style="background:oklch(0.59 0.09 190)"></span>
+                <span class="swatch" style="background:oklch(0.8 0.16 85)"></span>
+                <span class="swatch" style="background:oklch(0.7 0.16 159)"></span>
+              </div>
+            </div>
+            <div class="theme-card">
+              <div class="theme-preview">
+                <div class="sys-split">
+                  <div class="sys-half" style="background:oklch(0.985 0.006 85)">
+                    <div class="tp-cell" style="background:oklch(1 0 0);border:1px solid oklch(0.92 0.015 80)"></div>
+                    <div class="tp-cell" style="background:oklch(0.59 0.137 63.2)"></div>
+                  </div>
+                  <div class="sys-half" style="background:oklch(0.17 0.02 265)">
+                    <div class="tp-cell" style="background:oklch(0.22 0.02 265)"></div>
+                    <div class="tp-cell" style="background:oklch(0.82 0.14 85)"></div>
+                  </div>
+                </div>
+              </div>
+              <div class="theme-name">跟随系统</div>
+              <div class="theme-desc">随日出日落：系统浅色用暖光，深色用夜航。</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h2 class="settings-title">自定义主题</h2>
+          <p class="settings-desc">在任一内置主题之上微调强调色相、表面色相、圆角与密度；未覆盖的字段自动沿用预设，导入损坏的文件也不会崩溃。</p>
+          <div class="editor">
+            <div class="editor-row"><span class="editor-label">基于预设</span>
+              <span class="seg"><button class="on">暖光</button><button>夜航</button><button>流式</button></span>
+              <span class="seg" style="margin-left:auto"><button class="on">浅色</button><button>深色</button></span>
+            </div>
+            <div class="editor-row"><span class="editor-label">强调色相</span><input class="slider" type="range" min="0" max="360" value="63" aria-label="强调色相"><span style="font-size:0.75rem;color:var(--muted-foreground);width:2.5rem;text-align:right">63°</span></div>
+            <div class="editor-row"><span class="editor-label">表面色相</span><input class="slider" type="range" min="0" max="360" value="80" aria-label="表面色相"><span style="font-size:0.75rem;color:var(--muted-foreground);width:2.5rem;text-align:right">80°</span></div>
+            <div class="editor-row"><span class="editor-label">圆角</span><span class="seg"><button>利落</button><button class="on">标准</button><button>圆润</button></span></div>
+            <div class="editor-row"><span class="editor-label">密度</span><span class="seg"><button>紧凑</button><button class="on">标准</button><button>宽松</button></span></div>
+            <div class="editor-actions">
+              <button class="btn btn-outline btn-sm">导入 JSON</button>
+              <button class="btn btn-outline btn-sm">导出 JSON</button>
+              <button class="btn btn-primary btn-sm">保存为我的主题</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h2 class="settings-title">动效</h2>
+          <p class="settings-desc">拾光的动效克制而短暂（≤250ms）。若你希望界面完全静止，可一键关闭所有过渡与动画。</p>
+          <div class="editor-row"><span class="editor-label">减少动效</span>
+            <span class="seg"><button class="on">跟随系统</button><button>始终减少</button><button>保留动效</button></span>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>

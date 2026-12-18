@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="night">
+<head>
+<meta charset="utf-8">
+<title>拾光 · 收藏库 · 夜航 · 敌意态（缺封面 / 加载失败 / 缺字段）</title>
+<link rel="stylesheet" href="tokens.css">
+<style>.cover { aspect-ratio: 3 / 4; }</style>
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 128 128" aria-hidden="true"><defs><mask id="bm-nh"><rect width="128" height="128" fill="black"/><rect x="46" y="27" width="36" height="11" rx="4" fill="white"/><rect x="50" y="38" width="28" height="8" fill="white"/><rect x="40" y="45" width="48" height="56" rx="13" fill="white"/><circle cx="56" cy="65" r="5" fill="black"/><circle cx="73" cy="79" r="4.5" fill="black"/><circle cx="59" cy="89" r="3.5" fill="black"/></mask></defs><rect width="128" height="128" fill="currentColor" mask="url(#bm-nh)"/></svg>
+      <div><div class="brand-name">拾光</div><div class="brand-sub">LumiCatch</div></div>
+    </div>
+    <nav class="nav">
+      <a class="nav-item active" href="#"><svg class="ic" viewBox="0 0 24 24"><path d="m16 6 4 14"/><path d="M12 6v14"/><path d="M8 8v12"/><path d="M4 4v16"/></svg>收藏库</a>
+      <a class="nav-item" href="#"><svg class="ic" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/></svg>任务</a>
+      <a class="nav-item" href="#"><svg class="ic" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>账号</a>
+      <a class="nav-item" href="#"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/></svg>计划</a>
+    </nav>
+    <div class="sidebar-note">影院模式 · 氛围色场开<br>1 个任务等待重试</div>
+    <div class="sidebar-foot">
+      <a class="nav-item" href="#"><svg class="ic" viewBox="0 0 24 24"><path d="M4 21v-7"/><path d="M4 10V3"/><path d="M12 21v-9"/><path d="M12 8V3"/><path d="M20 21v-5"/><path d="M20 12V3"/><path d="M2 14h4"/><path d="M10 8h4"/><path d="M18 16h4"/></svg>设置</a>
+    </div>
+  </aside>
+  <main class="main">
+    <div class="ambient" aria-hidden="true"></div>
+    <div class="content-card">
+      <div class="page-scroll">
+        <div class="page-head"><h1 class="page-title">收藏库</h1><span class="page-count">128 件回忆 · 3 件封面待补</span></div>
+        <div class="smart-bar" style="border-color:color-mix(in oklab, var(--favorite) 45%, var(--border)); background:color-mix(in oklab, var(--favorite) 10%, var(--card));">
+          <svg class="ic" viewBox="0 0 24 24" style="color:var(--favorite)"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>
+          <span style="flex:1;font-size:0.8125rem;line-height:1.5;">有 3 件作品的封面暂时没取到（网络波动或原链接已失效）。文字与出处已收好，不影响浏览。</span>
+          <button class="btn btn-outline btn-sm">稍后自动重试</button>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <div class="cover cov-missing"><svg class="ic" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg><span>封面未采集 · 图文</span></div>
+            <div class="poster-meta"><p class="card-title">雨天的窗台，水珠排成一行</p><div class="card-meta"><span>窗边观察员</span><button class="retry">补取封面</button></div></div>
+          </div>
+          <div class="card">
+            <div class="cover cov-failed"><svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg><span>封面加载失败</span><button class="retry">重试</button></div>
+            <div class="poster-meta"><p class="card-title">老城墙根下的棋局</p><div class="card-meta"><span>街角烟火</span><span class="badge">视频</span></div></div>
+          </div>
+          <div class="card">
+            <div class="cover cov cov-6"></div>
+            <div class="poster-meta"><p class="card-title" style="color:var(--muted-foreground)">（未命名作品）</p><div class="card-meta"><span style="color:var(--muted-foreground)">佚名</span><button class="retry">补全信息</button></div></div>
+          </div>
+          <div class="card"><div class="cover cov cov-1"></div><div class="poster-meta"><p class="card-title">巷口的黄昏，光线刚好落在猫身上</p><div class="card-meta"><span>阿禾的散步笔记</span><span class="badge badge-fav">★</span></div></div></div>
+          <div class="card"><div class="cover cov cov-4"></div><div class="poster-meta"><p class="card-title">城市天际线的蓝调时刻</p><div class="card-meta"><span>光影收集册</span><span class="badge">视频</span></div></div></div>
+          <div class="card"><div class="cover cov cov-2"></div><div class="poster-meta"><p class="card-title">海边的三分钟慢镜头</p><div class="card-meta"><span>岛屿记录者</span><span class="badge">视频</span></div></div></div>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+</body>
+</html>
