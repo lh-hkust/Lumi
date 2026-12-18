@@ -154,6 +154,7 @@ export RUSTC_WRAPPER=sccache    # 或交给下面的脚本自动探测
 - `scripts/{check,dev,build}.{sh,ps1}` 自动探测：`RUSTC_WRAPPER` 未设且 `sccache` 在 PATH 时启用并打印 `==> [sccache] ...` 自证；未安装则整块跳过，**无硬依赖**（构建行为不变）。
 - 显式禁用（排障）：`LUMICATCH_NO_SCCACHE=1`；想控盘：`export SCCACHE_DIR=<专用盘位>`，`sccache --show-stats` 看命中率与占用。
 - 本机 sccache 0.17.0 与 rustc 1.98 兼容实测通过（2026-12-18）——包装构建不失败，缓存按内容寻址。
+- **排障注记（2026-12-18 实测）**：偶见 `clippy-driver` 以 `0xC0000409`（STATUS_STACK_BUFFER_OVERRUN）或 `memory allocation of N bytes failed`（OOM）中断，随后 `target/debug/deps` 留下 0 字节 `.rmeta`，下一次构建报 `E0462/E0463`——这是**环境瞬态**（内存压力 / 包装层与缓存的交互），不是代码错误。处置顺序：① `LUMICATCH_NO_SCCACHE=1` 重跑；② 清 `src-tauri/target/debug/incremental` 并删 0 字节 `*.rmeta`；③ 仍失败则清 `target` 重建（`CARGO_BUILD_JOBS=1` 降低并发内存峰值）。判定标准仍以**完整链跑绿**为准，单个步骤的瞬态红不算结论。
 
 ### 公共分支
 

@@ -202,7 +202,7 @@ if ($code -ne 0) { exit $code }
 # tauri.conf.json's resources map uses), the sign config, and the
 # portable marker that pins the data directory beside the exe
 # (coexistence ruling: 标记优先). tauri's Windows bundler has no zip
-# target (2.11.5: msi/nsis only), so the zip is assembled here from the
+# target (2.13.1: msi/nsis only), so the zip is assembled here from the
 # same release build.
 $fail = 0
 

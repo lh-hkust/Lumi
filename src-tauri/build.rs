@@ -1,4 +1,14 @@
 //! Build script: tauri resource generation plus test-executable support.
+//!
+//! The manifest half of that support is entirely `tauri_build`'s: since
+//! tauri-build 2.8 (T D.9's cross-line) its `WindowsResource` is compiled
+//! with `compile_for_everything()`, so the `app_manifest` below reaches the
+//! application binary *and* every cargo test binary. Until 2.8 the crate
+//! re-embedded the same manifest itself with `embed-resource` for the test
+//! targets; that duplicate is now redundant and only earned a MinGW
+//! `.rsrc merge failure: multiple non-default manifests` linker warning
+//! (which `-D warnings` turns into a clippy failure), so it is gone. What
+//! remains test-specific is [`mirror_webview2_loader_into_deps`].
 
 /// The application manifest every Windows binary of this crate ships.
 ///
@@ -7,10 +17,9 @@
 /// * **Common-Controls v6** — `muda` (through tauri's tray support)
 ///   imports `TaskDialogIndirect`, an export that only exists in
 ///   comctl32 v6. `tauri_build` embeds this dependency into the
-///   application binary, so cargo-built test executables (which carry
-///   no manifest at all) would bind comctl32 v5 and die at load time
-///   with `STATUS_ENTRYPOINT_NOT_FOUND` — the same manifest is
-///   therefore linked into test executables as well.
+///   application binary and every test executable (it compiles its
+///   resource for all targets), so no target binds comctl32 v5 and
+///   dies at load time with `STATUS_ENTRYPOINT_NOT_FOUND`.
 /// * **`longPathAware`** — the T 1.6 handoff: the naming engine caps
 ///   full paths at [`MAX_TOTAL_PATH_BYTES`] = 1023 bytes
 ///   (`storage::naming`), far beyond Windows' traditional `MAX_PATH`
@@ -72,9 +81,6 @@ fn main() {
     mirror_webview2_loader_into_deps();
     activation_build_config();
     update_build_config();
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        embed_test_manifest();
-    }
 }
 
 /// The update lane's build-time variables (T 4.5 / FR-SH-06): the two
@@ -176,51 +182,5 @@ fn mirror_webview2_loader_into_deps() {
             "warning: could not mirror WebView2Loader.dll into deps/ ({error}); \
              cargo test binaries may fail to load"
         );
-    }
-}
-
-/// Compiles a manifest resource and links it into test executables.
-///
-/// The `.rc` and `.xml` are generated into `OUT_DIR` (windres resolves the
-/// referenced manifest through its `--include-dir`).
-///
-/// **Toolchain split** — the application binary already receives the same
-/// manifest from `tauri_build` (line 55, via
-/// `WindowsAttributes::app_manifest`). Test executables (unit, integration,
-/// doc) link `muda` through feature unification of the `tauri`
-/// dev-dependency and need Common-Controls v6 at load time — without the
-/// manifest they die with `STATUS_ENTRYPOINT_NOT_FOUND`.
-///
-/// * On **MinGW** (`target_env = "gnu"`): `compile_for_everything` is safe —
-///   the GNU linker silently tolerates the duplicate manifest on the main
-///   binary. This is the only directive that covers the lib unit-test binary.
-/// * On **MSVC** (`target_env = "msvc"`): `compile_for_everything` causes
-///   `CVT1100: duplicate resource` because `link.exe` enforces resource-id
-///   uniqueness. `compile_for_tests` is used instead — it covers integration
-///   and doc tests but misses the lib unit-test binary (a known limitation;
-///   the primary MSVC path is `cargo build --release`, not `cargo test`).
-fn embed_test_manifest() {
-    let out_dir = std::path::PathBuf::from(
-        std::env::var("OUT_DIR").expect("OUT_DIR is always set for build scripts"),
-    );
-    let manifest = out_dir.join("test-manifest.xml");
-    std::fs::write(&manifest, APP_MANIFEST).expect("write test-manifest.xml");
-
-    // 1 = resource id, 24 = RT_MANIFEST.
-    let rc = out_dir.join("test-manifest.rc");
-    std::fs::write(&rc, "1 24 \"test-manifest.xml\"\n").expect("write test-manifest.rc");
-
-    #[cfg(target_env = "msvc")]
-    {
-        // MSVC link.exe rejects duplicate resources — tauri_build already
-        // embeds the manifest into the main binary. Use compile_for_tests
-        // to scope the resource to test targets only.
-        let _ = embed_resource::compile_for_tests(&rc, embed_resource::NONE);
-    }
-    #[cfg(not(target_env = "msvc"))]
-    {
-        // MinGW ld silently tolerates the duplicate — use the unscoped
-        // directive so the lib unit-test binary also receives the manifest.
-        let _ = embed_resource::compile_for_everything(&rc, embed_resource::NONE);
     }
 }

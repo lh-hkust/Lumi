@@ -187,7 +187,7 @@ run_pnpm tauri build
 # DLL sits beside the exe, where the loader looks), the sign config the
 # shipped file travels with, and the portable marker that pins the data
 # directory beside the exe (the coexistence ruling: 标记优先). tauri's
-# Windows bundler has no zip target (2.11.5: msi/nsis only), so the zip
+# Windows bundler has no zip target (2.13.1: msi/nsis only), so the zip
 # is assembled here from the same release build.
 build_portable_zip() {
   local exe="${ROOT_DIR}/src-tauri/target/release/lumicatch.exe"

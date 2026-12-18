@@ -160,7 +160,7 @@ stable 通道上线动作（制品 + `latest.json` 放上真实 endpoint）的�
 
 Tauri bundler 的默认产物文件名即本表命名（`{productName}_{version}_{arch}-setup.exe` / `.dmg`）；`scripts/build.sh` 与 `build.ps1` 在打包后按本表现行版本号逐一核名（多出的旧版本产物会使门禁失败），并同门禁 NFR-RES-01 体积（<15MB）与产物秘密扫描（无 `.secrets` / `*.seed`）。
 
-便携版 zip（`{version}_x64-portable.zip`）不由 bundler 产出（Tauri 2.11.5 Windows bundler 仅支持 msi/nsis）：`build.sh` / `build.ps1` 在安装包构建后从同一 release 构建组装——`lumicatch.exe`、`WebView2Loader.dll`（与 resources map 相同的 webview2-com-sys OUT_DIR 来源，落在 exe 旁即加载器查找位置）、`sign_config.toml`、`portable.marker`（便携标记，见下节）。产出落 `bundle/portable/`，与安装包同受命名/体积（NFR-RES-01 <15MB）/秘密扫描三道门禁。
+便携版 zip（`{version}_x64-portable.zip`）不由 bundler 产出（Tauri 2.13.1 Windows bundler 仅支持 msi/nsis——`BundleType` 枚举为 deb/rpm/appimage/pacman/msi/nsis/app/dmg，无 zip）：`build.sh` / `build.ps1` 在安装包构建后从同一 release 构建组装——`lumicatch.exe`、`WebView2Loader.dll`（与 resources map 相同的 webview2-com-sys OUT_DIR 来源，落在 exe 旁即加载器查找位置）、`sign_config.toml`、`portable.marker`（便携标记，见下节）。产出落 `bundle/portable/`，与安装包同受命名/体积（NFR-RES-01 <15MB）/秘密扫描三道门禁。
 
 ## 便携/安装共存探测规则（FR-SH-05）
 
