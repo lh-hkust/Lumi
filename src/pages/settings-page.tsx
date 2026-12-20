@@ -264,7 +264,7 @@ export function SettingsPage() {
   return (
     <section className="flex flex-1 flex-col gap-4 p-6">
       <header>
-        <h1 className="text-lg font-medium">{t("pages.settings.title")}</h1>
+        <h1 className="text-xl font-semibold tracking-tight">{t("pages.settings.title")}</h1>
         <p className="text-sm text-muted-foreground">{t("pages.settings.description")}</p>
       </header>
       <div className="flex min-h-0 flex-1 items-start gap-6">

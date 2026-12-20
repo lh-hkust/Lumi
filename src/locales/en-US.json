@@ -1,6 +1,9 @@
 {
   "app": {
-    "title": "LumiCatch"
+    "title": "LumiCatch",
+    "brand": "LumiCatch",
+    "brand_sub": "Gather what you love",
+    "sidebar_note": "Quietly gathering what you love from every platform into your memories."
   },
   "nav": {
     "library": "Library",
@@ -8,6 +11,10 @@
     "accounts": "Accounts",
     "schedules": "Schedules",
     "settings": "Settings"
+  },
+  "sidebar": {
+    "collapse": "Collapse sidebar",
+    "expand": "Expand sidebar"
   },
   "pages": {
     "library": {
@@ -337,9 +344,11 @@
     },
     "empty": {
       "title": "Your library is empty",
-      "guidance": "Paste a work link to start collecting. Douyin share links are supported: v.douyin.com short links and www.douyin.com/video/ work links.",
       "paste_first": "Paste a link to collect your first work",
-      "try_sample": "Try the sample link"
+      "try_sample": "Try the sample link",
+      "quiet_title": "It is quiet here for now",
+      "quiet_desc": "Gather the things you love from every platform into your own memories. Paste a work link and LumiCatch will quietly keep it — cover, text and source, nothing missing.",
+      "platforms_hint": "Works with Douyin, Xiaohongshu, Bilibili, Weibo and Channels links · silent in the background, never in your way"
     },
     "browse": {
       "title": "Library browse",
@@ -361,7 +370,6 @@
       "load_failed": "Could not read the library. Please retry.",
       "retry": "Retry",
       "no_results": {
-        "title": "No matching works",
         "clear": "Clear filters"
       },
       "empty": {
@@ -375,7 +383,16 @@
         "tiktok": "TikTok",
         "wechat": "Channels",
         "xiaohongshu": "Xiaohongshu"
-      }
+      },
+      "no_search": {
+        "title": "No memories found",
+        "desc": "Try another keyword, or clear the search to see everything you have kept."
+      },
+      "no_filter": {
+        "title": "Nothing under this filter yet",
+        "desc": "Loosen the filters a little — the memory may be right nearby."
+      },
+      "covers_missing": "{{count}} covers are still on their way; the text and sources are safe, and browsing is unaffected."
     },
     "toast": {
       "collected": "Collected · {{title}}",
@@ -584,7 +601,26 @@
         "orphan_invalid": "This folder no longer exists or is outside the library. Run Verify again and retry.",
         "failed": "The removal did not complete. Please try again."
       }
-    }
+    },
+    "cover": {
+      "missing": "No cover yet",
+      "failed": "Cover failed to load",
+      "retry": "Retry"
+    },
+    "timeline": {
+      "today": "Today · {{date}}",
+      "yesterday": "Yesterday · {{date}}",
+      "week": "This week · {{date}}",
+      "month_part": "{{month}} · {{part}}",
+      "part_early": "early",
+      "part_mid": "mid",
+      "part_late": "late",
+      "month": "{{month}}",
+      "month_year": "{{month}} {{year}}",
+      "unknown": "Date unknown",
+      "count": "{{count}} items"
+    },
+    "page_title": "Library"
   },
   "accounts": {
     "add_douyin": "Sign in to Douyin",

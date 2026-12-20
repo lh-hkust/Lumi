@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router";
 import zhCN from "@/locales/zh-CN.json";
 import { NAV_KEY_ROUTES } from "@/lib/global-nav-keys";
 import { AppLayout } from "@/layouts/app-layout";
+import { ThemeProvider } from "@/theme-provider";
 
 // The AppLayout smoke test (T U.5 batch D): the SSR render pins the
 // nav half of the key contract — the five primary routes the digits
@@ -27,10 +28,16 @@ beforeAll(async () => {
   await i18next.changeLanguage("zh-CN");
 });
 
-/** Renders the layout inside an in-memory router (SSR smoke pattern). */
+/** Renders the layout inside an in-memory router + the theme provider
+ * (SSR smoke pattern; M6 T6.5: the layout reads the resolved preset for
+ * the rail toggle and night's ambient field). */
 function renderLayout(): string {
   return renderToString(
-    createElement(MemoryRouter, { initialEntries: ["/"] }, createElement(AppLayout)),
+    createElement(
+      MemoryRouter,
+      { initialEntries: ["/"] },
+      createElement(ThemeProvider, null, createElement(AppLayout)),
+    ),
   );
 }
 
@@ -68,5 +75,35 @@ describe("U5D-A1 wiring: the layout renders the five primary routes the digits t
     for (let i = 1; i < positions.length; i++) {
       expect(positions[i]).toBeGreaterThan(positions[i - 1]);
     }
+  });
+});
+
+describe("M6 T6.5 A1: the Mac-style shell faces", () => {
+  it("renders the brand mark beside the wordmark (the T6.4 primitive, wired)", () => {
+    const html = renderLayout();
+    // The jar mark's mask rect (currentColor-driven, never an <img>).
+    expect(html).toContain('fill="currentColor"');
+    expect(html).toContain(zhCN.app.brand);
+    expect(html).toContain(zhCN.app.brand_sub);
+    expect(html).not.toContain("<img");
+  });
+
+  it("renders the sidebar chrome and the inset floating content card", () => {
+    const html = renderLayout();
+    expect(html).toContain("data-app-sidebar");
+    expect(html).toContain("app-sidebar");
+    expect(html).toContain("content-card");
+    expect(html).toContain("rounded-xl");
+    // The reading-width column consumes the theme token directly.
+    expect(html).toContain("var(--content-max)");
+  });
+
+  it("the rail starts expanded; the collapse toggle is night-only (absent on the default preset)", () => {
+    const html = renderLayout();
+    expect(html).toContain('data-sidebar-collapsed="false"');
+    // The SSR default preset is warm (system resolves light without a
+    // window): no user toggle, and no ambient field on a light theme.
+    expect(html).not.toContain("data-sidebar-toggle");
+    expect(html).not.toContain("ambient-field");
   });
 });

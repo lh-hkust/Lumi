@@ -244,12 +244,17 @@ describe("the card's organize faces", () => {
     onGroup: NOOP,
   };
 
-  it("outside the mode: the two direct entries (tag / add to group) and the tag badges", () => {
+  it("outside the mode at rest: the action layer is unmounted (PB-4) and the tag badges stay", () => {
+    // M6 T6.5 (PB-4): the hover action layer mounts only on hover/keyboard
+    // focus — an SSR render is the resting card, so the two direct entries
+    // are NOT in the DOM. The mount decision is table-tested in
+    // browse-layout.test.ts (cardActionsVisible); the live hover pass is
+    // the ego-browser evidence (DR-1's boundary).
     const html = renderToString(
       createElement(LibraryCard, { entry: entry({ tags: ["trips", "guides"] }), ...props }),
     );
-    expect(buttonTag(html, 'data-card-tag="w1"')).toContain(COPY.card_tag);
-    expect(buttonTag(html, 'data-card-group="w1"')).toContain(COPY.card_group);
+    expect(html).not.toContain('data-card-tag="w1"');
+    expect(html).not.toContain('data-card-group="w1"');
     expect(html).toContain('data-entry-tags="trips,guides"');
     expect(html).not.toContain('data-organize-toggle="w1"');
   });

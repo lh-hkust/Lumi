@@ -646,6 +646,12 @@ export function LibraryPage() {
           the browse region keeps a working viewport (the drawer-open
           extreme scrolls in place). — */}
       <div className="flex max-h-[calc(100%-13rem)] shrink-0 flex-col gap-4 overflow-y-auto p-6 pb-2">
+        {/* — the page head (M6 T6.5 A1): the library's face above the
+            resident smart bar; the match count lives in the browse
+            toolbar below. — */}
+        <div className="flex items-baseline gap-3">
+          <h1 className="text-xl font-semibold tracking-tight">{t("library.page_title")}</h1>
+        </div>
         {/* — the resident smart bar (IA §1) — */}
         <div className="flex flex-col gap-2">
           <div className="flex gap-2">

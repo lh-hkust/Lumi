@@ -11,15 +11,22 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   CheckIcon,
+  FilterXIcon,
   FolderPlusIcon,
+  ImageIcon,
+  ImagesIcon,
   LayoutGridIcon,
   ListChecksIcon,
   ListIcon,
   LoaderCircleIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
+  SearchXIcon,
   ShieldCheckIcon,
   TagsIcon,
+  TriangleAlertIcon,
+  VideoIcon,
+  type LucideIcon,
 } from "lucide-react";
 
 import { AppBadge } from "@/components/app/app-badge";
@@ -27,6 +34,19 @@ import { AppButton } from "@/components/app/app-button";
 import { AppCombobox } from "@/components/app/app-combobox";
 import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
+import { BrandLogo } from "@/components/app/brand-logo";
+import {
+  cardActionsVisible,
+  effectiveCardMinPx,
+  gridColumnsOf,
+  layoutLengthPx,
+} from "@/components/app/browse-layout";
+import { cachedTone, rememberTone, sampleCoverTone } from "@/components/app/cover-tone";
+import {
+  flattenTimelineRows,
+  groupEntriesByCollectedDate,
+  type TimelineGroup,
+} from "@/components/app/timeline-groups";
 import { LibraryCleanupDialog } from "@/components/library-cleanup-dialog";
 import { LibraryGroupSidebar } from "@/components/library-group-sidebar";
 import { LibraryDetailPanel } from "@/components/library-detail-panel";
@@ -127,6 +147,7 @@ import {
 } from "@/lib/library-organize-state";
 import { cn } from "@/lib/utils";
 import { getLibraryDirectory } from "@/settings";
+import { useTheme } from "@/theme-provider";
 
 // The library browse section (T 2.8 / FR-LB-04 + 05): the toolbar
 // (search + the four filters + the dual view), the windowed-rendered
@@ -142,25 +163,25 @@ import { getLibraryDirectory } from "@/settings";
 // so scrolling updates positions without re-rendering row contents, and
 // a measured height adjusts only the offsets after it.
 
-/** The grid card's minimum width (the auto-fill grid's 11rem). */
-const CARD_MIN_WIDTH_PX = 176;
-
-/** The same floor while the groups sidebar is open: the result column is
- * the sidebar's width narrower, and the cards give up that difference
- * rather than the grid dropping a column (the L4 walk showed a
- * two-column grid at the default window otherwise). */
-const CARD_MIN_WIDTH_WITH_SIDEBAR_PX = 150;
-
-/** The grid's gutter (gap-3). */
-const GRID_GAP_PX = 12;
+/** The pre-measurement fallback metrics (warm's authored 11rem / 0.75rem
+ * at the 16px root): the live values come from the theme's layout tokens
+ * (--card-min / --grid-gap) once the document can be measured (A2). */
+const FALLBACK_CARD_MIN_PX = 176;
+const FALLBACK_GRID_GAP_PX = 12;
+/** The pre-measurement narrow floor (warm's authored 9rem at 16px). */
+const FALLBACK_CARD_MIN_NARROW_PX = 144;
 
 /** The row-height estimates until a row is measured. */
 const GRID_ROW_ESTIMATE_PX = 264;
 const LIST_ROW_ESTIMATE_PX = 68;
+const TIMELINE_ROW_ESTIMATE_PX = 88;
 
 /** The overscan rows beyond the viewport (grid / list). */
 const GRID_OVERSCAN = 4;
 const LIST_OVERSCAN = 8;
+
+/** The scroll-suspend clear delay (design-language §4.2, immich idea). */
+const SCROLL_SUSPEND_CLEAR_MS = 150;
 
 /** The skeleton's card count (one viewport of a 960×640 window). */
 const SKELETON_CARDS = 12;
@@ -196,6 +217,41 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
   const [loadingMore, setLoadingMore] = useState(false);
   const [columns, setColumns] = useState(5);
 
+  // — the theme's layout face (M6 T6.5 A2): stream is the timeline form
+  // (the ~600px column grouped by collection date); warm/night keep the
+  // dual view, with the grid's column count driven by the theme tokens. —
+  const { resolvedPreset } = useTheme();
+  const timeline = resolvedPreset === "stream";
+  const metricsRef = useRef({
+    cardMinPx: FALLBACK_CARD_MIN_PX,
+    narrowPx: FALLBACK_CARD_MIN_NARROW_PX,
+    gapPx: FALLBACK_GRID_GAP_PX,
+  });
+  const lastWidthRef = useRef(0);
+
+  // — the scroll-suspend (A4, optional immich idea): while the browse
+  // scroller moves, card transitions are suspended via the data-scrolling
+  // attribute; it clears a beat after the last scroll event. —
+  const hasRows = state.entries.length > 0;
+  useEffect(() => {
+    const scroller = document.querySelector<HTMLElement>("[data-browse-scroll]");
+    if (!scroller) return;
+    let timer: number | null = null;
+    const onScroll = () => {
+      scroller.dataset.scrolling = "true";
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        delete scroller.dataset.scrolling;
+      }, SCROLL_SUSPEND_CLEAR_MS);
+    };
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", onScroll);
+      if (timer !== null) window.clearTimeout(timer);
+      delete scroller.dataset.scrolling;
+    };
+  }, [hasRows, timeline]);
+
   // — the J6 recovery surfaces (T 3.9): the restore flow (welcome fork
   // → import → report) and the verify flow (verify → report → disposal).
   // Pure reducers in `src/lib/recovery-state.ts`; this component owns
@@ -221,7 +277,53 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
   // one leaves. The behavior lives in the pure reducer
   // (src/lib/library-cleanup-state.ts).
   const [cleanup, dispatchCleanup] = useReducer(cleanupReducer, undefined, initialCleanupState);
-  const sidebarVisible = groupsPane === "open" || (groupsPane === "auto" && !isEmptyLibrary(state));
+  // Stream's form is the full ~600px timeline column (themes.md §1): the
+  // groups pane stays closed by default there — the explicit toggle can
+  // still open it, narrowing the column as the user's own choice.
+  const sidebarVisible =
+    groupsPane === "open" || (groupsPane === "auto" && !timeline && !isEmptyLibrary(state));
+
+  // Read the live layout tokens whenever the preset or the groups pane
+  // moves (a custom theme's density override lands on the next resize;
+  // the tokens are inline variables the engine re-applies). The pane
+  // selects the sidebar-aware narrow floor (P2-1, the L4 intent).
+  useEffect(() => {
+    const styles = getComputedStyle(document.documentElement);
+    const rootFontPx = Number.parseFloat(styles.fontSize) || 16;
+    const cardMin = layoutLengthPx(
+      styles.getPropertyValue("--card-min"),
+      rootFontPx,
+      lastWidthRef.current,
+    );
+    const narrow = layoutLengthPx(
+      styles.getPropertyValue("--card-min-narrow"),
+      rootFontPx,
+      lastWidthRef.current,
+    );
+    const gap = layoutLengthPx(
+      styles.getPropertyValue("--grid-gap"),
+      rootFontPx,
+      lastWidthRef.current,
+    );
+    metricsRef.current = {
+      cardMinPx: cardMin ?? FALLBACK_CARD_MIN_PX,
+      narrowPx: narrow ?? FALLBACK_CARD_MIN_NARROW_PX,
+      gapPx: gap ?? FALLBACK_GRID_GAP_PX,
+    };
+    if (lastWidthRef.current > 0) {
+      setColumns(
+        gridColumnsOf(
+          lastWidthRef.current,
+          effectiveCardMinPx(
+            metricsRef.current.cardMinPx,
+            metricsRef.current.narrowPx,
+            sidebarVisible,
+          ),
+          metricsRef.current.gapPx,
+        ),
+      );
+    }
+  }, [resolvedPreset, sidebarVisible]);
   const selectedIds = useMemo(() => new Set(organize.selected.map(keyId)), [organize.selected]);
 
   const loadOrganizeLists = useCallback(async () => {
@@ -911,15 +1013,43 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
   // — the windowed rows (grid rows of N cards, or list rows). The cards
   // are memoized, so they re-render only when one of their own props
   // changes: the mode, their selection state, or (never) a callback. —
-  const rowCount =
-    state.view === "grid" ? Math.ceil(state.entries.length / columns) : state.entries.length;
+  // The stream timeline flattens date groups into header + entry rows
+  // (the same VirtualScroller windowing, A2).
+  const timelineGroups = useMemo(
+    () => (timeline ? groupEntriesByCollectedDate(state.entries, Date.now()) : []),
+    [timeline, state.entries],
+  );
+  const timelineRows = useMemo(() => flattenTimelineRows(timelineGroups), [timelineGroups]);
+  const rowCount = timeline
+    ? timelineRows.length
+    : state.view === "grid"
+      ? Math.ceil(state.entries.length / columns)
+      : state.entries.length;
   const renderRow = useCallback(
     (index: number): ReactNode => {
+      if (timeline) {
+        const row = timelineRows[index];
+        if (!row) return null;
+        if (row.kind === "header") return <TimelineHeader group={row.group} />;
+        const entry = row.entry;
+        return (
+          <LibraryRow
+            key={`${entry.platform}/${entry.work_id}`}
+            entry={entry}
+            selecting={organize.selecting}
+            selected={selectedIds.has(keyId(keyOf(entry)))}
+            onToggle={toggleEntry}
+            onTag={tagOne}
+            onGroup={groupOne}
+            onOpen={openDetail}
+          />
+        );
+      }
       if (state.view === "grid") {
         const slice = state.entries.slice(index * columns, (index + 1) * columns);
         return (
           <div
-            className="grid gap-3"
+            className="grid gap-grid-gap"
             style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
           >
             {slice.map((entry) => (
@@ -953,6 +1083,8 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
       );
     },
     [
+      timeline,
+      timelineRows,
       state.view,
       state.entries,
       columns,
@@ -967,10 +1099,12 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
 
   const handleViewportWidth = useCallback(
     (width: number) => {
-      const minWidth = sidebarVisible ? CARD_MIN_WIDTH_WITH_SIDEBAR_PX : CARD_MIN_WIDTH_PX;
-      const next = Math.max(
-        1,
-        Math.min(8, Math.floor((width + GRID_GAP_PX) / (minWidth + GRID_GAP_PX))),
+      lastWidthRef.current = width;
+      const { cardMinPx, narrowPx, gapPx } = metricsRef.current;
+      const next = gridColumnsOf(
+        width,
+        effectiveCardMinPx(cardMinPx, narrowPx, sidebarVisible),
+        gapPx,
       );
       setColumns((previous) => (previous === next ? previous : next));
     },
@@ -983,6 +1117,12 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
 
   const showSkeleton = state.status === "loading" && state.entries.length === 0;
   const showError = state.status === "error" && state.entries.length === 0;
+  // The hostile-state notice (A3): loaded entries whose cover file was
+  // never collected — the text and source are safe, browsing continues.
+  const missingCovers = useMemo(
+    () => state.entries.filter((entry) => coverFileOf(entry) === null).length,
+    [state.entries],
+  );
 
   return (
     <section className="flex min-h-0 flex-1 flex-col gap-3" aria-label={t("library.browse.title")}>
@@ -1047,26 +1187,32 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
           <ShieldCheckIcon className="size-4" aria-hidden="true" />
           <span className="hidden sm:inline">{t("library.verify.button")}</span>
         </AppButton>
-        <AppButton
-          data-browse-view="grid"
-          variant={state.view === "grid" ? "secondary" : "ghost"}
-          size="sm"
-          aria-pressed={state.view === "grid"}
-          aria-label={t("library.browse.view_grid")}
-          onClick={() => dispatch({ type: "view-set", view: "grid" })}
-        >
-          <LayoutGridIcon className="size-4" aria-hidden="true" />
-        </AppButton>
-        <AppButton
-          data-browse-view="list"
-          variant={state.view === "list" ? "secondary" : "ghost"}
-          size="sm"
-          aria-pressed={state.view === "list"}
-          aria-label={t("library.browse.view_list")}
-          onClick={() => dispatch({ type: "view-set", view: "list" })}
-        >
-          <ListIcon className="size-4" aria-hidden="true" />
-        </AppButton>
+        {/* The dual view belongs to warm/night; stream's form is the
+            timeline itself (themes.md §1), so the toggle steps aside. */}
+        {timeline ? null : (
+          <>
+            <AppButton
+              data-browse-view="grid"
+              variant={state.view === "grid" ? "secondary" : "ghost"}
+              size="sm"
+              aria-pressed={state.view === "grid"}
+              aria-label={t("library.browse.view_grid")}
+              onClick={() => dispatch({ type: "view-set", view: "grid" })}
+            >
+              <LayoutGridIcon className="size-4" aria-hidden="true" />
+            </AppButton>
+            <AppButton
+              data-browse-view="list"
+              variant={state.view === "list" ? "secondary" : "ghost"}
+              size="sm"
+              aria-pressed={state.view === "list"}
+              aria-label={t("library.browse.view_list")}
+              onClick={() => dispatch({ type: "view-set", view: "list" })}
+            >
+              <ListIcon className="size-4" aria-hidden="true" />
+            </AppButton>
+          </>
+        )}
         {/* — T U.17a: the multi-select organize mode (J8 step 3) and the
             groups sidebar's visibility. Both are toggles: the pressed
             state names the current mode, the label the action. — */}
@@ -1132,6 +1278,23 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
           >
             {t("actions.close")}
           </AppButton>
+        </p>
+      ) : null}
+
+      {/* — the covers-missing notice (A3 hostile state): quiet, favorite-
+          tinted, no blame — the works themselves are safe. — */}
+      {!isEmptyLibrary(state) && missingCovers > 0 ? (
+        <p
+          className="text-muted-foreground flex items-center gap-2 rounded-md border px-3 py-2 text-xs"
+          role="status"
+          data-covers-missing={missingCovers}
+          style={{
+            borderColor: "color-mix(in oklab, var(--favorite) 45%, var(--border))",
+            background: "color-mix(in oklab, var(--favorite) 10%, var(--card))",
+          }}
+        >
+          <ImageIcon className="text-favorite size-3.5 shrink-0" aria-hidden="true" />
+          {t("library.browse.covers_missing", { count: missingCovers })}
         </p>
       ) : null}
 
@@ -1202,23 +1365,22 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
             />
           ) : null}
           {isNoResults(state) ? (
-            <div className="bg-secondary/40 flex flex-col items-start gap-1.5 rounded-lg border border-dashed p-6">
-              <p className="text-sm font-medium">{t("library.browse.no_results.title")}</p>
-              <AppButton variant="outline" size="sm" onClick={clearNarrowing}>
-                {t("library.browse.no_results.clear")}
-              </AppButton>
-            </div>
+            <NoResultsGuidance searchActive={state.search !== ""} onClear={clearNarrowing} />
           ) : null}
 
           {/* — the windowed result area — */}
           {state.entries.length > 0 ? (
             <VirtualScroller
-              resetKey={state.view}
+              resetKey={timeline ? "timeline" : state.view}
               rowCount={rowCount}
               estimatedRowHeight={
-                state.view === "grid" ? GRID_ROW_ESTIMATE_PX : LIST_ROW_ESTIMATE_PX
+                timeline
+                  ? TIMELINE_ROW_ESTIMATE_PX
+                  : state.view === "grid"
+                    ? GRID_ROW_ESTIMATE_PX
+                    : LIST_ROW_ESTIMATE_PX
               }
-              overscan={state.view === "grid" ? GRID_OVERSCAN : LIST_OVERSCAN}
+              overscan={timeline || state.view === "list" ? LIST_OVERSCAN : GRID_OVERSCAN}
               renderRow={renderRow}
               onViewportWidth={handleViewportWidth}
               scrollAttribute="data-browse-scroll"
@@ -1440,10 +1602,11 @@ function EntryTagBadges({ tags }: { tags: readonly string[] }) {
 
 /** A card's two direct organize entries (J8 step 4 from a single card):
  * tag it / add it to a group. Quiet icons — the entries stay secondary
- * to browsing the grid. They sit above the card's open-details overlay
- * (`relative z-20`), so both stay reachable on a card that opens the
- * detail panel. */
-function CardOrganizeActions({
+ * to browsing the grid. PB-4 (M6 T6.5): the layer mounts only while the
+ * card is hovered or carries keyboard focus and unmounts on leave — the
+ * virtual list keeps no resting action DOM. It sits above the card's
+ * open-details overlay (`z-20`), so both stay reachable. */
+export function CardOrganizeActions({
   entry,
   onTag,
   onGroup,
@@ -1455,11 +1618,11 @@ function CardOrganizeActions({
   const { t } = useTranslation();
   const key = keyOf(entry);
   return (
-    <div className="relative z-20 flex items-center justify-end gap-0.5">
+    <div className="animate-in fade-in flex items-center gap-1 duration-150">
       <AppButton
         variant="ghost"
         size="icon"
-        className="text-muted-foreground size-7"
+        className="bg-popover/90 text-foreground hover:bg-popover size-7 rounded-full shadow-elevation-1"
         aria-label={t("library.organize.card_tag")}
         title={t("library.organize.card_tag")}
         onClick={() => onTag(key)}
@@ -1470,7 +1633,7 @@ function CardOrganizeActions({
       <AppButton
         variant="ghost"
         size="icon"
-        className="text-muted-foreground size-7"
+        className="bg-popover/90 text-foreground hover:bg-popover size-7 rounded-full shadow-elevation-1"
         aria-label={t("library.organize.card_group")}
         title={t("library.organize.card_group")}
         onClick={() => onGroup(key)}
@@ -1480,6 +1643,14 @@ function CardOrganizeActions({
       </AppButton>
     </div>
   );
+}
+
+/** The media-type face of a coverless placeholder (A3 hostile state,
+ * the jellyfin missing-art idea): a lucide glyph per work type. */
+function mediaIconOf(mediaType: string): LucideIcon {
+  if (mediaType === "image_gallery") return ImagesIcon;
+  if (mediaType === "image") return ImageIcon;
+  return VideoIcon;
 }
 
 /** One grid card: the thumbnail, the title, the tags, the author, the
@@ -1497,16 +1668,33 @@ export const LibraryCard = memo(function LibraryCard({
   const { t } = useTranslation();
   const mode = modeKey(entry.mode);
   const key = keyOf(entry);
+  // PB-4: the action layer's mount inputs (hover + keyboard focus).
+  const [hovered, setHovered] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
   return (
     <div
       className={cn(
-        "bg-card text-card-foreground shadow-elevation-1 relative flex flex-col gap-2 rounded-lg border p-2",
+        "group bg-card text-card-foreground shadow-elevation-1 relative flex flex-col gap-2 rounded-lg border p-card-pad",
         selected && "border-primary ring-primary/40 ring-2",
       )}
       data-entry-platform={entry.platform}
       data-entry-work-id={entry.work_id}
       data-entry-selected={selected ? "true" : "false"}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocusWithin(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setFocusWithin(false);
+        }
+      }}
     >
+      {/* The hover elevation is an opacity-animated shadow overlay (A4:
+          transform/opacity only, 180ms ease-out). */}
+      <span
+        aria-hidden="true"
+        className="shadow-elevation-2 pointer-events-none absolute inset-0 rounded-lg opacity-0 transition-opacity duration-180 ease-out group-hover:opacity-100"
+      />
       <LibraryCover entry={entry} aspect="square" />
       <p className="line-clamp-2 text-sm leading-snug font-medium">{entryTitle(entry)}</p>
       <EntryTagBadges tags={entry.tags} />
@@ -1518,7 +1706,11 @@ export const LibraryCard = memo(function LibraryCard({
         <span className="text-muted-foreground text-xs">{entryDate(entry)}</span>
         {mode ? <AppBadge tone="muted">{t(mode)}</AppBadge> : null}
       </div>
-      {selecting ? null : <CardOrganizeActions entry={entry} onTag={onTag} onGroup={onGroup} />}
+      {cardActionsVisible(hovered, focusWithin, selecting) ? (
+        <div className="absolute top-2 right-2 z-20">
+          <CardOrganizeActions entry={entry} onTag={onTag} onGroup={onGroup} />
+        </div>
+      ) : null}
       {selecting ? (
         <>
           <AppButton
@@ -1576,16 +1768,30 @@ export const LibraryRow = memo(function LibraryRow({
   const mode = modeKey(entry.mode);
   const platform = platformKey(entry.platform);
   const key = keyOf(entry);
+  const [hovered, setHovered] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
   return (
     <div
       className={cn(
-        "bg-card text-card-foreground relative flex items-center gap-3 rounded-lg border p-2",
+        "group bg-card text-card-foreground relative flex items-center gap-3 rounded-lg border p-card-pad",
         selected && "border-primary ring-primary/40 ring-2",
       )}
       data-entry-platform={entry.platform}
       data-entry-work-id={entry.work_id}
       data-entry-selected={selected ? "true" : "false"}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocusWithin(true)}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setFocusWithin(false);
+        }
+      }}
     >
+      <span
+        aria-hidden="true"
+        className="shadow-elevation-2 pointer-events-none absolute inset-0 rounded-lg opacity-0 transition-opacity duration-180 ease-out group-hover:opacity-100"
+      />
       {selecting ? (
         <AppButton
           variant="ghost"
@@ -1612,8 +1818,12 @@ export const LibraryRow = memo(function LibraryRow({
         <AppBadge>{t(typeKey(entry.media_type))}</AppBadge>
         {mode ? <AppBadge tone="muted">{t(mode)}</AppBadge> : null}
         <span className="text-muted-foreground text-xs">{entryDate(entry)}</span>
-        {selecting ? null : <CardOrganizeActions entry={entry} onTag={onTag} onGroup={onGroup} />}
       </div>
+      {cardActionsVisible(hovered, focusWithin, selecting) ? (
+        <div className="absolute top-1/2 right-2 z-20 -translate-y-1/2">
+          <CardOrganizeActions entry={entry} onTag={onTag} onGroup={onGroup} />
+        </div>
+      ) : null}
       {selecting || !onOpen ? null : (
         // The row opens the detail panel as the card does (J8 step 2b).
         <AppButton
@@ -1628,39 +1838,128 @@ export const LibraryRow = memo(function LibraryRow({
   );
 });
 
-/** The card/row thumbnail: the cover file fetched once and cached. */
+/** One cover's render face (A3): the cached image, the type-icon
+ * placeholder (no cover file), the loading ground, or the failed face
+ * with its retry way out. */
+type CoverFace =
+  | { status: "missing" }
+  | { status: "loading" }
+  | { status: "ready"; url: string }
+  | { status: "failed" };
+
+/** The card/row thumbnail: the cover file fetched once and cached; its
+ * sampled dominant tone becomes the CSS color ground (PB-3 — no hash
+ * dependency, one 8×8 canvas sample per path). A missing cover is the
+ * media-type icon over a theme-tinted field, never a gray block; a
+ * failed read offers the retry (the hostile state's way out). */
 function LibraryCover({ entry, aspect }: { entry: LibraryEntryDto; aspect: "square" | "thumb" }) {
+  const { t } = useTranslation();
   const path = coverFileOf(entry);
-  const [source, setSource] = useState<string | null>(() => (path ? cachedCover(path) : null));
+  const [attempt, setAttempt] = useState(0);
+  const [face, setFace] = useState<CoverFace>(() => {
+    if (!path) return { status: "missing" };
+    const cached = cachedCover(path);
+    return cached ? { status: "ready", url: cached } : { status: "loading" };
+  });
+  const [tone, setTone] = useState<string | null>(() => (path ? cachedTone(path) : null));
+
   useEffect(() => {
-    if (!path) return;
+    if (!path) {
+      setFace({ status: "missing" });
+      return;
+    }
     const cached = cachedCover(path);
     if (cached) {
-      setSource(cached);
+      setFace({ status: "ready", url: cached });
       return;
     }
     let disposed = false;
+    setFace({ status: "loading" });
     readLibraryFile(path)
       .then((file) => {
         if (disposed) return;
         const url = `data:${file.mime};base64,${file.data}`;
         rememberCover(path, url);
-        setSource(url);
+        setFace({ status: "ready", url });
       })
       .catch(() => {
-        /* the placeholder stays — a missing cover is not an error */
+        if (!disposed) setFace({ status: "failed" });
       });
     return () => {
       disposed = true;
     };
-  }, [path]);
+  }, [path, attempt]);
+
+  // The tone sample rides the cached bytes (one canvas draw per path);
+  // a failure keeps the theme-tinted ground — never an error face.
+  useEffect(() => {
+    if (face.status !== "ready" || !path) return;
+    const known = cachedTone(path);
+    if (known) {
+      setTone(known);
+      return;
+    }
+    let disposed = false;
+    void sampleCoverTone(face.url).then((sampled) => {
+      if (disposed || sampled === null) return;
+      rememberTone(path, sampled);
+      setTone(sampled);
+    });
+    return () => {
+      disposed = true;
+    };
+  }, [face, path]);
+
   const shape =
     aspect === "square" ? "aspect-square w-full rounded-md" : "size-14 shrink-0 rounded-md";
-  if (!source) {
-    return <div className={`bg-secondary ${shape}`} aria-hidden="true" />;
+  if (face.status === "ready") {
+    return (
+      <img
+        src={face.url}
+        alt=""
+        loading="lazy"
+        className={`object-cover ${shape}`}
+        style={tone === null ? undefined : { backgroundColor: tone }}
+        data-cover-state="ready"
+      />
+    );
   }
+  if (face.status === "failed") {
+    return (
+      <div
+        className={`bg-secondary flex flex-col items-center justify-center gap-1 border border-dashed ${shape}`}
+        data-cover-state="failed"
+      >
+        <TriangleAlertIcon className="text-muted-foreground size-4" aria-hidden="true" />
+        {aspect === "square" ? (
+          <>
+            <span className="text-muted-foreground text-xs">{t("library.cover.failed")}</span>
+            <button
+              type="button"
+              className="text-primary relative z-20 text-xs underline"
+              onClick={() => setAttempt((value) => value + 1)}
+              data-cover-retry={entry.work_id}
+            >
+              {t("library.cover.retry")}
+            </button>
+          </>
+        ) : null}
+      </div>
+    );
+  }
+  // missing / loading: the media-type glyph over the theme-tinted field.
+  const Icon = mediaIconOf(entry.media_type);
   return (
-    <img src={source} alt="" loading="lazy" className={`bg-secondary object-cover ${shape}`} />
+    <div
+      className={`flex flex-col items-center justify-center gap-1 ${shape}`}
+      style={{ background: "color-mix(in oklab, var(--primary) 10%, var(--secondary))" }}
+      data-cover-state={face.status}
+    >
+      <Icon className="text-primary size-5" aria-hidden="true" />
+      {aspect === "square" && face.status === "missing" ? (
+        <span className="text-muted-foreground text-xs">{t("library.cover.missing")}</span>
+      ) : null}
+    </div>
   );
 }
 
@@ -1673,14 +1972,14 @@ function BrowseSkeleton() {
   const { t } = useTranslation();
   return (
     <div
-      className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-3"
+      className="grid grid-cols-[repeat(auto-fill,minmax(var(--card-min),1fr))] gap-grid-gap"
       role="status"
       aria-label={t("library.browse.skeleton_label")}
     >
       {Array.from({ length: SKELETON_CARDS }, (_, index) => (
         <div
           key={index}
-          className="bg-card flex flex-col gap-2 rounded-lg border p-2"
+          className="bg-card flex flex-col gap-2 rounded-lg border p-card-pad"
           aria-hidden="true"
         >
           <div className="bg-secondary animate-pulse aspect-square w-full rounded-md" />
@@ -1693,12 +1992,11 @@ function BrowseSkeleton() {
 }
 
 /**
- * The first-run empty library (feedback §3): one guidance line, the
- * supported link formats, the J6 restore entry (T 3.9 enabled it:
- * the button starts the import from the library root's manifest —
- * the placeholder's "later version" era ended), and — T U.6
- * (UX-R1-13) — the direct action itself: the paste button that goes
- * straight at the smart bar.
+ * The first-run empty library (feedback §3; M6 T6.5 A3's memory-keeper
+ * voice, the approved mockup's form): the brand glow tile, the quiet
+ * welcome, the direct paste action (T U.6 / UX-R1-13 — straight at the
+ * smart bar), the J6 restore entry, and the supported-link hint. The
+ * data hooks and the paste/restore contracts are unchanged.
  */
 export function EmptyLibraryGuidance({
   onRestore,
@@ -1715,30 +2013,131 @@ export function EmptyLibraryGuidance({
 }) {
   const { t } = useTranslation();
   return (
-    <div className="bg-secondary/40 flex flex-col items-start gap-1.5 rounded-lg border border-dashed p-6">
-      <p className="text-sm font-medium">{t("library.empty.title")}</p>
-      <p className="text-muted-foreground text-sm">{t("library.empty.guidance")}</p>
-      <div className="mt-2 flex flex-col gap-1">
-        {/* The direct action (the main journey's entry): the default
-            form focuses the smart bar; the sample form (the dev lane)
-            fills it with the sample link and focuses it (the Enter
-            after that finishes the J1 journey offline). Primary weight:
-            the first-run CTA; the restore entry below stays the quiet
-            outline. */}
-        <AppButton
-          data-empty-paste-entry="true"
-          size="sm"
-          onClick={() => emptyPasteClick(sampleUrl, onSmartBarFocus, onSmartBarFill)}
+    <div className="flex flex-1 items-center justify-center py-10" data-empty-library="true">
+      <div className="flex max-w-[30rem] flex-col items-center gap-3 px-6 text-center">
+        <div
+          className="text-brand-foreground flex size-24 items-center justify-center rounded-[1.75rem] shadow-elevation-2"
+          style={{ background: "linear-gradient(135deg, var(--brand-from), var(--brand-to))" }}
+          aria-hidden="true"
         >
-          {sampleUrl !== null ? t("library.empty.try_sample") : t("library.empty.paste_first")}
-        </AppButton>
-        <AppButton variant="outline" size="sm" onClick={onRestore} data-restore-entry="true">
-          {t("library.browse.empty.restore")}
-        </AppButton>
-        <span className="text-muted-foreground text-xs">
-          {t("library.browse.empty.restore_hint")}
-        </span>
+          <BrandLogo className="size-[3.25rem]" />
+        </div>
+        <h2 className="text-2xl leading-snug font-semibold">{t("library.empty.quiet_title")}</h2>
+        <p className="text-muted-foreground text-sm leading-relaxed">
+          {t("library.empty.quiet_desc")}
+        </p>
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+          {/* The direct action (the main journey's entry): the default
+              form focuses the smart bar; the sample form (the dev lane)
+              fills it with the sample link and focuses it (the Enter
+              after that finishes the J1 journey offline). Primary weight:
+              the first-run CTA; the restore entry stays the quiet
+              outline. */}
+          <AppButton
+            data-empty-paste-entry="true"
+            onClick={() => emptyPasteClick(sampleUrl, onSmartBarFocus, onSmartBarFill)}
+          >
+            {sampleUrl !== null ? t("library.empty.try_sample") : t("library.empty.paste_first")}
+          </AppButton>
+          <AppButton variant="outline" onClick={onRestore} data-restore-entry="true">
+            {t("library.browse.empty.restore")}
+          </AppButton>
+        </div>
+        <p className="text-muted-foreground text-xs leading-relaxed">
+          {t("library.empty.platforms_hint")}
+        </p>
+        <p className="text-muted-foreground text-xs">{t("library.browse.empty.restore_hint")}</p>
       </div>
+    </div>
+  );
+}
+
+/**
+ * The narrowed no-results state (M6 T6.5 A3's three-way split): the
+ * search found nothing vs the filters narrowed everything away — each
+ * with its own memory-keeper copy and the same clear way out.
+ */
+export function NoResultsGuidance({
+  searchActive,
+  onClear,
+}: {
+  /** true = the committed search is the narrowing face; false = filters. */
+  searchActive: boolean;
+  onClear: () => void;
+}) {
+  const { t } = useTranslation();
+  const Icon = searchActive ? SearchXIcon : FilterXIcon;
+  return (
+    <div
+      className="bg-secondary/40 flex flex-col items-center gap-2 rounded-lg border p-8 text-center"
+      data-no-results={searchActive ? "search" : "filter"}
+    >
+      <Icon className="text-muted-foreground size-6" aria-hidden="true" />
+      <p className="text-sm font-medium">
+        {t(searchActive ? "library.browse.no_search.title" : "library.browse.no_filter.title")}
+      </p>
+      <p className="text-muted-foreground text-sm">
+        {t(searchActive ? "library.browse.no_search.desc" : "library.browse.no_filter.desc")}
+      </p>
+      <AppButton variant="outline" size="sm" onClick={onClear} data-no-results-clear="true">
+        {t("library.browse.no_results.clear")}
+      </AppButton>
+    </div>
+  );
+}
+
+/** The timeline's date group header (A2 stream): the bucket's localized
+ * label, the group's count, and the quiet rule line. */
+export function TimelineHeader({ group }: { group: TimelineGroup }) {
+  const { t, i18n } = useTranslation();
+  const bucket = group.bucket;
+  const dayFormat = new Intl.DateTimeFormat(i18n.language, { month: "long", day: "numeric" });
+  const monthFormat = new Intl.DateTimeFormat(i18n.language, { month: "long" });
+  const PART_KEYS = {
+    early: "library.timeline.part_early",
+    mid: "library.timeline.part_mid",
+    late: "library.timeline.part_late",
+  } as const;
+  let label: string;
+  switch (bucket.kind) {
+    case "today":
+      label = t("library.timeline.today", { date: dayFormat.format(bucket.at) });
+      break;
+    case "yesterday":
+      label = t("library.timeline.yesterday", { date: dayFormat.format(bucket.at) });
+      break;
+    case "week":
+      label = t("library.timeline.week", { date: dayFormat.format(bucket.at) });
+      break;
+    case "month-part":
+      label = t("library.timeline.month_part", {
+        month: monthFormat.format(bucket.at),
+        part: t(PART_KEYS[bucket.part]),
+      });
+      break;
+    case "month":
+      label = t("library.timeline.month", { month: monthFormat.format(bucket.at) });
+      break;
+    case "month-year":
+      label = t("library.timeline.month_year", {
+        month: monthFormat.format(bucket.at),
+        year: new Date(bucket.at).getFullYear(),
+      });
+      break;
+    case "unknown":
+      label = t("library.timeline.unknown");
+      break;
+  }
+  return (
+    <div
+      className="flex items-center gap-2.5 pt-2 pb-1.5 text-sm font-semibold"
+      data-timeline-header={bucket.kind}
+    >
+      <span>{label}</span>
+      <span className="text-muted-foreground text-xs font-normal">
+        {t("library.timeline.count", { count: group.entries.length })}
+      </span>
+      <span aria-hidden="true" className="bg-border h-px flex-1" />
     </div>
   );
 }

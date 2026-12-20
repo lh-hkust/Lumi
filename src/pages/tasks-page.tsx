@@ -240,7 +240,7 @@ export function TasksPage() {
   return (
     <section className="flex h-full flex-col gap-3 p-6">
       <div className="flex items-baseline justify-between gap-3">
-        <h1 className="text-lg font-medium">{t("pages.tasks.title")}</h1>
+        <h1 className="text-xl font-semibold tracking-tight">{t("pages.tasks.title")}</h1>
         <p className="text-muted-foreground hidden text-xs md:block">
           {t("pages.tasks.description")}
         </p>

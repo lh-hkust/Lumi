@@ -289,7 +289,7 @@ function DetailBody({
       ) : preview === "gallery" ? (
         <GalleryPreview pages={pages} page={state.page} dispatch={dispatch} />
       ) : (
-        <p className="text-muted-foreground bg-secondary/40 rounded-lg border border-dashed p-4 text-sm">
+        <p className="text-muted-foreground bg-secondary/40 rounded-lg border p-4 text-sm">
           {t("library.detail.no_preview")}
         </p>
       )}

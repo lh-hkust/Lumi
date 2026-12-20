@@ -1,6 +1,9 @@
 {
   "app": {
-    "title": "拾光 LumiCatch"
+    "title": "拾光 LumiCatch",
+    "brand": "拾光",
+    "brand_sub": "LumiCatch",
+    "sidebar_note": "把散落在各平台的喜欢，安静地收进回忆里。"
   },
   "nav": {
     "library": "收藏",
@@ -8,6 +11,10 @@
     "accounts": "账号",
     "schedules": "计划",
     "settings": "设置"
+  },
+  "sidebar": {
+    "collapse": "收拢侧栏",
+    "expand": "展开侧栏"
   },
   "pages": {
     "library": {
@@ -337,9 +344,11 @@
     },
     "empty": {
       "title": "收藏库还是空的",
-      "guidance": "粘贴一个作品链接开始收藏。支持抖音分享链接：v.douyin.com 短链与 www.douyin.com/video/ 作品链接。",
       "paste_first": "粘贴链接，收藏第一个作品",
-      "try_sample": "粘贴示例链接试试"
+      "try_sample": "粘贴示例链接试试",
+      "quiet_title": "这里还很安静",
+      "quiet_desc": "把散落在各平台的喜欢，收进自己的回忆里。粘贴一条作品链接，拾光会安静地把它收好——封面、文字、出处，一样不少。",
+      "platforms_hint": "支持抖音 / 小红书 / B站 / 微博 / 视频号的作品链接 · 全程后台静默，不打扰你手头的事"
     },
     "browse": {
       "title": "收藏库浏览",
@@ -361,7 +370,6 @@
       "load_failed": "收藏库读取失败，请重试",
       "retry": "重试",
       "no_results": {
-        "title": "没有匹配的作品",
         "clear": "清除筛选"
       },
       "empty": {
@@ -375,7 +383,16 @@
         "tiktok": "TikTok",
         "wechat": "视频号",
         "xiaohongshu": "小红书"
-      }
+      },
+      "no_search": {
+        "title": "没有找到相关回忆",
+        "desc": "换个关键词试试，或者清除搜索，看看全部收藏。"
+      },
+      "no_filter": {
+        "title": "这个筛选下还没有作品",
+        "desc": "放宽一点条件，回忆也许就在旁边。"
+      },
+      "covers_missing": "有 {{count}} 件作品的封面暂时没取到，文字与出处已收好，不影响浏览。"
     },
     "toast": {
       "collected": "已收藏 · {{title}}",
@@ -584,7 +601,26 @@
         "orphan_invalid": "这个目录已不存在或不在收藏库内，请重新对账后再试。",
         "failed": "移除没有完成，请重试。"
       }
-    }
+    },
+    "cover": {
+      "missing": "封面未采集",
+      "failed": "封面加载失败",
+      "retry": "重试"
+    },
+    "timeline": {
+      "today": "今天 · {{date}}",
+      "yesterday": "昨天 · {{date}}",
+      "week": "本周 · {{date}}",
+      "month_part": "{{month}} {{part}}",
+      "part_early": "上旬",
+      "part_mid": "中旬",
+      "part_late": "下旬",
+      "month": "{{month}}",
+      "month_year": "{{year}}年{{month}}",
+      "unknown": "日期未知",
+      "count": "{{count}} 件"
+    },
+    "page_title": "收藏库"
   },
   "accounts": {
     "add_douyin": "登录抖音账号",

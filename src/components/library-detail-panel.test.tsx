@@ -349,9 +349,12 @@ describe("a card carries the open entry outside the organize mode", () => {
     );
     expect(html).toContain('data-detail-open="w1"');
     expect(html).toContain(zhCN.library.detail.open_entry.replace("{{title}}", "Trip diary"));
-    // The two organize icons stay their own targets.
-    expect(html).toContain('data-card-tag="w1"');
-    expect(html).toContain('data-card-group="w1"');
+    // M6 T6.5 (PB-4): the organize icons mount on hover/focus only — the
+    // resting SSR card carries no action DOM (the mount decision is
+    // table-tested in browse-layout.test.ts; the live hover pass is the
+    // browser evidence, DR-1).
+    expect(html).not.toContain('data-card-tag="w1"');
+    expect(html).not.toContain('data-card-group="w1"');
   });
 
   it("has no open entry in the organize mode, where the card selects", () => {

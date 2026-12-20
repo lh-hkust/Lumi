@@ -460,7 +460,7 @@ export function AccountsPage() {
   return (
     <section className="flex flex-1 flex-col gap-4 p-6">
       <div className="flex items-center justify-between gap-3">
-        <h1 className="text-lg font-medium">{t("pages.accounts.title")}</h1>
+        <h1 className="text-xl font-semibold tracking-tight">{t("pages.accounts.title")}</h1>
         <div className="flex items-center gap-2">
           {/* J4 step 1: the WebView entry — the page's single primary
               CTA (T U.2 point 1: the platform-native login is the only

@@ -52,7 +52,7 @@ export function LibraryGroupSidebar({
       data-organize-sidebar="true"
     >
       <div className="flex items-center justify-between gap-1 px-1">
-        <span className="text-muted-foreground text-xs font-medium">
+        <span className="text-muted-foreground text-xs font-semibold">
           {t("library.organize.groups_title")}
         </span>
         <AppButton

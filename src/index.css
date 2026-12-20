@@ -25,6 +25,11 @@
   --card-min: 11rem;
   --grid-gap: 0.75rem;
   --card-pad: 0.5rem;
+  /* Sidebar-aware density (M6 T6.5 fix round, P2-1): with the groups pane
+     open the result column gives up the sidebar's width, so the card floor
+     tightens to keep the L4 walk's three-column default window. Expressed
+     as a rem layout token beside --card-min (no px magic in components). */
+  --card-min-narrow: 9rem;
 
   /* Warm palette (themes.md §2.1). */
   --background: oklch(0.985 0.006 85);
@@ -75,6 +80,15 @@
      semantic interaction token. Theme-invariant. */
   --brand-from: oklch(0.709 0.183 49.4);
   --brand-to: oklch(0.827 0.164 81.9);
+  /* The ink that reads on the brand gradient (the empty state's glow tile,
+     M6 T6.5): a near-white warm paper, brand-asset group like the gradient. */
+  --brand-foreground: oklch(0.99 0.005 85);
+
+  /* Static-chrome sheen (M6 T6.5, PB-2): the sidebar's top-lit gradient
+     overlay that simulates vibrancy in pure CSS. The sidebar base stays
+     opaque; only this small static overlay is translucent, and it never
+     sits over a scroll area. prefers-reduced-transparency drops it below. */
+  --sidebar-sheen: oklch(1 0 0 / 0.35);
 }
 
 /* 夜航 night (themes.md §2.2) — deep charcoal + warm gold, cinema dark. */
@@ -85,6 +99,9 @@
   --card-min: 13rem;
   --grid-gap: 1rem;
   --card-pad: 0.5rem;
+  /* Night's poster wall keeps the same sidebar-aware intent (P2-1): the
+     groups pane open at the default window still reads three columns. */
+  --card-min-narrow: 9rem;
 
   --background: oklch(0.17 0.02 265);
   --foreground: oklch(0.95 0.01 85);
@@ -129,6 +146,10 @@
   /* Dark surfaces absorb shadows: raise opacity so elevation still reads. */
   --elevation-1: 0 1px 2px 0 oklch(0 0 0 / 0.5);
   --elevation-2: 0 4px 8px -2px oklch(0 0 0 / 0.6), 0 2px 4px -2px oklch(0 0 0 / 0.5);
+
+  /* Night chrome: a faint sheen only — the deep charcoal reads as cinema,
+     not as glass (themes.md §2.2 / mockup tokens.css). */
+  --sidebar-sheen: oklch(1 0 0 / 0.04);
 }
 
 /* 流式 stream (themes.md §2.3) — cool paper + celadon, ~600px timeline column. */
@@ -139,6 +160,8 @@
   --card-min: 100%;
   --grid-gap: 0.5rem;
   --card-pad: 0.75rem;
+  /* Stream's timeline rows fill the column; the narrow floor is unused. */
+  --card-min-narrow: 100%;
 
   --background: oklch(0.98 0.005 200);
   --foreground: oklch(0.25 0.02 220);
@@ -267,6 +290,7 @@
   --color-sidebar-ring: var(--sidebar-ring);
   --color-brand-from: var(--brand-from);
   --color-brand-to: var(--brand-to);
+  --color-brand-foreground: var(--brand-foreground);
   --shadow-elevation-1: var(--elevation-1);
   --shadow-elevation-2: var(--elevation-2);
 }
@@ -340,4 +364,139 @@ html[data-reduced-motion="true"] *::after {
   transition-delay: 0s !important;
   transition-duration: 0s !important;
   scroll-behavior: auto !important;
+}
+
+/* ---------------------------------------------------------------------------
+   M6 T6.5 · platform × language CJK font refinement (design-language §2.3).
+   The boot pipeline writes data-platform on <html> (src/layouts/platform.ts
+   via app-layout) and i18n writes lang; :lang() + [data-platform] pick the
+   best installed CJK face. Zero font downloads (PB-7). These rules are
+   unlayered, so they win over the @theme --font-sans default; the font-sans
+   utility reads the variable at use time.
+--------------------------------------------------------------------------- */
+:lang(zh-CN) {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei",
+    sans-serif;
+}
+:lang(zh-TW) {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang TC", "Microsoft JhengHei",
+    sans-serif;
+}
+:lang(ja) {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN",
+    "Yu Gothic UI", Meiryo, sans-serif;
+}
+:lang(ko) {
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic",
+    sans-serif;
+}
+[data-platform="darwin"]:lang(zh-CN) {
+  --font-sans: -apple-system, "PingFang SC", sans-serif;
+}
+[data-platform="darwin"]:lang(zh-TW) {
+  --font-sans: -apple-system, "PingFang TC", sans-serif;
+}
+[data-platform="darwin"]:lang(ja) {
+  --font-sans: -apple-system, "Hiragino Kaku Gothic ProN", sans-serif;
+}
+[data-platform="darwin"]:lang(ko) {
+  --font-sans: -apple-system, "Apple SD Gothic Neo", sans-serif;
+}
+[data-platform="win32"]:lang(zh-CN) {
+  --font-sans: "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+[data-platform="win32"]:lang(zh-TW) {
+  --font-sans: "Segoe UI", "Microsoft JhengHei", sans-serif;
+}
+[data-platform="win32"]:lang(ja) {
+  --font-sans: "Segoe UI", "Yu Gothic UI", sans-serif;
+}
+[data-platform="win32"]:lang(ko) {
+  --font-sans: "Segoe UI", "Malgun Gothic", sans-serif;
+}
+[data-platform="linux"]:lang(zh-CN),
+[data-platform="linux"]:lang(zh-TW),
+[data-platform="linux"]:lang(ja),
+[data-platform="linux"]:lang(ko) {
+  --font-sans: ui-sans-serif, system-ui, "Noto Sans CJK SC", sans-serif;
+}
+
+/* ---------------------------------------------------------------------------
+   M6 T6.5 · Mac-style shell (A1). The sidebar is static chrome: an opaque
+   base plus the sheen gradient (PB-2, never over a scroll area). The
+   content area is an inset floating card (motrix idea, pure CSS).
+--------------------------------------------------------------------------- */
+.app-sidebar {
+  background-image: linear-gradient(180deg, var(--sidebar-sheen), transparent);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .app-sidebar {
+    background-image: none;
+  }
+}
+
+/* The collapsed rail (night's user toggle + the compact breakpoint) overrides
+   the SAME width token (themes.md §2.4 P1-1): --spacing-sidebar aliases it,
+   so w-sidebar follows without a second width source. */
+html[data-sidebar="collapsed"] {
+  --sidebar-w: 4rem;
+}
+html[data-sidebar="collapsed"] .nav-label,
+html[data-sidebar="collapsed"] .brand-text,
+html[data-sidebar="collapsed"] .sidebar-note {
+  display: none;
+}
+html[data-sidebar="collapsed"] .nav-item {
+  justify-content: center;
+  padding-inline: 0;
+}
+html[data-sidebar="collapsed"] .brand-row {
+  justify-content: center;
+  padding-inline: 0;
+}
+
+/* Night: the content card floats over the ambient color field (PB-8) — the
+   field is static pure-CSS color, zero backdrop-filter, and never repaints
+   with scroll. Light themes keep the opaque paper card. */
+[data-theme="night"] .content-card {
+  background: transparent;
+}
+
+/* The ambient field itself (A2 night): cover-tone tinted radial color stops.
+   --ambient-tone arrives inline from the cover-tone cache (a sampled cover
+   dominant color); without one the theme's chart palette carries the mood. */
+.ambient-field {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0.16;
+  background:
+    radial-gradient(
+      40rem 24rem at 18% 0%,
+      color-mix(in oklab, var(--ambient-tone, var(--chart-1)) 60%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      36rem 22rem at 85% 8%,
+      color-mix(in oklab, var(--chart-5) 45%, transparent),
+      transparent 70%
+    ),
+    radial-gradient(
+      30rem 20rem at 55% 100%,
+      color-mix(in oklab, var(--chart-2) 40%, transparent),
+      transparent 70%
+    );
+  transition: opacity 250ms ease-out;
+}
+
+/* Scroll-suspend (design-language §4.2, immich idea): while the browse
+   scroller moves, card transitions are suspended; the attribute clears a
+   beat after the last scroll event. The reduced-motion kill above already
+   covers the OS/user channels. */
+[data-scrolling="true"] * {
+  transition-duration: 0s !important;
 }
