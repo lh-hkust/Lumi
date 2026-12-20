@@ -544,7 +544,7 @@ git add -A
 
 ### 组件测试与敌意数据样本（必选）
 
-- **组件测试必选**：新增页面或修改渲染路径的 PR 必须包含组件测试（`*.test.tsx`，jsdom 环境），覆盖至少一个正常态渲染和**一个敌意数据态**（缺字段 DTO / 失败响应 / 空 profile 不白屏）。当前 11 个 vitest 测试全为 state 矩阵，渲染路径 0 覆盖——此为必选补齐项。
+- **组件测试必选**：新增页面或修改渲染路径的 PR 必须包含组件测试（`*.test.tsx`，SSR `renderToString` 范式——vitest 默认 node 环境，未安装 jsdom），覆盖至少一个正常态渲染和**一个敌意数据态**（缺字段 DTO / 失败响应 / 空 profile 不白屏）。交互路径以纯控制器表驱动测试 + 浏览器真 DOM 截图弥补；jsdom 引入列为未来依赖治理项（零新依赖红线下本阶段不补装，DR-1）。
 - **敌意样本纳入必选**：敌意数据样本（缺字段 JSON、serde 枚举漂移 payload、空 profile）须与 fixture 种子态分开管理，命名前缀 `hostile-`，放在 `src-tauri/tests/fixtures/` 下。fixture 种子态（happy path）不计入组件测试覆盖证据。
 - **无组件测试 = 未完成**：PR 缺少 `*.test.tsx` 时视为未完成，审查者直接 Request Changes。
 

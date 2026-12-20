@@ -18,12 +18,13 @@
 - **多账号**：同平台多账号 Cookie 隔离，登录态自动维护
 - **定时增量**：固定频率 + 闲时自动调度，增量下载新作品
 - **本地管理**：SQLite + Manifest + 文件系统三层管理，卸载重装可导入恢复
+- **主题化外观**：三套内置主题（暖光/夜航/流式）+ 自定义主题，布局/宽度/密度随主题变
 
 ## 当前状态 / Current Status
 
-**v0.5.0（M3 账号与调度）已交付**：多账号加密登录态（粘贴 Cookie / WebView 登录 / 失效巡检与重登恢复）；调度器（间隔/闲时/错过补跑/触发合并，全部模拟时钟验证）；绑定账号的"我的"点赞/收藏夹下载与关注列表批量追踪；定时计划页（J5）；清单导入恢复与库对账（J6）。670 Rust + 205 前端测试；Cookie 全程密文存储、日志零明文（安全抽查实证）。真实平台登录链路验证入口就绪（见 L5 记录）。变更明细见 [CHANGELOG.md](CHANGELOG.md)。
+**v1.4.0（M5 平台扩展）已发布；M6「视觉复兴」已交付合入 main（待发布）**：五平台采集（抖音、TikTok、视频号、快手、小红书，能力声明按平台实况诚实点亮）；M6 将应用重新定位为「回忆管理助手」——三套内置主题暖光/夜航/流式（布局/宽度/密度随主题变）+ system 跟随 + 自定义主题（WCAG AA 对比度 guard），全新「萤光罐」应用图标（替换旧 X mark），Mac 式 inset 浮动内容卡 UI 与情绪化空态；设计决策成文于 [design-language.md](docs/explanation/design-language.md)。1269 前端测试（68 文件，含主题套件 314）+ Rust 测试套件，完整门禁 9/9 绿；Cookie 全程密文存储、日志零明文。变更明细见 [CHANGELOG.md](CHANGELOG.md)。
 
-**v0.5.0 (M3 accounts and scheduling) delivered**: multi-account encrypted login states (paste-Cookie / WebView login / expiry patrols with re-login recovery); the scheduler (interval / idle / missed catch-up / coalescing, all verified on a paused clock); the account-bound my-likes/my-collections downloads and the following-list bulk tracking; the schedules page (J5); the manifest restore and library verification (J6). 670 Rust + 205 frontend tests; cookies ciphertext at rest and absent from logs (verified by direct spot-checks). The real-platform login smoke entries are live (see the L5 record). See [CHANGELOG.md](CHANGELOG.md).
+**v1.4.0 (M5 platform expansion) released; M6 "visual renaissance" delivered and merged into main (pending release)**: five-platform collection (Douyin, TikTok, WeChat Channels, Kuaishou, Xiaohongshu — capability declarations lit honestly per platform); M6 repositions the app as a "memory-management assistant" — three built-in themes warm/night/stream (layout, width and density vary with the theme) + system follow + custom themes (WCAG AA contrast guard), the new "jar of fireflies" app icon (replacing the old X mark), a Mac-style inset floating-card UI and emotional empty states; the design decisions are written down in [design-language.md](docs/explanation/design-language.md). 1269 frontend tests (68 files, incl. the 314-case theme suite) + the Rust test suite, the full 9-step gate chain green; cookies ciphertext at rest and absent from logs. See [CHANGELOG.md](CHANGELOG.md).
 
 ## 三条上手路径
 
