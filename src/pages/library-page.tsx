@@ -462,6 +462,42 @@ export function LibraryPage() {
     setSearchParams({}, { replace: true });
   }, [searchParams, setSearchParams]);
 
+  // — the mobile tabs' view parameter (Phase 6 T 6.1, D3 ruling):
+  // the bottom tab bar navigates here with `?view=add` (the add tab —
+  // the J1 paste surface) or `?view=search` (the search tab — the browse
+  // search surface); the entry focus targets the named input. Unlike
+  // `?focus=bar` (a one-shot cross-page instruction that clears
+  // itself), the view parameter PERSISTS — the tab's active state
+  // derives from it — so this effect re-arms per value, never clears
+  // the URL, and changes nothing but the entry focus (the page is the
+  // same route the desktop renders). The desktop never navigates with
+  // a view parameter: zero desktop behavior change. The browse search
+  // input may mount a beat after the page (its section loads
+  // async), so the focus retries briefly until the input exists.
+  const focusedView = useRef<string | null>(null);
+  const viewParam = searchParams.get("view");
+  useEffect(() => {
+    if (viewParam !== "add" && viewParam !== "search") return;
+    if (focusedView.current === viewParam) return;
+    focusedView.current = viewParam;
+    let cancelled = false;
+    const selector =
+      viewParam === "add" ? "[data-journey-input]" : "[data-browse-search]";
+    void (async () => {
+      for (let attempt = 0; attempt < 20 && !cancelled; attempt += 1) {
+        const input = document.querySelector<HTMLInputElement>(selector);
+        if (input) {
+          input.focus();
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [viewParam]);
+
   // — the first-run empty state's direct action (T U.6 / UX-R1-13,
   // feedback §3 — the empty state's button goes straight at the
   // action): the empty library's paste button reaches the smart bar

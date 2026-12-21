@@ -31,6 +31,15 @@
      as a rem layout token beside --card-min (no px magic in components). */
   --card-min-narrow: 9rem;
 
+  /* Touch tokens (Phase 6 T 6.1, multiplatform.md §3): the minimum hit
+     target (≥2.75rem — the 44px equivalence) and the bottom tab bar's
+     height. Static (theme-invariant) like the sheen below; the TS
+     mirrors live in src/layouts/viewport-tiers.ts and the parity test
+     binds the two. The tab bar's height already clears the hit-target
+     floor; both are kept so each consumer reads the one it means. */
+  --touch-target-min: 2.75rem;
+  --tabbar-h: 3.5rem;
+
   /* Warm palette (themes.md §2.1). */
   --background: oklch(0.985 0.006 85);
   --foreground: oklch(0.25 0.02 60);
@@ -544,4 +553,77 @@ html[data-vibrancy="native"][data-theme="night"] .content-card {
    media query is the CSS-native channel; both land on the same paint. */
 html[data-vibrancy="opaque"] .app-sidebar {
   background-image: none;
+}
+
+/* ---------------------------------------------------------------------------
+   Phase 6 T 6.1 · The mobile variant's chrome and touch rules
+   (FR-MD-01, multiplatform.md §3). The mobile shell
+   (nav-shell.mobile.tsx) writes html[data-app-variant="mobile"] at
+   mount; the rules below are the variant's CSS face. The build-time
+   variant selection itself is the Vite alias (vite.config.ts) — this
+   attribute only lets the shared stylesheet scope the consequences.
+   The phone-tier media query's 599px literal is MOBILE_MAX_WIDTH_PX
+   (src/layouts/viewport-tiers.ts) — the parity test binds them.
+--------------------------------------------------------------------------- */
+
+/* The mobile GPU budget's hard line (multiplatform.md §3/§5, PB-2's
+   mobile tightening): every chrome surface paints opaque — the sheen
+   gradient is dropped (the tab bar never carried one) and night's
+   transparent content card composites over an opaque --background
+   instead of floating. The ambient field stays (pure static CSS
+   color, zero backdrop-filter — PB-1/PB-8). */
+html[data-app-variant="mobile"] .app-sidebar {
+  background-image: none;
+}
+html[data-app-variant="mobile"][data-theme="night"] .content-card {
+  background: var(--background);
+}
+
+/* The phone tier (<600px): the settings page's side nav becomes a
+   wrapping row above the sections (the phone has no room for a second
+   rail beside the tab bar's settings entry); the content card's inset
+   tightens half a step. */
+@media (max-width: 599px) {
+  html[data-app-variant="mobile"] {
+    /* The warm grid keeps its two columns on a 375px phone
+       (multiplatform.md §3's 暖光网格 2 列): the card floor tightens
+       half a step — a tier-scoped layout override, exactly the
+       adaptation layer multiplatform.md §1 sanctions (the theme
+       tables above stay the authored source for every other tier). */
+    --card-min: 9rem;
+  }
+  html[data-app-variant="mobile"] [data-settings-layout] {
+    flex-direction: column;
+  }
+  html[data-app-variant="mobile"] [data-settings-layout] > nav {
+    width: auto;
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  html[data-app-variant="mobile"] .content-card {
+    margin: 0.5rem;
+  }
+}
+
+/* The touch affordances (FR-MD-01): on a touch-first pointer
+   ((hover: none) + (pointer: coarse) — a capability query, the same
+   lane the long-press machine arms) the card/row action buttons and
+   the toast action links grow to the hit-target floor, and the
+   pressable cards stop selecting text so the native long-press UI
+   cannot fight the more-menu. Scoped by capability, not variant: a
+   touchscreen driving the desktop build gets the same floors. */
+@media (hover: none) and (pointer: coarse) {
+  .card-action-button {
+    min-width: var(--touch-target-min);
+    min-height: var(--touch-target-min);
+  }
+  .touch-action-button {
+    min-width: var(--touch-target-min);
+    min-height: var(--touch-target-min);
+  }
+  .pressable-card {
+    -webkit-user-select: none;
+    user-select: none;
+    touch-action: manipulation;
+  }
 }

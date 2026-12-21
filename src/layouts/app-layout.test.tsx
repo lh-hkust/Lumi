@@ -47,8 +47,17 @@ describe("U5D-A1 wiring: the layout renders the five primary routes the digits t
     for (const route of NAV_KEY_ROUTES) {
       expect(html).toContain(`href="${route}"`);
     }
-    // All five labels render from the locale resources (no raw keys).
-    for (const label of Object.values(zhCN.nav)) {
+    // All five desktop labels render from the locale resources (no raw
+    // keys). nav.search / nav.add are the mobile tabs' vocabulary (T 6.1's
+    // D3 mapping) — the mobile shell's contract pins those.
+    const desktopNavLabels = [
+      zhCN.nav.library,
+      zhCN.nav.tasks,
+      zhCN.nav.accounts,
+      zhCN.nav.schedules,
+      zhCN.nav.settings,
+    ];
+    for (const label of desktopNavLabels) {
       expect(html).toContain(label);
     }
   });

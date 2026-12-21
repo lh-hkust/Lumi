@@ -64,8 +64,13 @@ describe("the appearance panel (three cards in the mockup's order)", () => {
     const html = render(createElement(SettingsPage));
     expect(html).toContain('data-settings-section="appearance"');
     expect(html).toContain(zhCN.settings.sections.appearance);
-    // The navigation still lists every section on every panel.
-    for (const label of Object.values(zhCN.settings.sections)) {
+    // The navigation still lists every DESKTOP section on every panel
+    // (settings.sections.tasks is the mobile-only entry — T 6.1's D3
+    // demotion; settings-sections-t61.test.tsx pins that lane).
+    const desktopSectionLabels = (
+      ["general", "appearance", "download", "content", "account", "schedules", "notifications", "logs", "about"] as const
+    ).map((id) => zhCN.settings.sections[id]);
+    for (const label of desktopSectionLabels) {
       expect(html).toContain(label);
     }
   });

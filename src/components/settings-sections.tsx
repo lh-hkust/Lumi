@@ -88,6 +88,12 @@ const SECTION_ERROR_KEYS = {
 const GUIDE_LINKS = {
   account: { to: "/accounts", labelKey: "settings.account.open" },
   schedules: { to: "/schedules", labelKey: "settings.schedules.open" },
+  // The tasks entry is the mobile lane's demoted page (Phase 6 T 6.1,
+  // D3: the tasks page sits below the tab bar — reachable from the add
+  // view's toast link and from here). It renders only in the mobile
+  // variant (settings-page gates the section list); the desktop's rail
+  // keeps tasks primary, so this entry never shows there.
+  tasks: { to: "/tasks", labelKey: "settings.tasks.open" },
 } as const;
 
 // ---------------------------------------------------------------------------

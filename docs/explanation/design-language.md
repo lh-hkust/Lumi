@@ -319,7 +319,7 @@ jellyfin 用色场替代模糊。滚动区模糊是逐帧重绘大头，与「�
 | 来源 | 许可 | 复用形式 | 署名 |
 |---|---|---|---|
 | motrix (motrix-turbo) | MIT | inset 布局/CJK 字体栈/reduced-motion kill/CSS-mask logo 等**技法思想**；未逐行复制其代码 | © Dr_rOot / Motrix contributors (MIT) |
-| elk | MIT | 暖琥珀色族（oklch 重表达）、600px 内容列、非侵入更新、图标防挤压**思想** | © Elk contributors (MIT) |
+| elk | MIT | 暖琥珀色族（oklch 重表达）、600px 内容列、非侵入更新、图标防挤压、底部 tab 导航（NavBottom 思想，Phase 6 T 6.1 移动壳的自绘实现）**思想** | © Elk contributors (MIT) |
 
 > 本阶段交付为**规格/自绘资产/mockup**，未把 motrix/elk 源码文件拷入本仓；实现阶段（T6.3/T6.5）若复用其代码，
 > 须保留 MIT 署名与许可声明。**motrix 的 MIT 不覆盖其第三方资产**（NOASSERTION 玻璃图标/品牌图标/SFNS 字体/aria2 GPL），均已排除。

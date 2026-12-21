@@ -26,6 +26,20 @@ const CASES = [
     ua: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     platform: "linux",
   },
+  {
+    // Phase 6 T 6.1's ruling: Android folds into the linux font bucket
+    // (system-ui = Roboto, the CJK face = Noto Sans CJK — exactly the
+    // stack the linux bucket names). Explicit so a regex reshuffle
+    // cannot let an Android UA land anywhere else.
+    name: "Android WebView (full UA)",
+    ua: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    platform: "linux",
+  },
+  {
+    name: "Android WebView (slim UA)",
+    ua: "Mozilla/5.0 (Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    platform: "linux",
+  },
   { name: "empty agent falls back to linux", ua: "", platform: "linux" },
   { name: "unknown agent falls back to linux", ua: "SomeCustomShell/1.0", platform: "linux" },
 ] as const;

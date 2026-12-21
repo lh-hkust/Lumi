@@ -77,13 +77,15 @@ export function AppToast({
   );
 }
 
-/** One toast action: a link-styled button sized for the card. */
+/** One toast action: a link-styled button sized for the card (and, on
+ * a touch-first pointer, floored at the hit-target token — index.css's
+ * coarse-pointer rule; T 6.1). */
 function ToastActionButton({ action }: { action: AppToastAction }) {
   return (
     <AppButton
       variant="link"
       size="sm"
-      className="h-auto px-0 py-0 text-xs"
+      className="touch-action-button h-auto px-0 py-0 text-xs"
       onClick={action.onClick}
     >
       {action.label}

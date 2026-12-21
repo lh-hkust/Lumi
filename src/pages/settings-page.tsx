@@ -52,7 +52,30 @@ const SECTION_ORDER = [
   "about",
 ] as const;
 
-type SectionId = (typeof SECTION_ORDER)[number];
+/**
+ * The mobile-only guidance sections (Phase 6 T 6.1, the D3 mapping):
+ * tasks/account/schedules live below the tab bar on mobile — the
+ * settings guidance sections are their second-level entries. Gated at
+ * BUILD time through the variant constant (vite.config.ts's
+ * __APP_VARIANT__): the desktop list stays byte-identical (PC zero
+ * regression), and the desktop bundle never even carries the entry
+ * (the condition folds at build).
+ */
+const MOBILE_ONLY_SECTIONS = ["tasks"] as const;
+
+type SectionId = (typeof SECTION_ORDER)[number] | (typeof MOBILE_ONLY_SECTIONS)[number];
+
+/**
+ * The section list the nav renders (variant-gated; pure so the gating
+ * is table-tested — the desktop list is the unchanged nine, mobile
+ * appends the demoted tasks entry).
+ */
+export function settingsSectionOrder(variant: "mobile" | "desktop"): readonly SectionId[] {
+  return variant === "mobile" ? [...SECTION_ORDER, ...MOBILE_ONLY_SECTIONS] : [...SECTION_ORDER];
+}
+
+/** The section list this build's nav renders. */
+const NAV_SECTION_ORDER: readonly SectionId[] = settingsSectionOrder(__APP_VARIANT__);
 
 /** One entry per section: the i18n key for its nav label and heading. */
 const SECTION_LABEL_KEYS = {
@@ -65,10 +88,11 @@ const SECTION_LABEL_KEYS = {
   notifications: "settings.sections.notifications",
   logs: "settings.sections.logs",
   about: "settings.sections.about",
+  tasks: "settings.sections.tasks",
 } as const satisfies Record<SectionId, string>;
 
 function isSectionId(value: string | null): value is SectionId {
-  return value !== null && (SECTION_ORDER as readonly string[]).includes(value);
+  return value !== null && (NAV_SECTION_ORDER as readonly string[]).includes(value);
 }
 
 // ---------------------------------------------------------------------------
@@ -267,9 +291,9 @@ export function SettingsPage() {
         <h1 className="text-xl font-semibold tracking-tight">{t("pages.settings.title")}</h1>
         <p className="text-sm text-muted-foreground">{t("pages.settings.description")}</p>
       </header>
-      <div className="flex min-h-0 flex-1 items-start gap-6">
+      <div className="flex min-h-0 flex-1 items-start gap-6" data-settings-layout="true">
         <nav aria-label={t("pages.settings.title")} className="flex w-44 shrink-0 flex-col gap-1">
-          {SECTION_ORDER.map((id) => (
+          {NAV_SECTION_ORDER.map((id) => (
             <SectionNavItem key={id} id={id} active={section === id} />
           ))}
         </nav>

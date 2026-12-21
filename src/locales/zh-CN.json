@@ -7,6 +7,8 @@
   },
   "nav": {
     "library": "收藏",
+    "search": "检索",
+    "add": "添加",
     "tasks": "任务",
     "accounts": "账号",
     "schedules": "计划",
@@ -112,7 +114,8 @@
       "schedules": "定时",
       "notifications": "通知",
       "logs": "日志",
-      "about": "关于"
+      "about": "关于",
+      "tasks": "任务"
     },
     "appearance": {
       "presets_title": "内置主题",
@@ -226,6 +229,10 @@
     "schedules": {
       "description": "定时任务的创建、启停与运行历史在「计划」页管理。",
       "open": "前往计划页"
+    },
+    "tasks": {
+      "description": "收藏作业的进度、历史与失败原因在「任务」页查看。",
+      "open": "前往任务页"
     },
     "notifications": {
       "description": "收藏任务新增了作品、有作品未能完成，或账号登录失效时，通过系统通知告知你。",

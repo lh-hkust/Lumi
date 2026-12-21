@@ -36,11 +36,18 @@ import { AppInput } from "@/components/app/app-input";
 import { AppSelect, type AppSelectOption } from "@/components/app/app-select";
 import { BrandLogo } from "@/components/app/brand-logo";
 import {
-  cardActionsVisible,
   effectiveCardMinPx,
   gridColumnsOf,
   layoutLengthPx,
 } from "@/components/app/browse-layout";
+import {
+  LONG_PRESS_MS,
+  cardActionLayerMount,
+  nextPressPhase,
+  pressEngaged,
+  type PressPhase,
+} from "@/components/app/long-press";
+import { MOBILE_MEDIA_QUERY } from "@/layouts/viewport-tiers";
 import { cachedTone, rememberTone, sampleCoverTone } from "@/components/app/cover-tone";
 import {
   flattenTimelineRows,
@@ -280,13 +287,28 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
   // Stream's form is the full ~600px timeline column (themes.md §1): the
   // groups pane stays closed by default there — the explicit toggle can
   // still open it, narrowing the column as the user's own choice.
+  // The phone tier joins that rule (T 6.1, multiplatform.md §3's
+  // full-width single column): a 160px pane beside a 375px grid crowds
+  // browse the tier promises, so "auto" keeps it closed; the explicit
+  // toggle still opens it — the user's own choice, same as stream's.
+  const [phoneTier, setPhoneTier] = useState(false);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia(MOBILE_MEDIA_QUERY);
+    const onChange = () => setPhoneTier(media.matches);
+    onChange();
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
   const sidebarVisible =
-    groupsPane === "open" || (groupsPane === "auto" && !timeline && !isEmptyLibrary(state));
+    groupsPane === "open" ||
+    (groupsPane === "auto" && !timeline && !phoneTier && !isEmptyLibrary(state));
 
-  // Read the live layout tokens whenever the preset or the groups pane
-  // moves (a custom theme's density override lands on the next resize;
-  // the tokens are inline variables the engine re-applies). The pane
-  // selects the sidebar-aware narrow floor (P2-1, the L4 intent).
+  // Read the live layout tokens whenever the preset, the groups pane,
+  // or the phone tier moves (a custom theme's density override lands on
+  // the next resize; the tokens are inline variables the engine
+  // re-applies; the phone tier carries its own card floor — the CSS
+  // override above — so crossing 599px re-reads the set).
   useEffect(() => {
     const styles = getComputedStyle(document.documentElement);
     const rootFontPx = Number.parseFloat(styles.fontSize) || 16;
@@ -323,7 +345,7 @@ export function LibraryBrowser({ onSmartBarFocus, onSmartBarFill }: LibraryBrows
         ),
       );
     }
-  }, [resolvedPreset, sidebarVisible]);
+  }, [resolvedPreset, sidebarVisible, phoneTier]);
   const selectedIds = useMemo(() => new Set(organize.selected.map(keyId)), [organize.selected]);
 
   const loadOrganizeLists = useCallback(async () => {
@@ -1605,7 +1627,11 @@ function EntryTagBadges({ tags }: { tags: readonly string[] }) {
  * to browsing the grid. PB-4 (M6 T6.5): the layer mounts only while the
  * card is hovered or carries keyboard focus and unmounts on leave — the
  * virtual list keeps no resting action DOM. It sits above the card's
- * open-details overlay (`z-20`), so both stay reachable. */
+ * open-details overlay (`z-20`), so both stay reachable.
+ * T 6.1: the same layer is the touch more-menu (long-press); the
+ * `data-card-more` surface marks the dismissal boundary and the
+ * `card-action-button` class carries the coarse-pointer touch-target
+ * floor (index.css). */
 export function CardOrganizeActions({
   entry,
   onTag,
@@ -1618,11 +1644,11 @@ export function CardOrganizeActions({
   const { t } = useTranslation();
   const key = keyOf(entry);
   return (
-    <div className="animate-in fade-in flex items-center gap-1 duration-150">
+    <div data-card-more="true" className="animate-in fade-in flex items-center gap-1 duration-150">
       <AppButton
         variant="ghost"
         size="icon"
-        className="bg-popover/90 text-foreground hover:bg-popover size-7 rounded-full shadow-elevation-1"
+        className="bg-popover/90 text-foreground hover:bg-popover card-action-button size-7 rounded-full shadow-elevation-1"
         aria-label={t("library.organize.card_tag")}
         title={t("library.organize.card_tag")}
         onClick={() => onTag(key)}
@@ -1633,7 +1659,7 @@ export function CardOrganizeActions({
       <AppButton
         variant="ghost"
         size="icon"
-        className="bg-popover/90 text-foreground hover:bg-popover size-7 rounded-full shadow-elevation-1"
+        className="bg-popover/90 text-foreground hover:bg-popover card-action-button size-7 rounded-full shadow-elevation-1"
         aria-label={t("library.organize.card_group")}
         title={t("library.organize.card_group")}
         onClick={() => onGroup(key)}
@@ -1656,6 +1682,122 @@ function mediaIconOf(mediaType: string): LucideIcon {
 /** One grid card: the thumbnail, the title, the tags, the author, the
  * badges — and, in the organize mode, the whole card as its selection
  * toggle (an overlay button: the content underneath stays as it is). */
+/**
+ * One card/row's action-layer gesture wiring (Phase 6 T 6.1, FR-MD-01
+ * A3): the PB-4 mount inputs (hover + keyboard focus) plus the touch
+ * long-press lane. The decisions are the pure module's (long-press.ts,
+ * table-tested there) — this hook only owns the DOM events: the
+ * pointer capability query (`(hover: hover)` — capability detection,
+ * never UA sniffing), the press timer, the move-distance sample, and
+ * the document-level dismissal while the more-menu is engaged.
+ * Desktop keeps the exact hover truth table; a touch-first pointer
+ * mounts the layer only through the long-press engagement.
+ */
+function useCardActionGestures(selecting: boolean) {
+  // The pointer capability: hover-capable pointers keep the hover
+  // layer; touch-first pointers route through long-press. Starts
+  // hover-capable (the SSR default — nothing mounts before the events
+  // anyway) and syncs to the media query on mount. An environment
+  // without matchMedia at all (bare jsdom) keeps the default rather
+  // than throwing — the hover layer was the pre-T 6.1 behavior there.
+  const [hoverCapable, setHoverCapable] = useState(true);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(hover: hover)");
+    const onChange = () => setHoverCapable(media.matches);
+    onChange();
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  // PB-4's mount inputs (hover + keyboard focus).
+  const [hovered, setHovered] = useState(false);
+  const [focusWithin, setFocusWithin] = useState(false);
+
+  // The long-press gesture state (the pure machine's phase).
+  const [phase, setPhase] = useState<PressPhase>("idle");
+  const pressOrigin = useRef<{ x: number; y: number } | null>(null);
+  const pressTimer = useRef<number | null>(null);
+  const clearPressTimer = () => {
+    if (pressTimer.current !== null) {
+      window.clearTimeout(pressTimer.current);
+      pressTimer.current = null;
+    }
+  };
+  useEffect(() => clearPressTimer, []);
+
+  const onPointerDown = (event: React.PointerEvent<HTMLElement>) => {
+    // A down on the open more-menu's own buttons is its own interaction.
+    if ((event.target as Element).closest?.("[data-card-more]")) return;
+    // The long-press lane is a touch lane; mouse presses are the
+    // desktop's click path (the hover layer's territory).
+    if (event.pointerType === "mouse") return;
+    pressOrigin.current = { x: event.clientX, y: event.clientY };
+    setPhase((current) => nextPressPhase(current, { type: "down" }));
+    clearPressTimer();
+    pressTimer.current = window.setTimeout(() => {
+      setPhase((current) => nextPressPhase(current, { type: "timer" }));
+    }, LONG_PRESS_MS);
+  };
+  const onPointerMove = (event: React.PointerEvent<HTMLElement>) => {
+    const origin = pressOrigin.current;
+    if (!origin) return;
+    const movedPx = Math.hypot(event.clientX - origin.x, event.clientY - origin.y);
+    setPhase((current) => nextPressPhase(current, { type: "move", movedPx }));
+  };
+  const onPointerEnd = (kind: "up" | "cancel") => () => {
+    clearPressTimer();
+    pressOrigin.current = null;
+    setPhase((current) => nextPressPhase(current, { type: kind }));
+  };
+  // While the more-menu is engaged, a pointerdown outside it dismisses
+  // (capture phase, so it lands before any card's own re-press; a down
+  // on the menu's buttons is filtered). The listener exists only while
+  // the menu is mounted — PB-4's discipline applies to listeners too.
+  useEffect(() => {
+    if (phase !== "engaged") return;
+    const onDocDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (target?.closest?.("[data-card-more]")) return;
+      pressOrigin.current = null;
+      setPhase("idle");
+    };
+    document.addEventListener("pointerdown", onDocDown, true);
+    return () => document.removeEventListener("pointerdown", onDocDown, true);
+  }, [phase]);
+
+  const layerVisible = cardActionLayerMount({
+    hovered,
+    focusWithin,
+    selecting,
+    pressEngaged: pressEngaged(phase),
+    hoverCapable,
+  });
+
+  return {
+    layerVisible,
+    cardProps: {
+      onMouseEnter: () => setHovered(true),
+      onMouseLeave: () => setHovered(false),
+      onFocus: () => setFocusWithin(true),
+      onBlur: (event: React.FocusEvent<HTMLElement>) => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+          setFocusWithin(false);
+        }
+      },
+      onPointerDown,
+      onPointerMove,
+      onPointerUp: onPointerEnd("up"),
+      onPointerCancel: onPointerEnd("cancel"),
+      // Touch-first pointers: the native long-press context menu would
+      // fight our more-menu — suppress it (the desktop's menu stays).
+      onContextMenu: (event: React.MouseEvent<HTMLElement>) => {
+        if (!hoverCapable || phase !== "idle") event.preventDefault();
+      },
+    },
+  };
+}
+
 export const LibraryCard = memo(function LibraryCard({
   entry,
   selecting,
@@ -1668,26 +1810,20 @@ export const LibraryCard = memo(function LibraryCard({
   const { t } = useTranslation();
   const mode = modeKey(entry.mode);
   const key = keyOf(entry);
-  // PB-4: the action layer's mount inputs (hover + keyboard focus).
-  const [hovered, setHovered] = useState(false);
-  const [focusWithin, setFocusWithin] = useState(false);
+  // PB-4 + T 6.1: the action layer's mount inputs (hover + keyboard
+  // focus + the touch long-press lane). The decision is the pure
+  // module's (long-press.ts); this is only the wiring.
+  const { layerVisible, cardProps } = useCardActionGestures(selecting);
   return (
     <div
       className={cn(
-        "group bg-card text-card-foreground shadow-elevation-1 relative flex flex-col gap-2 rounded-lg border p-card-pad",
+        "group pressable-card bg-card text-card-foreground shadow-elevation-1 relative flex flex-col gap-2 rounded-lg border p-card-pad",
         selected && "border-primary ring-primary/40 ring-2",
       )}
       data-entry-platform={entry.platform}
       data-entry-work-id={entry.work_id}
       data-entry-selected={selected ? "true" : "false"}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      onFocus={() => setFocusWithin(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setFocusWithin(false);
-        }
-      }}
+      {...cardProps}
     >
       {/* The hover elevation is an opacity-animated shadow overlay (A4:
           transform/opacity only, 180ms ease-out). */}
@@ -1706,7 +1842,7 @@ export const LibraryCard = memo(function LibraryCard({
         <span className="text-muted-foreground text-xs">{entryDate(entry)}</span>
         {mode ? <AppBadge tone="muted">{t(mode)}</AppBadge> : null}
       </div>
-      {cardActionsVisible(hovered, focusWithin, selecting) ? (
+      {layerVisible ? (
         <div className="absolute top-2 right-2 z-20">
           <CardOrganizeActions entry={entry} onTag={onTag} onGroup={onGroup} />
         </div>
@@ -1768,25 +1904,19 @@ export const LibraryRow = memo(function LibraryRow({
   const mode = modeKey(entry.mode);
   const platform = platformKey(entry.platform);
   const key = keyOf(entry);
-  const [hovered, setHovered] = useState(false);
-  const [focusWithin, setFocusWithin] = useState(false);
+  // PB-4 + T 6.1: the row shares the card's gesture wiring (the pure
+  // module's decision; this is only the wiring).
+  const { layerVisible, cardProps } = useCardActionGestures(selecting);
   return (
     <div
       className={cn(
-        "group bg-card text-card-foreground relative flex items-center gap-3 rounded-lg border p-card-pad",
+        "group pressable-card bg-card text-card-foreground relative flex items-center gap-3 rounded-lg border p-card-pad",
         selected && "border-primary ring-primary/40 ring-2",
       )}
       data-entry-platform={entry.platform}
       data-entry-work-id={entry.work_id}
       data-entry-selected={selected ? "true" : "false"}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      onFocus={() => setFocusWithin(true)}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-          setFocusWithin(false);
-        }
-      }}
+      {...cardProps}
     >
       <span
         aria-hidden="true"
@@ -1819,7 +1949,7 @@ export const LibraryRow = memo(function LibraryRow({
         {mode ? <AppBadge tone="muted">{t(mode)}</AppBadge> : null}
         <span className="text-muted-foreground text-xs">{entryDate(entry)}</span>
       </div>
-      {cardActionsVisible(hovered, focusWithin, selecting) ? (
+      {layerVisible ? (
         <div className="absolute top-1/2 right-2 z-20 -translate-y-1/2">
           <CardOrganizeActions entry={entry} onTag={onTag} onGroup={onGroup} />
         </div>

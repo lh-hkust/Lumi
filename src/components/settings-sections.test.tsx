@@ -714,8 +714,13 @@ describe("the settings page (FR-SH-11-H1's eight sections, render half)", () => 
     const html = render(createElement(SettingsPage), `/settings?section=${section}`);
 
     expect(html).toContain(`data-settings-section="${panel}"`);
-    // The navigation lists all eight sections on every panel.
-    for (const label of Object.values(zhCN.settings.sections)) {
+    // The navigation lists all nine desktop sections on every panel
+    // (settings.sections.tasks is the mobile-only entry — T 6.1's D3
+    // demotion; settings-sections-t61.test.tsx pins that lane).
+    const desktopSectionLabels = (
+      ["general", "appearance", "download", "content", "account", "schedules", "notifications", "logs", "about"] as const
+    ).map((id) => zhCN.settings.sections[id]);
+    for (const label of desktopSectionLabels) {
       expect(html).toContain(label);
     }
     expect(html).not.toContain("settings.placeholder_note");

@@ -7,6 +7,8 @@
   },
   "nav": {
     "library": "Library",
+    "search": "Search",
+    "add": "Add",
     "tasks": "Tasks",
     "accounts": "Accounts",
     "schedules": "Schedules",
@@ -112,7 +114,8 @@
       "schedules": "Schedules",
       "notifications": "Notifications",
       "logs": "Logs",
-      "about": "About"
+      "about": "About",
+      "tasks": "Tasks"
     },
     "appearance": {
       "presets_title": "Built-in themes",
@@ -226,6 +229,10 @@
     "schedules": {
       "description": "Scheduled tasks — creating them, enabling or pausing them, and their run history — live on the Schedules page.",
       "open": "Open Schedules"
+    },
+    "tasks": {
+      "description": "Progress, history, and failure reasons of collection runs live on the Tasks page.",
+      "open": "Open Tasks"
     },
     "notifications": {
       "description": "Be told through system notifications when a collect task archives new works, leaves works uncompleted, or an account's sign-in expires.",
