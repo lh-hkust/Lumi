@@ -1,7 +1,7 @@
 {
   "name": "lumicatch",
   "private": true,
-  "version": "1.5.0",
+  "version": "1.6.0",
   "type": "module",
   "description": "LumiCatch (拾光) — desktop collector for social platform works",
   "engines": {
