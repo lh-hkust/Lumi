@@ -57,6 +57,17 @@
 | pnpm | 10+ (recommend 10.28.2 via Corepack) | UI 层依赖管理 |
 | Git | 2.20+ | 版本控制 |
 
+**移动构建工具链（Tauri mobile，Android 臂；构建环境依赖，非仓库依赖）**——Phase 6 T 6.0 治理登记（2026-12-21），出处 [Tauri v2 官方 prerequisites](https://v2.tauri.app/start/prerequisites/)（阶段包【观察】采信；组件要求以官方文档为准，下表基线为本仓库登记口径）：
+
+| 组件 | 基线 | 用途 | Windows 开发机实证状态（2026-12-21） |
+|------|------|------|------|
+| JDK | 21（LTS） | Android Gradle 构建 | ✅ 已装：`JAVA_HOME=D:\DevOps\HUAWEI\jdk-21.0.6`（`java -version` 实测 21.0.6 LTS） |
+| Android SDK | `ANDROID_HOME` 指向 SDK 根 | Android 构建 / 模拟器 | ✅ 已装：`D:\DevOps\IDE\Android\Sdk`——platform-tools、emulator、platforms（android-36、android-36.1）、build-tools（36.1.0、37.0.0）、system-images 齐备 |
+| Android NDK（Side by side） | 按官方 prerequisites 要求（装后设 `NDK_HOME`） | Rust Android target 交叉链接 | ❌ 待装（`$ANDROID_HOME/ndk` 目录不存在） |
+| rustup Android targets | `aarch64-linux-android` / `armv7-linux-androideabi` / `i686-linux-android` / `x86_64-linux-android` 四 target | Rust 交叉编译 | ❌ 待装（当前仅 `x86_64-pc-windows-gnu`） |
+
+> 定位说明：上述组件是**构建环境依赖**（开发机/CI 侧），不是仓库依赖——不进 Cargo.lock / pnpm-lock.yaml 治理面（Gradle 侧 `gen/android` 的治理范围扩展见 [dependency-governance.md](../explanation/dependency-governance.md) §八 R13 裁决）。`./scripts/check.sh` 九步桌面语义不变，移动构建步骤（`tauri android init/dev/build`）独立登记于 Phase 6 发布阶梯移动扩展裁决（T 6.5，未开工不预设）。iOS 臂（Xcode / Cocoapods / rustup 三 iOS target）硬依赖 macOS，本 Windows 开发机不适用——6b 开工时按官方 prerequisites 补登记。
+
 ### 初始化
 
 ```bash

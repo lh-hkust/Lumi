@@ -4,7 +4,7 @@
 
 依赖治理回答一个问题：**本仓库的依赖现在健康吗？不健康时按什么规则升、升到什么线、怎么验证？**（健康的三条腿：过时/EOL 状态[§一 三源]、必要且最小[§六]、无已知高危洞[§七]。）规则固化自 CHANGELOG 的 DEP-B 先例（npm 区间内升级 / ESLint v10 deprecated 消警 / cargo MSRV 内升级 / 基线 lint 债务——见 [CHANGELOG.md](../../CHANGELOG.md) 的 DEP-B 条目），供任何 AI Agent（或人类）只读本文即可自主执行完整的依赖健康分析与升级决策，无需口头知识。
 
-前置依赖与工具链基线（Rust / Node / pnpm 版本）见 [contributing.zh-CN.md](../contributing/contributing.zh-CN.md) 前置依赖表。仓库红线（纯 Rust 无 Python、逐文件暂存、禁 `git add .`）见 [AGENTS.md](../../AGENTS.md)。
+前置依赖与工具链基线（Rust / Node / pnpm 版本；移动构建工具链基线——Android 臂，§八 R13 裁决的配套登记）见 [contributing.zh-CN.md](../contributing/contributing.zh-CN.md) 前置依赖表。仓库红线（纯 Rust 无 Python、逐文件暂存、禁 `git add .`）见 [AGENTS.md](../../AGENTS.md)。
 
 ## 一、三源检测手段
 
@@ -316,6 +316,22 @@ cargo audit **重试成功**（0.21.2 工具损坏已随 0.22.1 消解；advisor
 
 **闭环（T D.9，2026-12-18）**：同六条 advisory 在 `zip 9.9.0` 下全部消失，`cargo audit --no-fetch` 退出码 0、扫描 644 个依赖、允许警告 7 条（全为 unmaintained，无 high/critical）；`pnpm audit` 仍零漏洞。前后对比如 §7.3 末条，原始输出见证据目录的 `audit-before.txt` / `audit-after.txt`。
 
+## 八、Gradle 侧（gen/android）依赖治理范围扩展（R13 裁决登记）
+
+> 登记于 Phase 6 T 6.0（2026-12-21，多端实现治理前置任务，仓库外档案库 `phases/design/phase-6-rulings.md` §八）。**R13 是 Phase 6 阶段包（phase-6-multi-device.md §七 风险表 / §六 待决策）的编号，不是本规范 §二 R1–R4 升级决策分级的新梯级**——R1–R4 分级仅约束 cargo / npm 侧（lock + manifest 权威面），本节把治理边界扩展到第三包管理器（Gradle）。
+
+**背景**：Tauri mobile（Android 臂）经 `tauri android init` 生成 `src-tauri/gen/android` Gradle 工程，其依赖（Gradle 插件 / AGP / Kotlin 标准库 / androidx 系等）**不在 Cargo.lock / pnpm-lock.yaml 治理范围内**——§一 三源检测与 §二 R1–R4 均触及不到，构成治理盲区（R13 登记的原始风险；`gen/android` 机制【观察】，CLI 子命令【推断，T 6.2 首跑核对】）。
+
+**裁决内容**：
+
+1. **治理范围扩展**：`gen/android` 的 Gradle 侧依赖纳入本规范治理范围（登记 / 验证 / 证据三件套），但**不并入 R1–R4 梯级**——Gradle 侧无「lock 与 manifest 同提交」的等价物（Tauri 生成模板的默认 pins 或 `gradle/libs.versions.toml` 版本目录即基线），版本变更按「新基线登记 + 全链验证」处理，不套用 R 级触发条件。
+2. **版本钉住**：以 Tauri 生成工程时的模板默认版本为基线钉住；任何版本变更（AGP / Kotlin / androidx 系 / Gradle 发行版）须逐项登记（组件名 / 前后版本 / 动机 / 出处），与 §4.1 证据表同构。
+3. **验证策略**：每次 Gradle 侧依赖变更的验证面 = 移动构建链（android build 等价命令）成功 + **桌面 `./scripts/check.sh` 9/9 不降面**（Gradle 面变更不得影响桌面编译面——cfg 门隔离下的回归基线）。
+4. **证据表登记**：§4.1 依赖治理证据表新增 Gradle 行（动作 / 组件 / 前后版本 / 验证方式 / 结果）；无变更的巡检轮登记「Gradle 面：无变更（生成模板基线未动）」。
+5. **零 Gradle 依赖基线（多窗口默认不启用）**：Phase 6 裁决多窗口（Android Activity Embedding / iPad UIScene）**默认不启用**（阶段包 D9 默认值采纳）——`androidx.window` 等多窗口依赖**不进门**；gen/android 生成时的固有依赖之外，任何新增 Gradle 依赖（如 MediaStore 导出、前台服务等场景触发）须先走 §6.1 三级选型的等价评估 + D1「自定义原生代码最小化」裁决（每处设计评审 + 红线合规论证）。
+
+**首跑状态**：本节为**预登记**（T 6.0 治理前置）——`tauri android init` 尚未执行（NDK 与 rustup Android targets 待装，见 contributing 前置依赖表移动工具链基线），gen/android 工程生成时（T 6.2）以生成模板实际版本回填基线行，届时证据表首跑登记。同构适用 gen/apple（iOS 臂，6b 开工时）。
+
 ---
 
-本规范的先例与证据链：[CHANGELOG.md](../../CHANGELOG.md) DEP-B 四条（npm 区间内升级 / ESLint v10 deprecated 消警 / cargo MSRV 内升级 / 基线 lint 债务）与「Dependency-governance first inspection, R1 refresh」巡检条目（零增删包口径双先例与 .npmrc 代理通道事实的出处）；工具与流程红线：[AGENTS.md](../../AGENTS.md)；前置环境：[contributing.zh-CN.md](../contributing/contributing.zh-CN.md) 前置依赖表；§六/§七 首跑证据：phases/evidence/docs-governance/dep-governance-v2/（minimal-deps-audit.md / vuln-round.txt）。
+本规范的先例与证据链：[CHANGELOG.md](../../CHANGELOG.md) DEP-B 四条（npm 区间内升级 / ESLint v10 deprecated 消警 / cargo MSRV 内升级 / 基线 lint 债务）与「Dependency-governance first inspection, R1 refresh」巡检条目（零增删包口径双先例与 .npmrc 代理通道事实的出处）；工具与流程红线：[AGENTS.md](../../AGENTS.md)；前置环境：[contributing.zh-CN.md](../contributing/contributing.zh-CN.md) 前置依赖表（含移动构建工具链基线）；§六/§七 首跑证据：phases/evidence/docs-governance/dep-governance-v2/（minimal-deps-audit.md / vuln-round.txt）；§八 R13 裁决登记：Phase 6 T 6.0（仓库外档案库 phases/design/phase-6-rulings.md，2026-12-21 预登记）。
