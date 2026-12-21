@@ -544,7 +544,10 @@ git add -A
 
 ### 组件测试与敌意数据样本（必选）
 
-- **组件测试必选**：新增页面或修改渲染路径的 PR 必须包含组件测试（`*.test.tsx`，SSR `renderToString` 范式——vitest 默认 node 环境，未安装 jsdom），覆盖至少一个正常态渲染和**一个敌意数据态**（缺字段 DTO / 失败响应 / 空 profile 不白屏）。交互路径以纯控制器表驱动测试 + 浏览器真 DOM 截图弥补；jsdom 引入列为未来依赖治理项（零新依赖红线下本阶段不补装，DR-1）。
+- **组件测试必选**：新增页面或修改渲染路径的 PR 必须包含组件测试（`*.test.tsx`），覆盖至少一个正常态渲染和**一个敌意数据态**（缺字段 DTO / 失败响应 / 空 profile 不白屏）。自 M7 T7.1 起两种范式并存互补（DR-1 闭环）：
+  - **SSR 渲染契约**：`renderToString` 范式（vitest 默认 `node` 环境），断言渲染串里的 `data-*` 钩子与文案——快、无 DOM，守静态渲染面与敌意草稿的回退。
+  - **jsdom 真 DOM 交互**：文件头加 `// @vitest-environment jsdom` 注释按文件切换到 jsdom 环境（`jsdom` 与 `@testing-library/react` / `@testing-library/dom` 均为 **devDependency**，经 [依赖治理](../explanation/dependency-governance.md) §6 选型引入（R3 级验证纪律），MIT 许可，零运行时依赖），用 `render` / `fireEvent` 驱动真实事件——滑块拖动、导入/导出点击、保存、敌意导入 alert 渲染、键盘 focus 挂载动作层（PB-4）等交互路径与 hostile 态。jsdom 不提供 `window.matchMedia`，该类测试在 `beforeAll` 自行 polyfill；默认环境仍是 `node`，既有 SSR 套件不受影响。
+  - 交互路径另以纯控制器表驱动测试 + 浏览器真 DOM 截图佐证。jsdom 交互测试与 SSR 契约**互补而非替换**：SSR 守渲染串契约，jsdom 守 `renderToString` 触不到的真实事件与文档应用（`<html>` 的 `data-theme` / `.dark` / 内联调色板 / `data-reduced-motion`）。
 - **敌意样本纳入必选**：敌意数据样本（缺字段 JSON、serde 枚举漂移 payload、空 profile）须与 fixture 种子态分开管理，命名前缀 `hostile-`，放在 `src-tauri/tests/fixtures/` 下。fixture 种子态（happy path）不计入组件测试覆盖证据。
 - **无组件测试 = 未完成**：PR 缺少 `*.test.tsx` 时视为未完成，审查者直接 Request Changes。
 

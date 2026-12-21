@@ -47,6 +47,14 @@ export default defineConfig({
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
   },
   test: {
+    // Two complementary environments (M7 T7.1, DR-1 closure). The default
+    // stays `node`: the SSR `renderToString` smoke suite + the controller
+    // table tests run there unchanged. Real-DOM interaction tests opt into
+    // jsdom per file with a `// @vitest-environment jsdom` docblock (jsdom is
+    // a devDependency); no global environment switch, so the SSR lane is
+    // never disturbed. jsdom ships no `window.matchMedia`, so those files
+    // polyfill it in `beforeAll` (the theme provider's OS-follow effect).
+    //
     // Parallel git worktrees (`.worktrees/<task>/`) are full checkouts with
     // their own `node_modules`; their test files reach this root's run only
     // by accident — the `@` alias resolves against THIS checkout, so they
