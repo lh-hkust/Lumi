@@ -345,8 +345,26 @@ await waitFor(
   "the logs section",
   "document.querySelector('[data-settings-section=logs]') !== null",
 );
+// The hostile state: an out-of-range retention value. Two waits make
+// the capture deterministic (the cross-review's race finding): the
+// field loads its persisted value asynchronously (the mount effect's
+// IPC read — a late answer would overwrite a hostile input set too
+// early, which is how the wide lane caught the default-30 paint), and
+// the validation state (aria-invalid + the destructive message) lands
+// with React's re-render after the native input event — never with a
+// fixed sleep.
+await waitFor(
+  "the retention field's loaded value",
+  '(() => { const input = document.querySelector("#settings-retention-days");' +
+    ' return input !== null && input.value !== ""; })()',
+  8000,
+);
 await setInputValue("#settings-retention-days", "0");
-await sleep(300);
+await waitFor(
+  "the invalid retention state",
+  "document.querySelector('#settings-retention-days[aria-invalid=\"true\"]') !== null",
+  8000,
+);
 await capture("settings", "hostile");
 
 // ---------------------------------------------------------------------------
