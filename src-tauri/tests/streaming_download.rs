@@ -84,6 +84,19 @@ async fn interrupted_download_resumes_with_range() {
     );
     let kept = part_len(&target);
     assert!(kept > 0 && kept <= 300_000, "partial bytes kept: {kept}");
+    // LED-004: the failure must not return before every received byte
+    // is on disk. A `tokio::fs::File` write resolves at
+    // blocking-pool hand-off, not at syscall completion — under load
+    // the 37856-byte tail was still in flight here, the `.part` read
+    // one full chunk short (262144 vs 300000 received), and the
+    // retry, probing after the detached pool task landed the tail,
+    // resumed at an offset this test had never observed. The
+    // interrupted path now settles its writes before returning, so
+    // the on-disk prefix is final at this point, deterministically.
+    assert_eq!(
+        kept, 300_000,
+        "every received byte is on disk the moment the call returns"
+    );
     assert!(!target.path.exists(), "no target file after failure");
 
     // Retry: the same URL, and the request must carry

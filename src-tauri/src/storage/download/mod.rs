@@ -72,7 +72,11 @@
 //! abandon the candidate for the next one (see [`floor`] for the
 //! false-kill protections). Per-candidate failures switch to the next
 //! candidate; exhaustion is terminal and keeps the `.part` in place so
-//! a later retry resumes where the bytes stopped.
+//! a later retry resumes where the bytes stopped. Every return path
+//! settles the `.part` first — a `tokio::fs::File` write resolves at
+//! blocking-pool hand-off, not when the syscall lands (LED-004) — so
+//! the prefix a retry's `Range` resumes from is final on disk the
+//! moment the call returns.
 //!
 //! # Progress (FB-01)
 //!
@@ -558,10 +562,14 @@ impl StreamingDownloader {
                 let absolute = attempt_base + received;
                 if absolute > total {
                     if Some(total) == expected {
-                        return AttemptOutcome::Terminal(DownloadError::SizeMismatch {
-                            expected: total,
-                            actual: absolute,
-                        });
+                        return terminal_settled(
+                            part,
+                            DownloadError::SizeMismatch {
+                                expected: total,
+                                actual: absolute,
+                            },
+                        )
+                        .await;
                     }
                     if let Err(err) = truncate(part, attempt_base).await {
                         return AttemptOutcome::Terminal(err);
@@ -578,9 +586,12 @@ impl StreamingDownloader {
             }
         }
 
-        // Clean end of stream: flush the buffered tail, then verify
+        // Clean end of stream: drain the buffered tail, then verify
         // the completed size before anything is renamed into place.
-        if let Err(source) = part.flush_tail().await {
+        // (Completion is settled below where outcomes diverge: the
+        // failure returns settle via the flush barrier, the success
+        // path via `sync_and_close`'s `sync_all`.)
+        if let Err(source) = part.drain_tail().await {
             return AttemptOutcome::Terminal(DownloadError::Io {
                 stage: IoStage::WritePart,
                 source,
@@ -592,18 +603,26 @@ impl StreamingDownloader {
                 if Some(total) == expected {
                     // The resource itself disagrees with the caller —
                     // no candidate can change its size.
-                    return AttemptOutcome::Terminal(DownloadError::SizeMismatch {
-                        expected: total,
-                        actual: final_len,
-                    });
+                    return terminal_settled(
+                        part,
+                        DownloadError::SizeMismatch {
+                            expected: total,
+                            actual: final_len,
+                        },
+                    )
+                    .await;
                 }
                 // The node's stream ended short of its own advertised
                 // total: keep the received prefix and let the next
                 // candidate fetch the rest via Range.
-                return AttemptOutcome::Failed(CandidateFailureKind::Truncated {
-                    received: final_len,
-                    advertised_total: total,
-                });
+                return failed_with_flush(
+                    part,
+                    CandidateFailureKind::Truncated {
+                        received: final_len,
+                        advertised_total: total,
+                    },
+                )
+                .await;
             }
         }
 
@@ -626,10 +645,10 @@ enum AttemptOutcome {
     Terminal(DownloadError),
 }
 
-/// Flushes the failed candidate's buffered tail (its received prefix
-/// stays durable for the next candidate's Range resume), then reports
-/// the failure. A flush that itself fails is the more actionable
-/// terminal error.
+/// Settles the failed candidate's prefix (drains the buffered tail
+/// and waits for it to land, so every received byte is on disk for
+/// the next candidate's `Range` resume), then reports the failure. A
+/// flush that itself fails is the more actionable terminal error.
 async fn failed_with_flush(part: &mut PartState, kind: CandidateFailureKind) -> AttemptOutcome {
     if let Err(source) = part.flush_tail().await {
         return AttemptOutcome::Terminal(DownloadError::Io {
@@ -638,6 +657,21 @@ async fn failed_with_flush(part: &mut PartState, kind: CandidateFailureKind) -> 
         });
     }
     AttemptOutcome::Failed(kind)
+}
+
+/// Settles the `.part` before a terminal error propagates: the file
+/// stays on disk for a later retry, and its prefix must be final when
+/// the caller observes the failure — the same guarantee
+/// [`failed_with_flush`] gives switchable failures (LED-004). A
+/// flush that itself fails is the more actionable terminal error.
+async fn terminal_settled(part: &mut PartState, err: DownloadError) -> AttemptOutcome {
+    match part.flush_tail().await {
+        Ok(()) => AttemptOutcome::Terminal(err),
+        Err(source) => AttemptOutcome::Terminal(DownloadError::Io {
+            stage: IoStage::WritePart,
+            source,
+        }),
+    }
 }
 
 /// Completes a finished transfer: sync, atomic rename, and the final
@@ -789,7 +823,11 @@ struct PartState {
     chunk_size: usize,
     /// Durable prefix length on disk — flushed bytes only; the
     /// writer's buffered tail is deliberately excluded so it matches
-    /// what a later Range resume would actually see.
+    /// what a later Range resume would actually see. A drained write
+    /// may briefly still be in flight (a tokio `File` write resolves
+    /// at blocking-pool hand-off, not at syscall completion);
+    /// [`Self::flush_tail`] is the barrier that makes this length
+    /// final on disk before anyone observes it.
     len: u64,
     /// Length of the file when the current writer was opened — the
     /// stats count from zero, so `len = open_base + stats.bytes`.
@@ -834,10 +872,36 @@ impl PartState {
         Ok(())
     }
 
-    /// Writes the buffered tail out so the durable prefix matches
-    /// everything received. Called when a candidate fails (its prefix
-    /// must survive for the next candidate) and before verification.
+    /// Writes the buffered tail out AND waits for it to land on disk,
+    /// so the durable prefix matches everything received by the time
+    /// the caller observes the outcome. Called when a candidate fails
+    /// (its prefix must survive, settled, for the next candidate)
+    /// and before terminal size verdicts.
+    ///
+    /// The sync is not polish: a `tokio::fs::File` write resolves at
+    /// blocking-pool hand-off, not at syscall completion, so a
+    /// drained tail alone could still be in flight when the call
+    /// returns. Under load that window widens enough for observers
+    /// to read a stale prefix — LED-004 caught exactly this: the
+    /// `.part` read one full 256KB chunk short (262144 on disk vs
+    /// 300000 received) and the retry, probing after the tail
+    /// landed, resumed at an offset no observer had seen.
+    /// `ChunkedWriter::sync_data` first waits for the in-flight
+    /// write; when this returns, the prefix on disk is final.
     async fn flush_tail(&mut self) -> std::io::Result<()> {
+        self.drain_tail().await?;
+        if let Some(writer) = self.writer.as_mut() {
+            writer.sync_data().await?;
+        }
+        Ok(())
+    }
+
+    /// Drains the writer's buffered tail into a queued write and
+    /// refreshes the durable-prefix bookkeeping. The write may still
+    /// be in flight when this returns — completion is
+    /// [`Self::flush_tail`]'s barrier; the success path settles via
+    /// [`Self::sync_and_close`]'s `sync_all`.
+    async fn drain_tail(&mut self) -> std::io::Result<()> {
         if let Some(writer) = self.writer.as_mut() {
             writer.flush_partial().await?;
             self.len = self.open_base + writer.stats.bytes_written;
@@ -849,6 +913,13 @@ impl PartState {
     /// misbehaving candidate's appended bytes, or a stale-prefix
     /// reset) and continues appends from there.
     async fn truncate_to(&mut self, len: u64) -> std::io::Result<()> {
+        // Settle any in-flight write before resizing: closing the
+        // writer detaches its handle, and a write still on the pool
+        // could land past the new, shorter length — silently undoing
+        // the rollback (the same LED-004 hand-off window).
+        if let Some(writer) = self.writer.as_mut() {
+            writer.sync_data().await?;
+        }
         self.close_writer();
         let file = OpenOptions::new()
             .write(true)
@@ -876,7 +947,10 @@ impl PartState {
             // empty create when it does not.
             self.ensure_open().await?;
         }
-        self.flush_tail().await?;
+        // Drain only — the `sync_all` below is this path's completion
+        // barrier (it waits for the in-flight write first), so no
+        // second flush is needed here.
+        self.drain_tail().await?;
         if let Some(writer) = self.writer.take() {
             let stats = writer.stats;
             let file = writer.into_inner();
@@ -1109,5 +1183,55 @@ mod tests {
             .await
             .expect_err("zero chunk size must fail");
         assert!(matches!(err, DownloadError::InvalidConfig { .. }));
+    }
+
+    #[tokio::test]
+    async fn part_state_flush_tail_lands_the_prefix_before_returning() {
+        // LED-004: a `tokio::fs::File` write resolves at
+        // blocking-pool hand-off, not when the syscall lands, so a
+        // drained tail can still be in flight. `flush_tail` is the
+        // barrier — the path metadata must show every received byte
+        // the moment it returns.
+        let target = std::env::temp_dir().join(format!(
+            "lumicatch-t15-led004-flush-{}.bin",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&target);
+        let mut part = PartState::new(target.clone(), 256 * 1024, 0);
+        // One full chunk (queued mid-"stream") plus a tail that only
+        // the flush drains — the exact shape of the field failure.
+        part.write(&[7u8; 262_144]).await.expect("write full chunk");
+        part.write(&[7u8; 37_856]).await.expect("buffer the tail");
+        part.flush_tail()
+            .await
+            .expect("flush_tail settles the prefix");
+        assert_eq!(
+            std::fs::metadata(&target).expect("part exists").len(),
+            300_000,
+            "the received prefix is on disk when flush_tail returns"
+        );
+        let _ = std::fs::remove_file(&target);
+    }
+
+    #[tokio::test]
+    async fn part_state_truncate_settles_inflight_writes_first() {
+        // LED-004 rollback class: a full-chunk write can still be in
+        // flight when the rollback truncates through a fresh handle;
+        // settling first is what keeps set_len's result final.
+        let target = std::env::temp_dir().join(format!(
+            "lumicatch-t15-led004-truncate-{}.bin",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&target);
+        let mut part = PartState::new(target.clone(), 256 * 1024, 0);
+        part.write(&[9u8; 262_144]).await.expect("write full chunk");
+        part.write(&[9u8; 1]).await.expect("buffer a byte");
+        part.truncate_to(0).await.expect("rollback to zero");
+        assert_eq!(
+            std::fs::metadata(&target).expect("part exists").len(),
+            0,
+            "the truncation is final when truncate_to returns"
+        );
+        let _ = std::fs::remove_file(&target);
     }
 }

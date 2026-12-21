@@ -15,6 +15,13 @@
 //! The buffer only ever holds a *tail* of the stream (< `chunk_size`
 //! plus the current network chunk), so memory per download stays
 //! bounded no matter the transfer size.
+//!
+//! One caveat drives the completion API below: a `tokio::fs::File`
+//! write resolves when the blocking pool *takes* the buffer, not
+//! when the write syscall lands on disk. Downstream state that must
+//! be observable the moment a call returns (the `.part` prefix a
+//! retry's `Range` resumes from) therefore needs the production-sink
+//! `sync_data` barrier after the buffered tail is drained (LED-004).
 
 use std::io;
 use std::mem;
@@ -103,6 +110,25 @@ impl<W: AsyncWrite + Unpin> ChunkedWriter<W> {
         self.stats.max_write_size = self.stats.max_write_size.max(data.len() as u64);
         self.stats.bytes_written += data.len() as u64;
         self.inner.write_all(data).await
+    }
+}
+
+impl ChunkedWriter<tokio::fs::File> {
+    /// Completion barrier for the production sink (LED-004).
+    ///
+    /// `tokio::fs::File` resolves a `write`/`write_all` when the
+    /// blocking pool *takes* the buffer — the syscall happens later,
+    /// and under load the gap widens from microseconds to
+    /// milliseconds. A candidate failure that returned inside that
+    /// gap left the `.part` one full chunk short on disk (262144
+    /// observed vs 300000 received in the field): the detached pool
+    /// task landed the tail afterwards, so any observer (and the
+    /// retry's own `Range` basis) read a prefix that then changed.
+    /// `sync_data` first waits for the in-flight write to complete,
+    /// then flushes the data — when it returns, everything this
+    /// writer wrote is on disk.
+    pub(crate) async fn sync_data(&mut self) -> io::Result<()> {
+        self.inner.sync_data().await
     }
 }
 
