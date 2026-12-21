@@ -201,13 +201,44 @@ async fn slow_node_abandoned_within_floor_switches_candidate() {
     assert!(!target.part().exists());
 }
 
+/// The slow nodes' trickle cadence in [`all_candidates_slow_fails_terminally`]:
+/// 2KB every 250ms, i.e. 8KB/s — squarely below the 20KB/s floor.
+const SLOW_NODE_INTERVAL: Duration = Duration::from_millis(250);
+
+/// Read-gap budget for [`all_candidates_slow_fails_terminally`]'s downloader
+/// (LED-005).
+///
+/// Every `response.chunk()` wait against a trickle node spans one
+/// [`SLOW_NODE_INTERVAL`] (250ms). The suite default read-gap budget
+/// (300ms) left a 50ms margin, and that margin has to absorb the trickle
+/// server task's *scheduling* delay, not just timer jitter: the mock
+/// server runs on the test's own single-threaded runtime, and when the
+/// host starves that thread past both timers at once the downloader can
+/// be polled first, find no bytes yet and read its delay as elapsed —
+/// the trickle write has not happened. The watchdog's `ReadGapTimeout`
+/// then reached the `floor verdict per slow candidate` assertion instead
+/// of `ThroughputFloor` (1 round in 25 under the LED-004 load loop: a
+/// parallel cargo build plus back-to-back relink).
+///
+/// 1000ms = the floor window and 4× the trickle interval. It guards
+/// against timer drift under extreme host load and does **not** change
+/// the verdict semantics: the floor still trips on the first arrival at
+/// or past the 1s window (~1s per slow candidate, exactly as before)
+/// and the assertion below is untouched. The watchdog can now only be
+/// reached when the runtime is starved for ≥750ms in one go (an
+/// observed read gap of a full second or more); this test has no node
+/// that goes silent that long, so under real load the verdict stays a
+/// floor verdict — but under extreme starvation that is probabilistic,
+/// not impossible. The drift margin grows from 50ms to 750ms.
+const SLOW_NODE_READ_GAP_MS: u64 = 1_000;
+
 #[tokio::test]
 async fn all_candidates_slow_fails_terminally() {
     let body = body(300_000);
     let trickle = || Behavior::Trickle {
         body: std::sync::Arc::new(body.clone()),
         burst: 2 * 1024,
-        interval: Duration::from_millis(250),
+        interval: SLOW_NODE_INTERVAL,
     };
     let (server, target) = fixture(
         vec![
@@ -224,7 +255,7 @@ async fn all_candidates_slow_fails_terminally() {
     )
     .await;
 
-    let err = downloader()
+    let err = common::test_downloader(300, SLOW_NODE_READ_GAP_MS, |_| {})
         .download(
             DownloadRequest {
                 candidates: vec![server.url("/slow-a"), server.url("/slow-b")],
