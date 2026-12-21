@@ -242,15 +242,30 @@ serde = { version = "~1", features = ["derive"] }
 # INV-ACC-02: every account record is independently encrypted with a key
 # derived (HKDF-SHA256) from a per-install master key stored in the OS
 # credential vault — Windows Credential Manager via the keyring crate.
-#   - keyring ~3.6: the old MSRV reason (4.x needs 1.88, above the
-#     1.77.2 floor) is cleared by the 1.89 floor and again by 1.98, but a
-#     major bump stays its own dedicated task — pinned until then;
-#     "windows-native" turns on the
-#     Windows Credential Manager store (M1's target platform — other
-#     platforms add their own native feature later).
+#   - keyring ~4.2 (T D.10 — the major bump's own task): v4 splits the
+#     crate into `keyring-core` (the Entry API) plus one store package
+#     per platform, and its `v1` feature is the v1-compatible facade
+#     over them — `v1` is also what installs the platform store, so on
+#     Windows the vault is `windows-native-keyring-store` (Windows
+#     Credential Manager; the retired 3.x feature name was
+#     "windows-native"). The Windows target name stays
+#     `{account}.{service}` in both lines, so an entry written by 3.x
+#     keeps resolving after the bump. `default-features = false` pins
+#     the facade alone: v4's other mode (`cli`) must stay unreachable
+#     even if upstream reshapes its defaults — what that mode adds is
+#     four more stores (android / linux-keyutils / dbus-secret-service /
+#     db-keystore) plus keyring-core's `sample` and apple's `protected`.
+#     (clap / rpassword / rprompt / fastrand / base64 / zeroize sit in
+#     keyring's dev-dependencies — examples only, never compiled for a
+#     dependent, so they are not the reason.)
+#     History: 3.x's pin cited 4.x's 1.88 MSRV against the old 1.77.2
+#     floor — that reason expired with the 1.89 and 1.98 floor lifts,
+#     and the bump then waited for its own task instead of riding an
+#     unrelated refresh (the satisfied-condition-does-not-move-a-pin
+#     precedent).
 #   - aes-gcm / hkdf / sha2 (RustCrypto, MSRV ≤1.65): AES-256-GCM
 #     sealing per account record + HKDF-SHA256 per-record key derivation.
-keyring = { version = "~3.6", features = ["windows-native"] }
+keyring = { version = "~4.2", default-features = false, features = ["v1"] }
 aes-gcm = "~0.10"
 hkdf = "~0.12"
 sha2 = "~0.10"

@@ -20,9 +20,10 @@
 //! platforms' vaults behind one injectable trait:
 //!
 //! * production — [`KeyringKeyProvider`] over the `keyring` crate
-//!   (Windows Credential Manager via the crate's `windows-native`
-//!   feature; macOS Keychain and Linux Secret Service are the crate's
-//!   sibling native features, added with their platform tasks);
+//!   (Windows Credential Manager: the crate's `v1` facade installs the
+//!   `windows-native-keyring-store` store; macOS Keychain and Linux
+//!   Secret Service are the sibling stores that same `v1` feature
+//!   names, wired up with their platform tasks);
 //! * tests — [`StaticKeyProvider`], the fixed-key mock (and the
 //!   platform-difference injection: two providers returning different
 //!   keys prove cross-key opens fail — the "平台差异注入" test).
@@ -87,10 +88,10 @@ pub trait KeyProvider: Send + Sync {
 
 /// The production provider: the master key lives in the OS credential
 /// vault under a fixed service/account pair — Windows Credential
-/// Manager via the `keyring` crate's `windows-native` feature (the
-/// sibling native features cover macOS Keychain / Linux Secret
-/// Service; see the module docs for the Linux degradation
-/// placeholder).
+/// Manager, reached through the `keyring` crate's `v1` facade and the
+/// `windows-native-keyring-store` store it installs (the sibling
+/// stores cover macOS Keychain / Linux Secret Service; see the module
+/// docs for the Linux degradation placeholder).
 ///
 /// The stored value is 32 random bytes; the vault entry itself carries
 /// no cookie material (only the key *encrypting* it), and the cookie

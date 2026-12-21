@@ -111,9 +111,10 @@ warning: not updating lockfile due to dry run
 | single-instance 锁定 | `src-tauri/Cargo.toml` | **已跨线（T D.9）**：原锁定线是 2.5 线的「rustc 1.90」门槛，1.98 地板使其到期；2.5.5 要求 `tauri ^2.12`，与 tauri 跨线互为前提，故两条线同轮移动 | ~2.5 → 2.5.5 |
 | updater 锁定（zip 传递线） | `src-tauri/Cargo.toml` | **已跨线（T D.9，LED-003 修复线）**：`tauri-plugin-updater ~2.14` → 2.14.1 依赖 `zip ^9`，取代 2.12.0 的 `zip = "4"`；六洞（1 critical + 2 high）随之清零，见 §7.3/§7.4 | ~2.14 → 2.14.1（zip 9.9.0） |
 | rusqlite 锁定 | `src-tauri/Cargo.toml` | 旧边界 0.41 抬 MSRV 越过 1.87 基线；1.89 地板下 MSRV 感知解析器接受 0.43.0（全链验证过），锁定解除 | 0.43 → 0.43.0 |
+| keyring major（4.x 专项） | `src-tauri/Cargo.toml` | **已完成（T D.10）**：`~3.6` → `~4.2`，即历次登记「4.x major 另立专项」的落地。4.x 把 crate 拆成 `keyring-core ^1` + 各平台 store 包，`windows-native` 特性名退役；`default-features = false, features = ["v1"]` 只留 v1 兼容门面（`v1` 自己装平台 store，Windows 侧即 `windows-native-keyring-store` → 凭据管理器），`cli` 模式不可达。锁内随行 `keyring-core` / `windows-native-keyring-store`（Windows 编译），macOS/Linux 的 store 树（apple/zbus-secret-service → secret-service + RustCrypto 0.13 + num 系）**只入锁不参与 Windows 编译**——与 GTK/WebKitGTK 家族同形，供将来的平台任务直接改用 | ~4.2 → 4.2.0 |
 | 前端区间约束 | `package.json` 各 `semver` 区间 + `pnpm-lock.yaml` | 区间决定 R1（区内刷新）与 R3（跨区）的分界 | 见 package.json |
 
-补充：`Cargo.toml` 内每条 pin 都带注释理由（reqwest 的 no-provider 架构、rusqlite bundled、keyring 的 major 升级专项等）——动 pin 前先读注释，注释是决策记录的一部分。`Cargo.toml` 的 `rust-version` 是发布兼容下限与 cargo 解析的 MSRV 地板（1.89 / 1.98 两次工具链抬升时逐次随抬到 1.98.0——MSRV 感知解析按它收敛，只抬工具链不动它则解析面纹丝不动），实际工具链约束取 `rust-toolchain.toml` 的 1.98——两个数字作用不同，勿混。
+补充：`Cargo.toml` 内每条 pin 都带注释理由（reqwest 的 no-provider 架构、rusqlite bundled、keyring 的 4.x major 专项——已完成、注释保留为决策史，等）——动 pin 前先读注释，注释是决策记录的一部分。`Cargo.toml` 的 `rust-version` 是发布兼容下限与 cargo 解析的 MSRV 地板（1.89 / 1.98 两次工具链抬升时逐次随抬到 1.98.0——MSRV 感知解析按它收敛，只抬工具链不动它则解析面纹丝不动），实际工具链约束取 `rust-toolchain.toml` 的 1.98——两个数字作用不同，勿混。
 
 **tauri 构建器栈的 precise-hold 配方（历史记录，已随 T D.9 跨线日落）**：下面这段只作为决策史保留——`tauri ~2.13` 跨线已完成，构建器栈 2.8.0 / 2.11.0 现在就是 tauri 2.13.0 自身要求的线（`tauri-macros ~2.8.0` / `tauri-utils ~2.11.0`），裸 `cargo update` 不再需要回钉。跨线之前的情形是：cargo 侧的锁定刷新必须按下列顺序回钉，否则会选中按 tauri 2.13 的错误与配置面生成的 `tauri-macros` / `tauri-codegen` / `tauri-plugin` 2.8.0 + `tauri-utils` 2.11.0 线，那条线对当时 pin 住的 `tauri 2.11.6` 编译不过：
 
