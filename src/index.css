@@ -500,3 +500,48 @@ html[data-sidebar="collapsed"] .brand-row {
 [data-scrolling="true"] * {
   transition-duration: 0s !important;
 }
+
+/* ---------------------------------------------------------------------------
+   M7 T7.3 · Native vibrancy token block (vibrancy-design §4.4). The Rust
+   material machine writes html[data-vibrancy="native|css|opaque"]; only the
+   native state changes the paint stack:
+   - html/body turn transparent so the OS material (Win11 Mica / macOS
+     vibrancy) shows through the static chrome;
+   - the sidebar base drops to alpha (D-5 candidates: warm/stream 0.65,
+     night 0.6 — real-device tuned); the sheen gradient stays (D-5 retain);
+   - PB-2 HARD RULE: the content region paints its own opaque base. Night's
+     transparent content-card (the ambient-field lane above) MUST NOT reveal
+     the system material through the scroll area — under native vibrancy it
+     composites the ambient field over an opaque --background instead.
+   The css/opaque states keep the M6 tables byte-identical (the policy-
+   equivalence baseline); custom themes' inline tokens outrank this block,
+   so their authored opaque surfaces stay opaque (the material then shows
+   through the title bar only — a safe, documented lane).
+   Zero backdrop-filter anywhere (PB-1): the material is system-composited
+   behind the window, never sampling the app's own scroll content.
+--------------------------------------------------------------------------- */
+html[data-vibrancy="native"],
+html[data-vibrancy="native"] body {
+  background: transparent;
+}
+html[data-vibrancy="native"] {
+  --sidebar: oklch(0.97 0.012 78 / 0.65);
+}
+html[data-vibrancy="native"][data-theme="night"] {
+  --sidebar: oklch(0.2 0.02 265 / 0.6);
+}
+html[data-vibrancy="native"][data-theme="stream"] {
+  --sidebar: oklch(0.97 0.008 200 / 0.65);
+}
+html[data-vibrancy="native"] .content-card {
+  background: var(--card);
+}
+html[data-vibrancy="native"][data-theme="night"] .content-card {
+  background: var(--background);
+}
+/* The opaque state (reduced-transparency) drops the sheen exactly like the
+   media query below does — the attribute is the Rust machine's report, the
+   media query is the CSS-native channel; both land on the same paint. */
+html[data-vibrancy="opaque"] .app-sidebar {
+  background-image: none;
+}

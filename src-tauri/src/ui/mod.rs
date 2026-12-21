@@ -37,7 +37,9 @@
 //! (`get_activation_status` / `activate_with_code`) and the activation
 //! gate the work-creating commands consult (`activation`); T 4.8 adds
 //! the library cleanup pair (`remove_library_entries` /
-//! `delete_library_orphan` — `cleanup`).
+//! `delete_library_orphan` — `cleanup`); M7 T7.3 adds the native-vibrancy
+//! pair (`get_vibrancy_state` / `sync_vibrancy` — `vibrancy`, the
+//! three-state chrome material machine coordinating with `window_theme`).
 
 pub mod account;
 pub mod acquisition;
@@ -54,4 +56,5 @@ pub mod settings;
 pub mod tasks;
 pub mod tray;
 pub mod update;
+pub mod vibrancy;
 pub mod window_theme;

@@ -7,26 +7,34 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { listen } from "@tauri-apps/api/event";
 
 import {
+  applyVibrancyState,
   deleteCustomTheme as deleteCustomThemeModule,
   getCurrentTheme,
   getCustomThemes,
   getReduceMotionPreference,
   getThemeState,
+  getVibrancyPreference,
+  getVibrancyState,
   importCustomThemeJSON as importCustomThemeModule,
   refreshReduceMotion,
   refreshSystemTheme,
+  refreshVibrancy,
   resolveReduceMotion,
   saveCustomTheme as saveCustomThemeModule,
   setReduceMotion as setReduceMotionModule,
   setTheme as setThemeModule,
+  setVibrancyEnabled as setVibrancyEnabledModule,
   type CustomTheme,
   type PresetId,
   type ReduceMotionPreference,
   type ResolvedTheme,
   type ThemeImportResult,
   type ThemePreference,
+  type VibrancyState,
+  type VibrancyStateView,
 } from "@/theme";
 
 /**
@@ -63,12 +71,20 @@ interface ThemeContextValue {
   reduceMotionActive: boolean;
   /** Switches the reduced-motion preference: applies instantly, persists. */
   setReduceMotion: (preference: ReduceMotionPreference) => void;
+  /** The native-vibrancy toggle mirror (M7 T7.3, D-3 binary on/off). */
+  vibrancyEnabled: boolean;
+  /** The material state the Rust machine last reported (native/css/opaque). */
+  vibrancyState: VibrancyState;
+  /** Switches native vibrancy: applies through the sync, persists warn-only. */
+  setVibrancyEnabled: (enabled: boolean) => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 const SYSTEM_DARK_QUERY = "(prefers-color-scheme: dark)";
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+const REDUCED_TRANSPARENCY_QUERY = "(prefers-reduced-transparency: reduce)";
+const VIBRANCY_STATE_EVENT = "vibrancy_state_changed";
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<ThemePreference>(() => getCurrentTheme());
@@ -81,6 +97,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [reduceMotionActive, setReduceMotionActive] = useState<boolean>(() =>
     resolveReduceMotion(getReduceMotionPreference()),
   );
+  const [vibrancyEnabled, setVibrancyEnabledState] = useState<boolean>(
+    () => getVibrancyPreference() === "on",
+  );
+  const [vibrancyState, setVibrancyState] = useState<VibrancyState>(() => getVibrancyState());
 
   // Follow the OS while the preference is "system": the color channel
   // re-resolves warm/night, and realign once on entering system mode in
@@ -107,6 +127,38 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
   }, [reduceMotion]);
+
+  // M7 T7.3: the OS reduced-transparency channel outranks the user toggle
+  // (design §3) — a change re-syncs the material machine regardless of the
+  // theme preference. Boot already synced before the first frame; this
+  // effect only listens for later OS changes.
+  useEffect(() => {
+    const media = window.matchMedia(REDUCED_TRANSPARENCY_QUERY);
+    const onChange = () => {
+      void refreshVibrancy().then(() => setVibrancyState(getVibrancyState()));
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  // M7 T7.3: the Rust machine emits its state on every sync (and any future
+  // degradation lane); the document attribute and the React mirror follow.
+  useEffect(() => {
+    if (typeof window === "undefined" || !("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void listen<VibrancyStateView>(VIBRANCY_STATE_EVENT, (event) => {
+      applyVibrancyState(event.payload);
+      setVibrancyState(event.payload.state);
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
 
   const changeTheme = useCallback((next: ThemePreference) => {
     // The module writes the document synchronously — the React mirror
@@ -150,6 +202,15 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setReduceMotionActive(resolveReduceMotion(getReduceMotionPreference()));
   }, []);
 
+  const changeVibrancy = useCallback((enabled: boolean) => {
+    // The module applies through the Rust sync first, then persists
+    // warn-only; the mirrors follow the module's authoritative getters.
+    void setVibrancyEnabledModule(enabled).then(() => {
+      setVibrancyEnabledState(getVibrancyPreference() === "on");
+      setVibrancyState(getVibrancyState());
+    });
+  }, []);
+
   const value = useMemo<ThemeContextValue>(
     () => ({
       theme,
@@ -163,6 +224,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       reduceMotion,
       reduceMotionActive,
       setReduceMotion: changeReduceMotion,
+      vibrancyEnabled,
+      vibrancyState,
+      setVibrancyEnabled: changeVibrancy,
     }),
     [
       theme,
@@ -176,6 +240,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       reduceMotion,
       reduceMotionActive,
       changeReduceMotion,
+      vibrancyEnabled,
+      vibrancyState,
+      changeVibrancy,
     ],
   );
 

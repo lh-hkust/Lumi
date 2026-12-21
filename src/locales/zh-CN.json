@@ -166,7 +166,14 @@
       "motion_hint": "“跟随系统”尊重系统的减弱动态效果设置；“始终减少”立即静止所有过渡；“保留动效”则始终保留。",
       "motion_option_system": "跟随系统",
       "motion_option_on": "始终减少",
-      "motion_option_off": "保留动效"
+      "motion_option_off": "保留动效",
+      "vibrancy_title": "原生透明材质",
+      "vibrancy_description": "在支持的系统上（Windows 11 22H2 及以上 / macOS），侧栏与标题栏使用系统原生材质（Mica / vibrancy），透出桌面光影。关闭或不支持时，自动回到半透明 CSS 外观——收藏滚动区始终不透明，性能不受影响。",
+      "vibrancy_label": "原生 vibrancy 效果",
+      "vibrancy_hint": "关闭后立即回到 CSS 半透明外观；系统开启“减少透明”时自动降为不透明。",
+      "vibrancy_state_native": "当前：系统原生材质已生效。",
+      "vibrancy_state_css": "当前：CSS 半透明外观（系统不支持或已关闭原生效果）。",
+      "vibrancy_state_opaque": "当前：不透明外观（系统减少了透明效果）。"
     },
     "general": {
       "description": "语言与通用偏好，修改即时生效并持久化。",

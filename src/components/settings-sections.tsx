@@ -871,9 +871,36 @@ export function ReduceMotionField() {
 }
 
 /**
- * The appearance panel: three cards in the mockup's order — the built-in
- * theme grid, the custom-theme editor, and the motion preference. The
- * picker's edit action loads a saved definition into the editor.
+ * The native-vibrancy toggle (M7 T7.3, Lead D-3 binary on/off): the switch
+ * mirrors the preference; the hint line reports the material state the Rust
+ * machine actually landed on (native / css fallback / opaque), so a degraded
+ * lane is visible instead of silent.
+ */
+export function VibrancyField() {
+  const { t } = useTranslation();
+  const { vibrancyEnabled, setVibrancyEnabled, vibrancyState } = useTheme();
+  return (
+    <div className="flex flex-col gap-3">
+      <SwitchField
+        id="vibrancy-enabled"
+        label={t("settings.appearance.vibrancy_label")}
+        hint={t("settings.appearance.vibrancy_hint")}
+        checked={vibrancyEnabled}
+        disabled={false}
+        onCheckedChange={(checked) => setVibrancyEnabled(checked)}
+      />
+      <p className="text-xs text-muted-foreground" data-vibrancy-state={vibrancyState}>
+        {t(`settings.appearance.vibrancy_state_${vibrancyState}`)}
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The appearance panel: four cards — the built-in theme grid, the
+ * custom-theme editor, the motion preference, and the native-vibrancy
+ * toggle (M7 T7.3). The picker's edit action loads a saved definition into
+ * the editor.
  */
 export function AppearanceSections() {
   const { t } = useTranslation();
@@ -900,6 +927,13 @@ export function AppearanceSections() {
           {t("settings.appearance.motion_description")}
         </p>
         <ReduceMotionField />
+      </SectionCard>
+      <SectionCard section="appearance-vibrancy">
+        <h2 className="text-sm font-semibold">{t("settings.appearance.vibrancy_title")}</h2>
+        <p className="text-sm text-muted-foreground">
+          {t("settings.appearance.vibrancy_description")}
+        </p>
+        <VibrancyField />
       </SectionCard>
     </div>
   );

@@ -55,6 +55,14 @@ tauri-build = { version = "~2.8", features = [] }
 # `tray-icon` (T 0.4 / FR-SH-01) enables tauri::tray and tauri::menu; the
 # tray-icon and muda crates it pulls in were already resolved in the lock
 # (the mock runtime's test feature links muda on Windows — see build.rs).
+# `macos-private-api` joined with M7 T7.3: tauri.conf.json's macOSPrivateApi
+# (the native vibrancy lane's transparent WebView on macOS; the flag lives in
+# the base conf because the build script cross-checks it against this feature
+# on EVERY platform, while it only takes effect at runtime on macOS) requires
+# this feature. It only flips feature flags on tauri-runtime /
+# tauri-runtime-wry (both already in the lock); the private-API code itself is
+# macOS-cfg-gated, so the Windows compile surface is unchanged — zero new
+# crates.
 # Sibling pairing (crossed to 2.13, T D.9): the whole builder line moved
 # together and is now self-consistent — tauri 2.13.0 requires
 # `tauri-macros ~2.8.0` / `tauri-utils ~2.11.0`, with tauri-codegen 2.8.0 and
@@ -65,7 +73,7 @@ tauri-build = { version = "~2.8", features = [] }
 # fills). The plain `cargo update` R1 guard that used to force a precise-hold
 # back to 2.6.3 / 2.9.3 sunset with this cross-line — see
 # dependency-governance.md §1.3 for the hold recipe that is now history.
-tauri = { version = "~2.13", features = ["tray-icon"] }
+tauri = { version = "~2.13", features = ["tray-icon", "macos-private-api"] }
 
 # Single-instance lock (T 0.2 / FR-SH-13): a second launch focuses the
 # existing main window and exits the new process. Rust-only plugin — no npm
@@ -322,6 +330,37 @@ tauri-plugin-clipboard-manager = "~2.3"
 # J6-H1 root picker: native OS directory dialog (pure Rust).
 rfd = "~0.14"
 
+# M7 T7.3 native vibrancy (design: docs/explanation/vibrancy-design.md,
+# Lead-approved; governance ledger: phases/evidence/m7/t7.3/). R3-equivalent
+# full verification surface (new Rust direct dependency = selection action):
+#   - License Apache-2.0 OR MIT, dual-sourced (crates.io 0.8.1 version-level
+#     license field + the crate's SPDX source headers, Tauri Programme within
+#     The Commons Conservancy) — both permissive, compatible with this MIT
+#     repo. Publisher tauri-bot (the Tauri org's official release bot).
+#   - MSRV 1.77 <= this repo's 1.98.0 floor; edition 2021 matches. No R4
+#     trigger: the crate does NOT depend on tauri (its only cross-platform
+#     edge is raw-window-handle), so the tauri ~2.13 locked line is untouched.
+#   - Zero new transitive packages — verified at landing: tauri 2.13.0
+#     ALREADY depends on window-vibrancy =0.8.1 on both Windows and macOS
+#     (its own target-gated declarations), so 0.8.1 was in the lock and in
+#     the Windows compile surface before this pin. The lock diff is exactly
+#     two lines: the lumicatch->window-vibrancy and lumicatch->windows-version
+#     edges (windows-version 0.1.7 likewise pre-existed). All 8 normal edges
+#     of the crate hit locked versions (raw-window-handle 0.6.2, windows-sys
+#     0.61.2, windows-version 0.1.7, objc2 0.6.5 + the objc2 0.3.2 family —
+#     macOS-only compile, the keyring/GTK precedent). cargo metadata --locked
+#     passes; no feature flags exist on either declaration, so the feature
+#     union is unchanged too.
+#   - No feature flags exist (features: {}): platform narrowing is the
+#     crate's internal cfg(target_os) — the minimal surface already (§6.1).
+#   - Policy (Lead rulings D-1/D-2): Windows uses Mica ONLY on the official
+#     DWM backdrop path (build >= 22523, gated app-side via windows-version
+#     below); the crate's undocumented 21H2 lane and Win10 acrylic stay
+#     unreachable — unsupported lanes degrade to the M6 CSS chrome.
+#     macOS uses apply_vibrancy (Sidebar material). The minor is locked (~)
+#     per repo policy — upgrades go through a dedicated PR.
+window-vibrancy = "~0.8"
+
 [dev-dependencies]
 # Enables the tauri::test mock runtime, so both the single-instance focus
 # path (T 0.2) and the IPC commands (T 0.3) are unit-testable by direct
@@ -385,6 +424,20 @@ rustls = { version = "~0.23", default-features = false, features = ["ring"] }
 # 0.8.1. The minor is locked (~) per repo policy.
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "~0.8"
+
+# M7 T7.3 (D-2 policy gate): the app-side Windows build check that keeps
+# native Mica on the OFFICIAL DWM backdrop path only (build >= 22523).
+# window-vibrancy's apply_mica would otherwise fall back to the undocumented
+# DWMWA_MICA_EFFECT=1029 lane on Win11 21H2 (22000-22522) — the Lead ruling
+# excludes that lane (degrade to the M6 CSS chrome instead), so the app
+# pre-gates with the SAME version source the crate itself uses internally
+# (windows-version OsVersion::current), keeping one detection authority.
+# ZERO new crates: 0.1.7 is already in the lock (window-vibrancy's own
+# Windows edge); this direct pin only adds the lumicatch->windows-version
+# edge (the ring/reqwest direct-pin precedent). License MIT OR Apache-2.0
+# (the windows-rs team's crate); MSRV well below the 1.98 floor. Minor
+# locked (~) per repo policy.
+windows-version = "~0.1"
 
 # The non-Windows send path keeps the notification plugin (its desktop
 # channel reports no clicks there — T 4.2's finding; the plugin's Rust-side

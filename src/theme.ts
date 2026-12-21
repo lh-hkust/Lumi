@@ -61,8 +61,26 @@ export const REDUCE_MOTION_VALUES = ["system", "on", "off"] as const;
 export type ReduceMotionPreference = (typeof REDUCE_MOTION_VALUES)[number];
 export const DEFAULT_REDUCE_MOTION: ReduceMotionPreference = "system";
 
+/** Settings-table key holding the binary native-vibrancy preference (M7 T7.3, D-3). */
+export const VIBRANCY_SETTING_KEY = "ui.vibrancy";
+
+/** The native-vibrancy toggle values (Lead D-3: binary on/off, default on). */
+export const VIBRANCY_VALUES = ["on", "off"] as const;
+export type VibrancyPreference = (typeof VIBRANCY_VALUES)[number];
+export const DEFAULT_VIBRANCY: VibrancyPreference = "on";
+
+/** The three chrome-material states the Rust machine reports (vibrancy-design §3.2). */
+export type VibrancyState = "native" | "css" | "opaque";
+
+/** The IPC/event view of the vibrancy state (reason is a diagnostic code). */
+export interface VibrancyStateView {
+  state: VibrancyState;
+  reason: string | null;
+}
+
 const SYSTEM_DARK_QUERY = "(prefers-color-scheme: dark)";
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+const REDUCED_TRANSPARENCY_QUERY = "(prefers-reduced-transparency: reduce)";
 
 /** Custom ids are map keys and preference suffixes: keep them boring. */
 export function isValidCustomId(value: unknown): value is string {
@@ -973,12 +991,92 @@ export function applyReduceMotion(reduced: boolean): void {
 }
 
 // ---------------------------------------------------------------------------
+// Native vibrancy (M7 T7.3): the frontend half of the three-state machine
+// (docs/explanation/vibrancy-design.md §4). The Rust side owns the material
+// decision (capability gate + apply-and-fallback); this half mirrors the
+// preference, dispatches the sync at the theme pipeline's application points,
+// and writes html[data-vibrancy] so the token block follows the real state.
+// ---------------------------------------------------------------------------
+
+export function isVibrancyPreference(value: unknown): value is VibrancyPreference {
+  return typeof value === "string" && (VIBRANCY_VALUES as readonly string[]).includes(value);
+}
+
+/** The OS reduced-transparency channel; false when matchMedia is unavailable (SSR). */
+export function resolveReducedTransparency(): boolean {
+  if (typeof window === "undefined" || !window.matchMedia) return false;
+  return window.matchMedia(REDUCED_TRANSPARENCY_QUERY).matches;
+}
+
+/** Write the reported material state onto <html> (the token block's selector). */
+export function applyVibrancyState(view: VibrancyStateView): void {
+  vibrancyState = view.state;
+  if (typeof document === "undefined") return;
+  document.documentElement.dataset.vibrancy = view.state;
+}
+
+/**
+ * Dispatch one vibrancy sync with the current preference mirror and the
+ * resolved chrome mode (the sync_window_theme contract: the frontend passes
+ * resolved values; the toggle applies first, persists warn-only after).
+ * Error-silent by contract — a window-API hiccup never rolls the UI back;
+ * the CSS chrome stands until a later sync corrects it.
+ */
+async function syncVibrancyNow(mode: "light" | "dark" | "system"): Promise<VibrancyStateView | null> {
+  if (!hasTauriBridge()) return null;
+  try {
+    const view = await invoke<VibrancyStateView>("sync_vibrancy", {
+      mode,
+      enabled: vibrancyPreference === "on",
+      reducedTransparency: resolveReducedTransparency(),
+    });
+    applyVibrancyState(view);
+    return view;
+  } catch (error) {
+    console.warn("theme: the vibrancy sync failed; the CSS chrome stands", error);
+    return null;
+  }
+}
+
+/** Re-sync the material (the OS reduced-transparency change lane). */
+export async function refreshVibrancy(): Promise<void> {
+  await syncVibrancyNow(chromePreferenceOf(getThemeState()));
+}
+
+/**
+ * Switches the native-vibrancy toggle: applies immediately through the sync
+ * (the Rust machine clears/applies the material), then persists warn-only —
+ * the setTheme stance (a persistence failure never rolls the UI back).
+ */
+export async function setVibrancyEnabled(enabled: boolean): Promise<void> {
+  vibrancyPreference = enabled ? "on" : "off";
+  await syncVibrancyNow(chromePreferenceOf(getThemeState()));
+  if (!hasTauriBridge()) return;
+  try {
+    await invoke("set_setting", { key: VIBRANCY_SETTING_KEY, value: vibrancyPreference });
+  } catch (error) {
+    console.warn("theme: could not persist the vibrancy preference", error);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Module state + the persistence pipeline (semantics preserved from T 0.6)
 // ---------------------------------------------------------------------------
 
 let currentPreference: ThemePreference = DEFAULT_THEME;
 let customThemes: Record<string, CustomTheme> = {};
 let reduceMotionPreference: ReduceMotionPreference = DEFAULT_REDUCE_MOTION;
+let vibrancyPreference: VibrancyPreference = DEFAULT_VIBRANCY;
+let vibrancyState: VibrancyState = "css";
+
+export function getVibrancyPreference(): VibrancyPreference {
+  return vibrancyPreference;
+}
+
+/** The last material state the Rust machine reported (css before the first sync). */
+export function getVibrancyState(): VibrancyState {
+  return vibrancyState;
+}
 
 export function getCurrentTheme(): ThemePreference {
   return currentPreference;
@@ -1096,8 +1194,32 @@ export async function applyPersistedTheme(): Promise<void> {
       );
     }
     if (isReduceMotionPreference(storedMotion)) reduceMotionPreference = storedMotion;
+
+    let storedVibrancy: unknown;
+    try {
+      storedVibrancy = await invoke<string | null>("get_setting", { key: VIBRANCY_SETTING_KEY });
+    } catch (error) {
+      console.warn(
+        "theme: could not read the vibrancy preference, keeping the default",
+        error,
+      );
+    }
+    if (isVibrancyPreference(storedVibrancy)) vibrancyPreference = storedVibrancy;
+    else if (storedVibrancy !== null && storedVibrancy !== undefined) {
+      // A present-but-illegal row degrades to off — the SAME stance as the
+      // Rust boot resolver (resolve_enabled), so the first sync cannot
+      // re-enable what the boot degraded. A missing row keeps the default on.
+      console.warn("theme: hostile ui.vibrancy row; degrading to the CSS chrome");
+      vibrancyPreference = "off";
+    }
   }
   applyCurrentTheme();
+  // M7 T7.3 boot (design §4.2): the material sync is AWAITED before the first
+  // React render (main.tsx awaits this function), so html[data-vibrancy] is
+  // in place before the first content frame — the anti-flash contract. The
+  // Rust boot init already applied the material while the window was hidden;
+  // this sync re-applies with the resolved mode + the OS transparency signal.
+  await syncVibrancyNow(chromePreferenceOf(getThemeState()));
 }
 
 /**
@@ -1110,6 +1232,7 @@ export async function setTheme(preference: ThemePreference): Promise<void> {
   const state = getThemeState();
   applyThemeState(state);
   void syncWindowTheme(chromePreferenceOf(state));
+  void syncVibrancyNow(chromePreferenceOf(state));
   if (!hasTauriBridge()) return;
   try {
     await invoke("set_setting", { key: THEME_SETTING_KEY, value: preference });
@@ -1129,6 +1252,7 @@ export function refreshSystemTheme(): ResolvedTheme {
     const state = getThemeState();
     applyThemeState(state);
     void syncWindowTheme(chromePreferenceOf(state));
+    void syncVibrancyNow(chromePreferenceOf(state));
   }
   return resolved;
 }
@@ -1169,6 +1293,7 @@ export function saveCustomTheme(input: unknown): CustomTheme | null {
     const state = getThemeState();
     applyThemeState(state);
     void syncWindowTheme(chromePreferenceOf(state));
+    void syncVibrancyNow(chromePreferenceOf(state));
   }
   void persistCustomThemes();
   return clean;
@@ -1187,6 +1312,7 @@ export function deleteCustomTheme(id: string): boolean {
     const state = getThemeState();
     applyThemeState(state);
     void syncWindowTheme(chromePreferenceOf(state));
+    void syncVibrancyNow(chromePreferenceOf(state));
     if (hasTauriBridge()) {
       invoke("set_setting", { key: THEME_SETTING_KEY, value: currentPreference }).catch(
         (error: unknown) => {

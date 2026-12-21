@@ -226,6 +226,8 @@ pub fn run() {
             crate::ui::settings::get_library_directory,
             crate::ui::settings::pick_library_directory,
             crate::ui::window_theme::sync_window_theme,
+            crate::ui::vibrancy::get_vibrancy_state,
+            crate::ui::vibrancy::sync_vibrancy,
             crate::ui::logging::get_log_directory,
             crate::ui::tray::refresh_tray_menu,
             crate::ui::acquisition::start_single_work,
@@ -314,6 +316,12 @@ pub fn run() {
 /// ([`SchedulerHandle::mark_startup_complete`], called by the start).
 fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     startup::run_startup_sequence(app.handle())?;
+    // M7 T7.3 (design §4.2): the native chrome material is applied on the
+    // main thread HERE — after the startup sequence opened the settings
+    // store, BEFORE the window is shown below — so the material is in place
+    // before the first paint (the M6 anti-flash contract extended). Degrades
+    // never fails: every unsupported/failure lane lands on the M6 CSS chrome.
+    crate::ui::vibrancy::init(app.handle());
     // T 4.4 (FR-SH-07 自启后静默进托盘): the window is created invisible
     // (tauri.conf.json) and shown here unless the launch came from the
     // OS login entry — a boot launch keeps it hidden with the tray as the

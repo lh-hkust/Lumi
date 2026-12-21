@@ -182,7 +182,11 @@ pub async fn sync_window_theme<R: tauri::Runtime>(
 /// Deliberately lenient where [`forced_theme_for_preference`] is strict:
 /// that one guards the IPC's resolved-mode input, this one reads the
 /// row the frontend persists.
-fn resolve_persisted_theme<R: Runtime>(
+///
+/// M7 T7.3: `pub(crate)` — the vibrancy boot path reads the same raw row
+/// through this resolver (one theme authority; the boot runs before the
+/// frontend's resolved-mode sync, so it needs the lenient raw-row lane).
+pub(crate) fn resolve_persisted_theme<R: Runtime>(
     app: &tauri::AppHandle<R>,
     preference: &str,
 ) -> Option<Theme> {
@@ -312,7 +316,11 @@ pub fn login_window_theme<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<Theme
 /// Reads the persisted `ui.theme` row; `None` when the store or the row
 /// is unavailable (warn-logged — the degradation is visible in the
 /// trace without being a user-facing failure).
-fn persisted_preference<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<String> {
+///
+/// M7 T7.3: `pub(crate)` — the vibrancy boot path reads the same raw row
+/// (one theme authority) before resolving it through
+/// [`resolve_persisted_theme`].
+pub(crate) fn persisted_preference<R: Runtime>(app: &tauri::AppHandle<R>) -> Option<String> {
     let store = app.try_state::<SettingsStore>()?;
     match store.get_string(THEME_SETTING_KEY) {
         Ok(stored) => stored,

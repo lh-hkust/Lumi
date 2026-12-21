@@ -2636,6 +2636,8 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "window-vibrancy",
+ "windows-version",
 ]
 
 [[package]]

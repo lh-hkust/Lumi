@@ -166,7 +166,14 @@
       "motion_hint": "\"Follow system\" respects the OS reduce-motion setting; \"Always reduce\" stills every transition immediately; \"Keep motion\" always keeps them.",
       "motion_option_system": "Follow system",
       "motion_option_on": "Always reduce",
-      "motion_option_off": "Keep motion"
+      "motion_option_off": "Keep motion",
+      "vibrancy_title": "Native material",
+      "vibrancy_description": "On supported systems (Windows 11 22H2+ / macOS), the sidebar and title bar use the OS-native material (Mica / vibrancy), letting the desktop light through. When off or unsupported, the translucent CSS chrome returns automatically — the library scroll area stays opaque, so performance is unaffected.",
+      "vibrancy_label": "Native vibrancy",
+      "vibrancy_hint": "Turning it off returns to the CSS translucent chrome immediately; the OS reduce-transparency setting degrades to opaque automatically.",
+      "vibrancy_state_native": "Active: the native system material is in effect.",
+      "vibrancy_state_css": "Active: CSS translucent chrome (unsupported system or native effect off).",
+      "vibrancy_state_opaque": "Active: opaque chrome (the OS reduces transparency)."
     },
     "general": {
       "description": "Language and general preferences — changes apply immediately and persist.",

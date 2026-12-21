@@ -7,6 +7,7 @@ import {
   REDUCE_MOTION_SETTING_KEY,
   THEME_PREFERENCES,
   THEME_SETTING_KEY,
+  VIBRANCY_SETTING_KEY,
   applyPersistedTheme,
   deleteCustomTheme,
   exportCustomThemeJSON,
@@ -23,6 +24,7 @@ import {
   saveCustomTheme,
   setReduceMotion,
   setTheme,
+  setVibrancyEnabled,
   type CustomTheme,
 } from "@/theme";
 
@@ -92,6 +94,7 @@ beforeEach(async () => {
   await setTheme("system");
   for (const theme of getCustomThemes()) deleteCustomTheme(theme.id);
   await setReduceMotion("system");
+  await setVibrancyEnabled(true);
   vi.clearAllMocks();
 });
 
@@ -141,21 +144,30 @@ describe("theme → window-chrome sync (T U.8 semantics, resolved-mode contract)
     expect(vi.mocked(invoke)).not.toHaveBeenCalled();
   });
 
-  it("a preset switch syncs the chrome with its resolved mode, then persists the new value", async () => {
+  it("a preset switch syncs the chrome + material with its resolved mode, then persists the new value", async () => {
     stubBridge();
-    vi.mocked(invoke).mockResolvedValue(undefined);
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "sync_vibrancy") return { state: "css", reason: null };
+      return undefined;
+    });
 
     await setTheme("night");
 
+    // M7 T7.3: the material sync rides beside the chrome sync (same resolved
+    // mode); the T U.8 chrome contract itself is unchanged.
     expect(invokeCalls()).toEqual([
       ["sync_window_theme", { preference: "dark" }],
+      ["sync_vibrancy", { mode: "dark", enabled: true, reducedTransparency: false }],
       ["set_setting", { key: THEME_SETTING_KEY, value: "night" }],
     ]);
   });
 
   it("a light preset syncs light; a custom theme syncs its derived mode", async () => {
     stubBridge();
-    vi.mocked(invoke).mockResolvedValue(undefined);
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "sync_vibrancy") return { state: "css", reason: null };
+      return undefined;
+    });
     saveCustomTheme({ ...SUNSET, overrides: { mode: "dark" } });
     vi.clearAllMocks();
 
@@ -167,10 +179,11 @@ describe("theme → window-chrome sync (T U.8 semantics, resolved-mode contract)
     expect(invokeCalls()[0]).toEqual(["sync_window_theme", { preference: "dark" }]);
   });
 
-  it("boot reads the three keys, maps the legacy value, and syncs the resolved mode", async () => {
+  it("boot reads the four preference keys, maps the legacy value, and syncs the resolved mode + material", async () => {
     stubBridge();
     vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
       if (command === "get_setting" && keyOf(args) === THEME_SETTING_KEY) return "dark";
+      if (command === "sync_vibrancy") return { state: "css", reason: null };
       return null;
     });
 
@@ -181,14 +194,37 @@ describe("theme → window-chrome sync (T U.8 semantics, resolved-mode contract)
       ["get_setting", { key: THEME_SETTING_KEY }],
       ["get_setting", { key: CUSTOM_THEMES_SETTING_KEY }],
       ["get_setting", { key: REDUCE_MOTION_SETTING_KEY }],
+      ["get_setting", { key: VIBRANCY_SETTING_KEY }],
       ["sync_window_theme", { preference: "dark" }],
+      ["sync_vibrancy", { mode: "dark", enabled: true, reducedTransparency: false }],
     ]);
+  });
+
+  it("a hostile vibrancy row degrades the boot mirror to off (the Rust boot stance)", async () => {
+    stubBridge();
+    vi.mocked(invoke).mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "get_setting" && keyOf(args) === VIBRANCY_SETTING_KEY) return "neon";
+      if (command === "sync_vibrancy") return { state: "css", reason: "user-disabled" };
+      return null;
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+
+    await applyPersistedTheme();
+
+    // The mirror degrades with the row, so the first sync carries enabled:false
+    // — it cannot re-enable what the Rust boot resolver degraded. The theme
+    // row is absent here, so the preference stays system (un-forced mode).
+    const sync = invokeCalls().find(([command]) => command === "sync_vibrancy");
+    expect(sync?.[1]).toEqual({ mode: "system", enabled: false, reducedTransparency: false });
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("a failed chrome sync is swallowed and the switch still persists", async () => {
     stubBridge();
     vi.mocked(invoke).mockImplementation(async (command: string) => {
       if (command === "sync_window_theme") throw new Error("the window API hiccuped");
+      if (command === "sync_vibrancy") return { state: "css", reason: null };
       return undefined;
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -197,6 +233,7 @@ describe("theme → window-chrome sync (T U.8 semantics, resolved-mode contract)
 
     expect(invokeCalls()).toEqual([
       ["sync_window_theme", { preference: "light" }],
+      ["sync_vibrancy", { mode: "light", enabled: true, reducedTransparency: false }],
       ["set_setting", { key: THEME_SETTING_KEY, value: "warm" }],
     ]);
     expect(warn).toHaveBeenCalled();
@@ -205,15 +242,22 @@ describe("theme → window-chrome sync (T U.8 semantics, resolved-mode contract)
 
   it("an OS realignment while the preference is system re-syncs the chrome un-forced", async () => {
     stubBridge();
-    vi.mocked(invoke).mockResolvedValue(undefined);
+    vi.mocked(invoke).mockImplementation(async (command: string) => {
+      if (command === "sync_vibrancy") return { state: "css", reason: null };
+      return undefined;
+    });
 
     await setTheme("system");
     const resolved = refreshSystemTheme();
 
     expect(resolved).toBe("light");
-    expect(invokeCalls()[invokeCalls().length - 1]).toEqual([
-      "sync_window_theme",
-      { preference: "system" },
+    const calls = invokeCalls();
+    // The chrome stays un-forced (system); the material sync follows it as
+    // the pipeline's last call (M7 T7.3).
+    expect(calls).toContainEqual(["sync_window_theme", { preference: "system" }]);
+    expect(calls[calls.length - 1]).toEqual([
+      "sync_vibrancy",
+      { mode: "system", enabled: true, reducedTransparency: false },
     ]);
   });
 
