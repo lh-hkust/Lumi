@@ -62,6 +62,20 @@ X 在桌面语境 = 关闭/错误/失败，与「回忆管理助手」的正向�
 来自 MIT 参照的公开技法。**无 AGPL/GPL 素材、无 Apple 专有资产、无 NOASSERTION 资产**（T6.1 §3 审计结论）。
 署名清单见 docs/explanation/design-language.md 合规节。
 
+## 6. M7 小尺寸简化档（T7.2，DR-2 闭环）
+
+§3「16/32px 建议简化档」已落地。资产与分档：
+
+- **简化档**：`design/assets/icons/lumi-jar-small.svg`（全彩）+ `marks/lumi-jar-mark-small.svg`（currentColor，BrandLogo 小尺寸可选）。
+  与 master 唯一差异：三粒萤光 → **单粒居中光斑**（circle 64,73 r9 = 罐体几何中心；16px 下直径 2.25px，
+  master 三粒各 ≤1.25px 并融为噪）。罐形/渐变 `#f87716→#fbba22`/圆角底 rx=28/罐白 `#fffdf8` 逐字保留。
+- **分档阈值**：≤32px 用简化档（icon.ico 16/24/32 条目、`32x32.png`、`Square30x30Logo.png`）；
+  ≥44px 用完整 master（ico 48/64/256 及其余 PNG，字节保持）。icon.icns 暂未分档（见证据 U1）。
+- **复现管线**：`rasterize-lumi-jar-small.html?s=N` 原生尺寸渲染 → ego CDP PNG →
+  `assemble-ico.mjs` 分档组装（tauri icon 单输入不分档）。命令/脚本/对照截图/逐尺寸像素核对：
+  `phases/evidence/m7/t7.2/report.md`（对照图 `icon-compare-small-vs-master.png`：16/24/32 辨识度 ≥ 单 master）。
+- master 三粒萤光语义不变（≥48px 与品牌全彩场景）；简化档仅小尺寸专用，不替代 master。
+
 ---
 
 *决策完。预览与截图为证据；最终定稿权在 Lead/用户（可在 A/B 间改选，资产均已备好）。*

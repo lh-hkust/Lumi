@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="LumiCatch 萤光罐（小尺寸简化档）">
+  <!--
+    T7.2 small-size tier (16/24/32px) of lumi-jar.svg. DR-2 closure.
+    Identical jar silhouette (lid + neck + rounded belly), identical warm
+    gradient #f87716 -> #fbba22 and rx=28 rounded base as the master.
+    Only change: the three firefly holes (r5 / r4.5 / r3.5, all <= 1.25px
+    at 16px, which merge into noise) become ONE centered glow aperture
+    (r9 = 2.25px at 16px, 4.5px at 32px) so the "light inside the jar"
+    reads cleanly at small sizes. Master keeps three fireflies for >= 48px.
+    Rationale + pixel math: phases/evidence/m7/t7.2/report.md (A1).
+  -->
+  <defs>
+    <linearGradient id="ljs-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f87716"/>
+      <stop offset="1" stop-color="#fbba22"/>
+    </linearGradient>
+    <mask id="ljs-holes">
+      <rect width="128" height="128" fill="black"/>
+      <rect x="46" y="27" width="36" height="11" rx="4" fill="white"/>
+      <rect x="50" y="38" width="28" height="8" fill="white"/>
+      <rect x="40" y="45" width="48" height="56" rx="13" fill="white"/>
+      <circle cx="64" cy="73" r="9" fill="black"/>
+    </mask>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#ljs-bg)"/>
+  <rect width="128" height="128" rx="28" fill="#fffdf8" mask="url(#ljs-holes)"/>
+</svg>

@@ -1,0 +1,67 @@
+<!doctype html>
+<!--
+  T7.2 A2 栅格化页（可复现管线第 1 步，小尺寸简化档）：
+  将 design/assets/icons/lumi-jar-small.svg（16/24/32 简化档，单光斑）
+  以精确 N×N CSS 像素内联渲染，供 ego 浏览器 CDP 截图生成各档 PNG。
+  默认 N=1024（母版级核对用）；URL 查询参数 ?s=N 指定目标尺寸（16/24/30/32…），
+  矢量在目标尺寸原生栅格化（非 1024 降采样），小尺寸抗锯齿最干净。
+
+  复现步骤（记录于 phases/evidence/m7/t7.2/report.md）：
+    1. ego 打开本文件（file:// 协议，可带 ?s=16 等查询参数）
+    2. 移除 ego 注入的光标叠层：document.getElementById('ego-agent-cursor-overlay')?.remove()
+       （否则光标/标签会被截进 PNG——M6 首轮事故，见 m6/t6.4/report.md §1.5）
+    3. Emulation.setDeviceMetricsOverride { width:N, height:N, deviceScaleFactor:1, mobile:false }
+    4. Emulation.setDefaultBackgroundColorOverride { color:{r:0,g:0,b:0,a:0} }
+    5. Page.captureScreenshot { format:"png", omitBackground:true }（整视口，勿用 clip：
+       clip+captureBeyondViewport 路径会忽略 omitBackground，圆角外变白底）
+    6. base64 落盘为 small-N.png；16/24/32 供 assemble-ico.mjs 分档组装 icon.ico，
+       32/30 直接替换 src-tauri/icons/32x32.png、Square30x30Logo.png
+    7. 核对：node phases/evidence/m6/t6.4/verify-icons.mjs <png> --corner --dark-scan
+       （期望 corner alpha=0、dark-pixels=0、渐变采样符合 #f87716→#fbba22 插值）
+
+  SVG 几何与 lumi-jar-small.svg 逐字一致（仅 width/height 由 ?s=N 设定，viewBox 不变）。
+  本文件属 design/ 资产，不参与 Vite 构建。
+-->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>lumi-jar-small rasterize</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background: transparent;
+      }
+      svg {
+        display: block;
+      }
+    </style>
+  </head>
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024" role="img" aria-label="LumiCatch 萤光罐（小尺寸简化档）">
+      <defs>
+        <linearGradient id="ljs-bg" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#f87716"/>
+          <stop offset="1" stop-color="#fbba22"/>
+        </linearGradient>
+        <mask id="ljs-holes">
+          <rect width="128" height="128" fill="black"/>
+          <rect x="46" y="27" width="36" height="11" rx="4" fill="white"/>
+          <rect x="50" y="38" width="28" height="8" fill="white"/>
+          <rect x="40" y="45" width="48" height="56" rx="13" fill="white"/>
+          <circle cx="64" cy="73" r="9" fill="black"/>
+        </mask>
+      </defs>
+      <rect width="128" height="128" rx="28" fill="url(#ljs-bg)"/>
+      <rect width="128" height="128" rx="28" fill="#fffdf8" mask="url(#ljs-holes)"/>
+    </svg>
+    <script>
+      // ?s=N sets the exact CSS-pixel render size (default 1024).
+      const s = Math.max(1, Math.min(4096, Number(new URLSearchParams(location.search).get("s")) || 1024));
+      const svg = document.querySelector("svg");
+      svg.setAttribute("width", String(s));
+      svg.setAttribute("height", String(s));
+    </script>
+  </body>
+</html>

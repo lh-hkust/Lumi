@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="24" height="24" aria-hidden="true">
+  <!--
+    T7.2 monochrome small-size mark (currentColor) of marks/lumi-jar-mark.svg.
+    Same single-glow simplification as lumi-jar-small.svg; optional asset for
+    BrandLogo `sm` (not wired into src/ by T7.2 — see report A1/U-items).
+    Inline multi-instance note: mask id must be made unique per instance
+    (React useId), same rule as the master mark (design/spec/icons.md §3).
+  -->
+  <defs>
+    <mask id="ljsm-holes">
+      <rect width="128" height="128" fill="black"/>
+      <rect x="46" y="27" width="36" height="11" rx="4" fill="white"/>
+      <rect x="50" y="38" width="28" height="8" fill="white"/>
+      <rect x="40" y="45" width="48" height="56" rx="13" fill="white"/>
+      <circle cx="64" cy="73" r="9" fill="black"/>
+    </mask>
+  </defs>
+  <rect width="128" height="128" fill="currentColor" mask="url(#ljsm-holes)"/>
+</svg>
