@@ -21,16 +21,14 @@
 //! Business logic lands in later phases; this scaffold only wires the
 //! module skeletons and starts the Tauri shell.
 
-// T 6.2 (FR-MD-02): on a mobile target the desktop shell's call chains are
-// compiled out behind the `cfg(desktop)` gates in `app::mod` (tray, autostart,
-// updater, close-to-tray, the OS directory picker), which leaves the
-// cross-platform helpers those chains called without a caller — the tray's
-// paste lane, the notification click route and silence window, the badge
-// text, the close-to-tray exit guard. They stay compiled (and unit-tested
-// through the desktop build) because T 6.3's mobile lifecycle ruling wires
-// them to in-app surfaces; only the mobile build waives dead-code, and only
-// here, while the desktop build keeps it a hard warning under `-D warnings`.
-#![cfg_attr(not(desktop), allow(dead_code))]
+// T 6.3 (FR-MD-03, F-4 narrowing): the T 6.2 crate-root mobile dead-code
+// waiver is RETIRED. The mobile surfaces T 6.3 wires back (the lifecycle
+// foreground fact, the notification gates' mobile fact source, the
+// capability declaration) removed the biggest dead-code classes, and the
+// remaining mobile-unreachable helpers now carry module-scoped waivers at
+// their own homes — the desktop build keeps dead-code a hard warning
+// under `-D warnings` everywhere, and the mobile build warns everywhere
+// except the modules listed below (each naming its desktop-only caller).
 
 pub mod account;
 pub mod app;

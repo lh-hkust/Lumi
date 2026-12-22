@@ -6,7 +6,7 @@
 //! | priority | source | when |
 //! |---|---|---|
 //! | 1 | `LUMICATCH_DATA_DIR` redirect | the variable is set (any value, even empty — the existing dev/test sandbox lane; a test sandbox must never be misread as portable) |
-//! | 2 | **portable marker** | a `portable.marker` file sits beside the running executable (the portable zip lays one down beside the exe) |
+//! | 2 | **portable marker** | a `portable.marker` file sits beside the running executable (the portable zip lays one down beside the exe) — **desktop shells only** |
 //! | 3 | Tauri's `app_data_dir()` | neither of the above — the installed layout |
 //!
 //! The marker-first rule is the portable/installed coexistence ruling
@@ -23,13 +23,51 @@
 //! `logs/`, and the default library root `collections/` — the library
 //! root default is data-dir-relative already, so it follows along).
 //!
+//! # The mobile shell's rows (T 6.3 / FR-MD-03-A1)
+//!
+//! A mobile shell has no "beside the executable" semantics: the app's
+//! code lives inside the OS package, its writable world is the app
+//! sandbox, and nothing a user lays beside a binary can flip the data
+//! story. The truth table's mobile branch therefore fixes the app
+//! sandbox ([`DataDirOrigin::AppData`] — Tauri's `app_data_dir()`, the
+//! OS-private directory) as the only production row: the marker probe
+//! cannot select portable, because the portable lane does not exist on
+//! that shell (the decision input [`decide_data_dir`]'s
+//! `portable_supported` carries the shell dimension — the desktop
+//! wiring answers `true`, the mobile wiring `false`).
+//!
+//! The **redirect lane stays first on every shell on purpose** — it is
+//! the dev-seed red line's own mechanism (AGENTS.md: dev seeds write
+//! into a redirected sandbox, never the real `app_data_dir`). A mobile
+//! production launch sets no `LUMICATCH_DATA_DIR` (an Android app
+//! process inherits no custom environment), so the fixed sandbox is the
+//! only production outcome there — but should a future dev lane inject
+//! the variable (an alternative injection point, the device-window PoC
+//! item below), the redirect still wins and the seeds stay isolated:
+//! fail-closed for the red line, never fail-open. The same reasoning
+//! keeps the lane shell-independent here; only the portable lane is
+//! shell-gated.
+//!
+//! Mobile dev-seed ruling (the phase's "env 不可用 → 替代注入点" point):
+//! on a mobile target the env-gated dev lanes (`LUMICATCH_DEV_FIXTURES`
+//! and family, `app::fixture`) cannot activate at all — nothing in the
+//! launch can set them — so the red line holds structurally (no seeds
+//! can run un-redirected). The alternative injection point for running
+//! seeds on a device (an `adb shell setprop`-backed debug reader or a
+//! staged sandbox flag) is deliberately NOT implemented here: any such
+//! reader must route through this same redirect lane (never a second
+//! sandbox mechanism), and landing it belongs to the device window
+//! where a real launch can verify it.
+//!
 //! The decision itself is [`decide_data_dir`] — a pure function over
-//! (redirect, exe dir, marker presence), table-tested below over both
-//! Windows- and Unix-shaped exe paths (the decision is platform-independent;
-//! the platform dimension of the truth table is the *shape* of the exe
-//! path, pinned invariant). The wiring ([`resolve_data_dir_from`] /
-//! [`resolve_data_dir`]) adds the filesystem facts and the eager
-//! directory creation the redirect lane has always performed.
+//! (redirect, exe dir, marker presence, portable support), table-tested
+//! below over both Windows- and Unix-shaped exe paths and both shell
+//! arms (the decision is platform-independent; the platform dimension
+//! of the truth table is the *shape* of the exe path plus the shell's
+//! portable support, pinned invariants). The wiring
+//! ([`resolve_data_dir_from`] / [`resolve_data_dir`]) adds the
+//! filesystem facts and the eager directory creation the redirect lane
+//! has always performed.
 
 use std::path::{Path, PathBuf};
 
@@ -78,25 +116,44 @@ pub enum DataDirOrigin {
 /// the historical behavior — even an empty value wins, so a sandbox can
 /// never fall through into portable mode); `exe_dir` is the running
 /// executable's directory when `current_exe()` answered; `marker_present`
-/// is whether the marker file sits in that directory.
+/// is whether the marker file sits in that directory;
+/// `portable_supported` is whether the shell carries the portable lane
+/// at all (T 6.3 / FR-MD-03-A1: `true` on a desktop shell, `false` on a
+/// mobile one — the desktop wiring passes `cfg!(desktop)`).
+///
+/// The redirect stays priority 1 on every shell (the dev-seed red line's
+/// own mechanism — see the module docs); the portable lane only exists
+/// where `portable_supported` says it does, so a mobile marker-shaped
+/// stray beside whatever `current_exe()` answers there can never flip
+/// the decision — the app sandbox is the only row left.
 pub fn decide_data_dir(
     redirect: Option<&str>,
     exe_dir: Option<&Path>,
     marker_present: bool,
+    portable_supported: bool,
 ) -> DataDirOrigin {
     // Priority 1: the redirect. A test sandbox (LUMICATCH_DATA_DIR) must
     // never be misread as portable — the redirect outranks the marker even
-    // when a marker file happens to sit beside the test binary.
+    // when a marker file happens to sit beside the test binary. Kept
+    // first on the mobile shell too: a mobile production launch sets
+    // nothing, so the fixed sandbox is the only production row there,
+    // while any future dev injection of the variable stays isolated (the
+    // module docs' fail-closed ruling).
     if redirect.is_some() {
         return DataDirOrigin::Redirect;
     }
-    // Priority 2: the portable marker — 标记优先于 appdata.
-    if let Some(_dir) = exe_dir {
-        if marker_present {
-            return DataDirOrigin::Portable;
+    // Priority 2: the portable marker — 标记优先于 appdata, and only on a
+    // shell that carries the lane (T 6.3: mobile has no exe-beside
+    // semantics, so the marker probe cannot apply there).
+    if portable_supported {
+        if let Some(_dir) = exe_dir {
+            if marker_present {
+                return DataDirOrigin::Portable;
+            }
         }
     }
-    // Priority 3: the installed layout.
+    // Priority 3: the installed layout — on a mobile shell, the app
+    // sandbox (the fixed data directory the OS grants the app).
     DataDirOrigin::AppData
 }
 
@@ -111,20 +168,24 @@ pub fn portable_marker_present(dir: &Path) -> bool {
 ///
 /// The testable wiring core: the caller supplies the redirect value, the
 /// exe directory, and the app-data path (the Tauri resolver's answer,
-/// `None` when it fails), and this function applies the truth table and
-/// performs the eager directory creation the redirect lane has always
-/// done — the redirect and portable directories are created here with
-/// readable errors (the app-data lane is left to `init_config`, which has
-/// always created it after this resolution).
+/// `None` when it fails), plus the shell's portable support (T 6.3: the
+/// production wiring passes `cfg!(desktop)`, the tests drive both arms),
+/// and this function applies the truth table and performs the eager
+/// directory creation the redirect lane has always done — the redirect
+/// and portable directories are created here with readable errors (the
+/// app-data lane is left to `init_config`, which has always created it
+/// after this resolution).
 pub fn resolve_data_dir_from(
     redirect: Option<String>,
     exe_dir: Option<PathBuf>,
     app_data: Option<PathBuf>,
+    portable_supported: bool,
 ) -> Result<PathBuf, String> {
     match decide_data_dir(
         redirect.as_deref(),
         exe_dir.as_deref(),
         exe_dir.as_deref().is_some_and(portable_marker_present),
+        portable_supported,
     ) {
         DataDirOrigin::Redirect => {
             let path = PathBuf::from(redirect.expect("the redirect arm carries the value"));
@@ -170,14 +231,19 @@ fn create_data_dir(path: &Path, lane: &str) -> Result<(), String> {
 /// the same function `app/mod.rs` owned since audit r1): the redirect
 /// lane creates its directory eagerly with a readable error; the
 /// app-data lane returns the resolver's path and `init_config` creates
-/// it. T 4.4 inserts the portable lane between them.
+/// it. T 4.4 inserts the portable lane between them. T 6.3
+/// (FR-MD-03-A1) passes the shell dimension through: the portable lane
+/// exists only on a desktop shell (`cfg!(desktop)` — the assembly-layer
+/// gate), so a mobile launch resolves straight to the app sandbox
+/// whenever nothing redirects (which is every production launch there —
+/// see the module docs' mobile rows).
 pub fn resolve_data_dir<R: Runtime>(app: &tauri::AppHandle<R>) -> Result<PathBuf, String> {
     let redirect = std::env::var(REDIRECT_ENV).ok();
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|parent| parent.to_path_buf()));
     let app_data = app.path().app_data_dir().ok();
-    resolve_data_dir_from(redirect, exe_dir, app_data)
+    resolve_data_dir_from(redirect, exe_dir, app_data, cfg!(desktop))
 }
 
 #[cfg(test)]
@@ -187,9 +253,14 @@ mod tests {
     use crate::storage::test_support::{temp_dir, TempDir};
 
     // The truth table: redirect × marker × exe-dir availability × the
-    // platform-shaped exe paths. The decision is platform-independent —
-    // the Windows-shaped (`C:\...`) and Unix-shaped (`/opt/...`) rows pin
-    // that invariance (the tests run on either host; the paths are data).
+    // platform-shaped exe paths × the shell's portable support. The
+    // decision is platform-independent — the Windows-shaped (`C:\...`)
+    // and Unix-shaped (`/opt/...`) rows pin that invariance (the tests
+    // run on either host; the paths are data), and the shell dimension
+    // pins T 6.3's mobile branch (a shell without the portable lane
+    // resolves the app sandbox even under a marker).
+    //
+    // Desktop shell (portable_supported = true — the historical table):
     //
     // | redirect | exe_dir | marker | expected origin |
     // |----------|---------|--------|-----------------|
@@ -197,22 +268,34 @@ mod tests {
     // | unset    | some    | yes    | Portable        |
     // | unset    | some    | no     | AppData         |
     // | unset    | none    | —      | AppData         |
+    //
+    // Mobile shell (portable_supported = false — T 6.3 / FR-MD-03-A1):
+    //
+    // | redirect   | exe_dir | marker | expected origin |
+    // |------------|---------|--------|-----------------|
+    // | set        | any     | any    | Redirect (the dev-seed red line's lane — see the module docs) |
+    // | unset      | any     | any    | AppData (the fixed app sandbox) |
 
     #[test]
     fn truth_table_redirect_outranks_everything_even_with_a_marker() {
         // A test sandbox must never be misread as portable: the redirect
         // wins even when a marker file sits beside the exe (row 1 over
-        // rows where both are set — the priority the phase fixes).
+        // rows where both are set — the priority the phase fixes). The
+        // same row holds on the mobile shell for the red-line reason
+        // (the redirect is the seeds' isolation mechanism; only nothing
+        // setting it keeps production mobile on the sandbox).
         for exe_dir in [
             Some(Path::new("C:\\Lumi\\portable")),
             Some(Path::new("/opt/lumicatch")),
         ] {
             for marker in [true, false] {
-                assert_eq!(
-                    decide_data_dir(Some("D:\\sandbox"), exe_dir, marker),
-                    DataDirOrigin::Redirect,
-                    "redirect must outrank marker={marker} for exe_dir={exe_dir:?}"
-                );
+                for portable in [true, false] {
+                    assert_eq!(
+                        decide_data_dir(Some("D:\\sandbox"), exe_dir, marker, portable),
+                        DataDirOrigin::Redirect,
+                        "redirect must outrank marker={marker} portable={portable} for exe_dir={exe_dir:?}"
+                    );
+                }
             }
         }
     }
@@ -224,12 +307,12 @@ mod tests {
             Some(Path::new("/opt/lumicatch")),
         ] {
             assert_eq!(
-                decide_data_dir(None, exe_dir, true),
+                decide_data_dir(None, exe_dir, true, true),
                 DataDirOrigin::Portable,
                 "a marker beside the exe pins portable mode (exe_dir={exe_dir:?})"
             );
             assert_eq!(
-                decide_data_dir(None, exe_dir, false),
+                decide_data_dir(None, exe_dir, false, true),
                 DataDirOrigin::AppData,
                 "without a marker the installed layout applies (exe_dir={exe_dir:?})"
             );
@@ -241,14 +324,46 @@ mod tests {
         // current_exe() failing (or answering no parent) can never turn
         // portable: there is no directory to pin the data to, and there
         // is no marker location — the installed layout is the only row.
-        assert_eq!(decide_data_dir(None, None, true), DataDirOrigin::AppData);
-        assert_eq!(decide_data_dir(None, None, false), DataDirOrigin::AppData);
+        assert_eq!(
+            decide_data_dir(None, None, true, true),
+            DataDirOrigin::AppData
+        );
+        assert_eq!(
+            decide_data_dir(None, None, false, true),
+            DataDirOrigin::AppData
+        );
         // An empty-string redirect is still *set* — the historical
         // behavior (env::var().ok() keeps it), so it still wins.
         assert_eq!(
-            decide_data_dir(Some(""), None, true),
+            decide_data_dir(Some(""), None, true, true),
             DataDirOrigin::Redirect
         );
+    }
+
+    /// T 6.3 / FR-MD-03-A1 — the mobile shell's fixed-sandbox branch: a
+    /// shell without the portable lane (the wiring's `cfg!(desktop)`
+    /// answering false) resolves the app sandbox whatever the marker and
+    /// exe-dir facts are — there is no exe-beside semantics to flip, so
+    /// even a marker-shaped stray cannot pin portable mode.
+    #[test]
+    fn truth_table_mobile_shell_pins_the_app_sandbox_under_any_marker() {
+        for exe_dir in [
+            Some(Path::new("C:\\Lumi\\portable")),
+            Some(Path::new("/opt/lumicatch")),
+            Some(Path::new(
+                "/data/app/~~hash/com.lumicatch.app-abc/lib/arm64",
+            )),
+            None,
+        ] {
+            for marker in [true, false] {
+                assert_eq!(
+                    decide_data_dir(None, exe_dir, marker, false),
+                    DataDirOrigin::AppData,
+                    "a shell without the portable lane pins the app sandbox \
+                     (exe_dir={exe_dir:?}, marker={marker})"
+                );
+            }
+        }
     }
 
     #[test]
@@ -289,6 +404,7 @@ mod tests {
             Some(PathBuf::from(
                 "C:\\Users\\user\\AppData\\Roaming\\com.lumicatch.app",
             )),
+            true,
         )
         .expect("the portable lane resolves");
         assert_eq!(resolved, exe_dir.join("data"));
@@ -308,6 +424,7 @@ mod tests {
             Some(PathBuf::from(
                 "C:\\Users\\user\\AppData\\Roaming\\com.lumicatch.app",
             )),
+            true,
         )
         .expect("the redirect lane resolves");
         assert_eq!(resolved, sandbox);
@@ -321,6 +438,7 @@ mod tests {
             None,
             Some(PathBuf::from("C:\\Program Files\\Lumi")),
             Some(app_data.clone()),
+            true,
         )
         .expect("the app-data lane resolves");
         assert_eq!(resolved, app_data);
@@ -330,9 +448,13 @@ mod tests {
     fn wiring_app_data_lane_fails_readable_when_the_resolver_failed() {
         // No redirect, no marker, and Tauri's app-data resolver answered
         // nothing — the historical failure surface, message readable.
-        let error =
-            resolve_data_dir_from(None, Some(PathBuf::from("C:\\Program Files\\Lumi")), None)
-                .expect_err("the unresolved lane fails");
+        let error = resolve_data_dir_from(
+            None,
+            Some(PathBuf::from("C:\\Program Files\\Lumi")),
+            None,
+            true,
+        )
+        .expect_err("the unresolved lane fails");
         assert!(
             error.contains("failed to resolve the application data directory"),
             "the error names the failure: {error}"
@@ -355,11 +477,33 @@ mod tests {
         // *file* occupying the data directory's name.
         std::fs::write(exe_dir.join(PORTABLE_DATA_DIR_NAME), "occupied")
             .expect("the data path is occupied by a file");
-        let error = resolve_data_dir_from(None, Some(exe_dir), None)
+        let error = resolve_data_dir_from(None, Some(exe_dir), None, true)
             .expect_err("the occupied data path fails");
         assert!(
             error.contains("portable data directory"),
             "the error names the portable lane: {error}"
+        );
+    }
+
+    /// T 6.3 / FR-MD-03-A1 — the mobile wiring arm: a marker-carrying
+    /// exe directory on a shell without the portable lane resolves the
+    /// resolver's app-data path (the app sandbox) untouched — the marker
+    /// never even probes, so nothing is created beside the "exe".
+    #[test]
+    fn wiring_mobile_shell_ignores_a_marker_and_lands_on_the_app_sandbox() {
+        let tmp: TempDir = temp_dir("data_dir_mobile_sandbox");
+        let exe_dir = tmp.path.join("program");
+        std::fs::create_dir_all(&exe_dir).expect("the program directory is created");
+        std::fs::write(exe_dir.join(PORTABLE_MARKER_FILE_NAME), "")
+            .expect("the marker is laid down");
+        let app_data = tmp.path.join("sandbox");
+        let resolved =
+            resolve_data_dir_from(None, Some(exe_dir.clone()), Some(app_data.clone()), false)
+                .expect("the mobile lane resolves");
+        assert_eq!(resolved, app_data);
+        assert!(
+            !exe_dir.join(PORTABLE_DATA_DIR_NAME).exists(),
+            "the portable data directory is never created on a mobile shell"
         );
     }
 }

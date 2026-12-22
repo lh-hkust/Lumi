@@ -17,7 +17,9 @@
 //! **Where the file lives** — the same search order the douyin loader
 //! documents (`douyin/sign/config.rs`): `$LUMICATCH_SIGN_CONFIG` (explicit
 //! override; when set, only that path is probed) → `sign_config.toml` next
-//! to the running executable → the current working directory →
+//! to the running executable → `_up_/sign_config.toml` beside the
+//! executable (T 6.3 / FR-MD-03-A5: the bundle-resource spelling the
+//! installed desktop layout carries) → the current working directory →
 //! `../sign_config.toml` (dev layout: `tauri dev` starts the binary with
 //! `src-tauri` as cwd). A missing file is an explicit
 //! [`SignError::ConfigNotFound`] listing every probed location.
@@ -43,6 +45,13 @@ pub const CONFIG_FILE_NAME: &str = "sign_config.toml";
 
 /// Environment variable holding an explicit config path override.
 pub const CONFIG_ENV_OVERRIDE: &str = "LUMICATCH_SIGN_CONFIG";
+
+/// The bundle-resource directory's marker name (T 6.3 / FR-MD-03-A5):
+/// Tauri's resource algorithm maps the out-of-crate `../sign_config.toml`
+/// onto `_up_/sign_config.toml` under the resource root — the loader
+/// probes that spelling beside the executable (the installed desktop
+/// layout) as its second candidate.
+const RESOURCE_DIR_NAME: &str = "_up_";
 
 /// The Kuaishou `[kuaishou]` table of `sign_config.toml`.
 ///
@@ -120,6 +129,21 @@ fn default_search_paths() -> Vec<PathBuf> {
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
             searched.push(dir.join(CONFIG_FILE_NAME));
+            // T 6.3 (FR-MD-03-A5): the bundle-resource spelling — Tauri
+            // maps `../sign_config.toml` onto `_up_/sign_config.toml`
+            // under the resource root, and on an installed desktop shell
+            // that root IS the exe's directory (the NSIS tree carries
+            // `_up_\sign_config.toml` beside the exe, the installer
+            // walk asserts it). Probing it closes the installed-layout
+            // gap: a shortcut launch whose cwd is the install directory
+            // still finds the bundled config. On a mobile shell
+            // `current_exe()` answers the app's native-library directory
+            // — the APK's `assets/_up_/sign_config.toml` is not a
+            // filesystem path, the probe misses, and the loader answers
+            // its loud `ConfigNotFound` (the mobile resource ruling —
+            // putting the asset where the engine can read it — is the
+            // device-window PoC; see the module docs).
+            searched.push(dir.join(RESOURCE_DIR_NAME).join(CONFIG_FILE_NAME));
         }
     }
     if let Ok(cwd) = env::current_dir() {

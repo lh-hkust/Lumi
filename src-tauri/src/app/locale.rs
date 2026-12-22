@@ -15,6 +15,12 @@
 //! motion, not a behavior change (the embedded bytes and the resolved
 //! values are byte-identical).
 
+// T 6.3 (FR-MD-03, F-4 narrowing): the desktop-only callers named below
+// leave the tray menu's locale document reader: the tray is a desktop-only surface (T 6.2's cfg gate); the notification texts' own reader stays live on every shell.
+// Desktop keeps dead-code a hard warning (its callers are compiled);
+// only the mobile build waives it here, at the helper's own home.
+#![cfg_attr(not(desktop), allow(dead_code))]
+
 /// Default UI language: zh-CN, the locale README's default and fallback.
 pub(crate) const DEFAULT_LANGUAGE: &str = "zh-CN";
 

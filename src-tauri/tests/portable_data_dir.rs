@@ -82,7 +82,7 @@ fn fr_sh_05_a1_marker_carrying_copy_puts_every_data_path_in_the_portable_folder(
     let app_data = root.path().join("appdata-roaming");
 
     let data_dir =
-        resolve_data_dir_from(None, Some(exe_dir.clone()), Some(app_data.clone())).unwrap();
+        resolve_data_dir_from(None, Some(exe_dir.clone()), Some(app_data.clone()), true).unwrap();
     assert_eq!(data_dir, exe_dir.join(PORTABLE_DATA_DIR_NAME));
     assert!(
         data_dir.starts_with(&exe_dir),
@@ -123,7 +123,7 @@ fn moving_the_portable_folder_moves_the_whole_data_story_with_it() {
     let outer = TempDir::new("move-outer");
     let first = outer.path().join("first-where");
     let exe_dir = portable_program(&first, "portable");
-    let data_dir = resolve_data_dir_from(None, Some(exe_dir.clone()), None).unwrap();
+    let data_dir = resolve_data_dir_from(None, Some(exe_dir.clone()), None, true).unwrap();
     let db = data_dir.join("lumicatch.db");
     let store = SettingsStore::open(&db).expect("the store opens");
     store
@@ -136,7 +136,7 @@ fn moving_the_portable_folder_moves_the_whole_data_story_with_it() {
     std::fs::rename(&first, &second).expect("the folder moves");
     let moved_exe_dir = second.join("portable");
 
-    let moved = resolve_data_dir_from(None, Some(moved_exe_dir.clone()), None).unwrap();
+    let moved = resolve_data_dir_from(None, Some(moved_exe_dir.clone()), None, true).unwrap();
     assert_eq!(moved, moved_exe_dir.join(PORTABLE_DATA_DIR_NAME));
     let reopened = SettingsStore::open(moved.join("lumicatch.db")).expect("the moved store opens");
     assert_eq!(
@@ -165,12 +165,14 @@ fn portable_and_installed_copies_resolve_disjoint_data_directories() {
         None,
         Some(portable_exe.clone()),
         Some(shared_app_data.clone()),
+        true,
     )
     .expect("the portable lane resolves");
     let installed = resolve_data_dir_from(
         None,
         Some(installed_exe.clone()),
         Some(shared_app_data.clone()),
+        true,
     )
     .expect("the installed lane resolves");
 
@@ -188,7 +190,8 @@ fn portable_and_installed_copies_resolve_disjoint_data_directories() {
         decide_data_dir(
             None,
             Some(&portable_exe),
-            portable_marker_present(&portable_exe)
+            portable_marker_present(&portable_exe),
+            true
         ),
         DataDirOrigin::Portable
     );
@@ -196,7 +199,8 @@ fn portable_and_installed_copies_resolve_disjoint_data_directories() {
         decide_data_dir(
             None,
             Some(&installed_exe),
-            portable_marker_present(&installed_exe)
+            portable_marker_present(&installed_exe),
+            true
         ),
         DataDirOrigin::AppData
     );
@@ -215,6 +219,7 @@ fn the_sandbox_redirect_wins_even_when_a_marker_sits_beside_the_test_exe() {
         Some(sandbox.to_string_lossy().into_owned()),
         Some(exe_dir),
         None,
+        true,
     )
     .expect("the redirect lane resolves");
     assert_eq!(resolved, sandbox, "the sandbox outranks the marker");
@@ -230,9 +235,63 @@ fn an_installed_copy_without_a_marker_uses_the_app_data_lane_verbatim() {
         .join("Roaming")
         .join("com.lumicatch.app");
 
-    let resolved = resolve_data_dir_from(None, Some(exe_dir), Some(app_data.clone()))
+    let resolved = resolve_data_dir_from(None, Some(exe_dir), Some(app_data.clone()), true)
         .expect("the lane resolves");
     assert_eq!(resolved, app_data);
     // The lane does not eagerly create — init_config owns that creation.
     assert!(!resolved.exists());
+}
+
+/// T 6.3 / FR-MD-03-A1 — the mobile shell's fixed-sandbox row, at the
+/// integration caliber: the same marker-carrying program folder that pins
+/// portable mode on a desktop shell resolves the app sandbox when the
+/// shell carries no portable lane (`portable_supported = false`, the
+/// production wiring's `cfg!(desktop)` on a mobile target), and nothing
+/// is ever created beside the "exe" — the data story (database, logs,
+/// library root) all opens under the sandbox the OS granted the app.
+#[test]
+fn fr_md_03_a1_mobile_shell_pins_the_app_sandbox_even_with_a_marker() {
+    let root = TempDir::new("md-a1-sandbox");
+    let exe_dir = portable_program(root.path(), "carries-a-marker");
+    let app_sandbox = root
+        .path()
+        .join("data")
+        .join("user")
+        .join("0")
+        .join("com.lumicatch.app")
+        .join("files");
+    std::fs::create_dir_all(&app_sandbox).expect("the sandbox exists");
+
+    let resolved = resolve_data_dir_from(
+        None,
+        Some(exe_dir.clone()),
+        Some(app_sandbox.clone()),
+        false,
+    )
+    .expect("the mobile lane resolves");
+    assert_eq!(
+        resolved, app_sandbox,
+        "a mobile shell resolves the app sandbox whatever the marker says"
+    );
+    assert!(
+        !exe_dir.join(PORTABLE_DATA_DIR_NAME).exists(),
+        "the portable directory is never created on a mobile shell"
+    );
+
+    // The decision layer's same row, spelled directly (the wiring's facts
+    // reduce to the pure table): marker present, lane absent → AppData.
+    assert_eq!(
+        decide_data_dir(
+            None,
+            Some(&exe_dir),
+            portable_marker_present(&exe_dir),
+            false
+        ),
+        DataDirOrigin::AppData
+    );
+    // The data files the rest of the app opens live under the sandbox:
+    // the config step's database opens there.
+    let store = SettingsStore::open(resolved.join("lumicatch.db")).expect("the store opens");
+    store.set_string("probe", "1").expect("the row lands");
+    assert!(app_sandbox.join("lumicatch.db").is_file());
 }

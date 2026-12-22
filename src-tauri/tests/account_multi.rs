@@ -287,3 +287,112 @@ async fn concurrent_session_access_stays_account_isolated() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// T 6.3 / FR-MD-03 — the KeyProvider seam's injection contract (the
+// mobile key-store path's offline pin, R7)
+// ---------------------------------------------------------------------------
+
+/// The injection point's contract, mock-provider half one:
+/// `AccountService::init_with_provider` builds the whole service over
+/// the injected provider's master key — two services over two different
+/// providers cannot read each other's records (the service-level
+/// spelling of the crypto suite's cross-key pin, proving the *selection*
+/// really flows through the seam and not some platform default).
+#[test]
+fn t63_the_injected_provider_decides_the_master_key() {
+    use lumicatch_lib::account::crypto::StaticKeyProvider;
+    use lumicatch_lib::account::AccountService;
+
+    let first_dir = TempDir::new("md63-a");
+    let second_dir = TempDir::new("md63-b");
+    let provider_a = StaticKeyProvider::labelled([1u8; 32], "vault-a");
+    let provider_b = StaticKeyProvider::labelled([9u8; 32], "vault-b");
+
+    let service_a = AccountService::init_with_provider(
+        &first_dir.path().join("lumicatch.db"),
+        Box::new(provider_a),
+    )
+    .expect("the service builds over provider A");
+    let service_b = AccountService::init_with_provider(
+        &second_dir.path().join("lumicatch.db"),
+        Box::new(provider_b),
+    )
+    .expect("the service builds over provider B");
+
+    // Each service lands a login under its own provider and reads it
+    // back through its own cipher — the injected key is load-bearing.
+    let first = complete_login(
+        &service_a.store,
+        &service_a.cipher,
+        "douyin",
+        "douyin",
+        &account_cookies("A"),
+    )
+    .expect("the login lands under A");
+    let sealed = service_a
+        .store
+        .sealed_cookies(&first)
+        .expect("the record reads back")
+        .expect("the login landed a row");
+    assert_eq!(
+        service_a
+            .cipher
+            .open(&first, "douyin", &sealed)
+            .expect("A opens its own record"),
+        account_header("A")
+    );
+    // B's cipher cannot open A's record: the master keys differ because
+    // the injected providers differ (the seam's selection authority).
+    assert!(
+        service_b.cipher.open(&first, "douyin", &sealed).is_err(),
+        "the other provider's key cannot read the record"
+    );
+}
+
+/// The injection point's contract, mock-provider half two (the mobile
+/// pre-PoC truth): a provider answering the `Vault` error — exactly what
+/// the keyring provider's construction does on a store-less platform
+/// (keyring 4.2 has no Android store, T 6.2's finding) — degrades the
+/// account surface readably: `init_with_provider` errors, nothing else
+/// runs, no panic, no fallback key. This is the offline pin of the
+/// mobile arm's current behavior; the real Keystore PoC is the
+/// device-window item.
+#[test]
+fn t63_a_failing_provider_degrades_readably_never_falls_back() {
+    use lumicatch_lib::account::crypto::{KeyProvider, MasterKeyError};
+    use lumicatch_lib::account::login::LoginError;
+    use lumicatch_lib::account::AccountService;
+
+    struct VaultlessProvider;
+    impl KeyProvider for VaultlessProvider {
+        fn master_key(&self) -> Result<[u8; 32], MasterKeyError> {
+            Err(MasterKeyError::Vault(
+                "the OS credential vault is unavailable (the store-less \
+                 platform's stand-in)"
+                    .to_owned(),
+            ))
+        }
+        fn describe(&self) -> String {
+            "mock/vaultless".to_owned()
+        }
+    }
+
+    let dir = TempDir::new("md63-vault");
+    let outcome = AccountService::init_with_provider(
+        &dir.path().join("lumicatch.db"),
+        Box::new(VaultlessProvider),
+    );
+    let LoginError::MasterKey(error) = outcome
+        .err()
+        .expect("the vaultless provider degrades the account surface")
+    else {
+        panic!("the degradation must be the master-key arm's error");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("the OS credential vault is unavailable"),
+        "the degradation is the readable vault error: {error}"
+    );
+}

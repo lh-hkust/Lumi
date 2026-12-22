@@ -32,7 +32,20 @@
 //! renderer cannot know the resolved root (the `library.root` setting
 //! or the data-dir default; the engine holds the answer for the whole
 //! process lifetime). The same shape as `ui::logging::get_log_directory`.
+//!
+//! T 6.3 (FR-MD-03-A2) adds the shell's **capability declaration** —
+//! [`get_shell_capabilities`], the DTO the frontend trims its
+//! desktop-only UI options against (updater / UpdateBanner, the autostart
+//! switch, the tray-close option, the library-root picker). The
+//! declaration is the one cross-platform channel for those differences:
+//! the *values* come from the assembly layer's `cfg(desktop)` gates (the
+//! desktop-only plugins' compile surface — T 6.2 / FR-MD-02-A3), the
+//! frontend never branches on the platform itself (Phase 5's
+//! capability-declaration discipline), and the desktop build answers
+//! all-capable so its UI renders byte-identically to the pre-declaration
+//! layout.
 
+use serde::Serialize;
 use tauri::Manager;
 
 use crate::core::acquisition::throttle::CONCURRENCY_SETTING_KEY;
@@ -251,6 +264,71 @@ pub async fn pick_library_directory() -> Result<Option<String>, String> {
 }
 
 // ---------------------------------------------------------------------------
+// The shell capability declaration (T 6.3 / FR-MD-03-A2)
+// ---------------------------------------------------------------------------
+
+/// The shell's capability declaration: which desktop-exclusive surfaces
+/// exist on this build (T 6.3 / FR-MD-03-A2).
+///
+/// Every flag mirrors an assembly-layer `cfg(desktop)` gate (T 6.2's
+/// compile surface for the desktop-only plugins and commands): the
+/// declaration *reports* what was assembled, it does not decide it — the
+/// frontend trims its options against the answer (never a platform
+/// branch of its own), and the desktop build's all-true answer keeps its
+/// UI byte-identical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ShellCapabilities {
+    /// The in-app updater lane: the `check_for_updates` /
+    /// `download_update` / `install_update` commands and the
+    /// UpdateBanner that drives them (the updater plugin's compile
+    /// surface, T 6.2 / FR-MD-02-A3).
+    pub updater: bool,
+    /// The tray: its settings entries (the close-to-tray behavior
+    /// option) and the `refresh_tray_menu` command (the language
+    /// switch's tray rebuild).
+    pub tray: bool,
+    /// The OS login entry: the autostart registration command and the
+    /// settings switch that drives it.
+    pub autostart: bool,
+    /// The native library-root directory picker (`rfd` — no mobile
+    /// backend; the mobile shell fixes the library root inside the app
+    /// sandbox, T 6.3's mobile data-dir ruling).
+    pub library_root_picker: bool,
+}
+
+/// The declaration over a shell's desktop-ness — the pure, table-tested
+/// core: a desktop shell declares every surface, a mobile shell none of
+/// them (each is an assembly-layer `cfg(desktop)` gate). The wiring
+/// ([`get_shell_capabilities`]) passes `cfg!(desktop)`; the tests drive
+/// both arms, so the mobile row is pinned on the desktop host too.
+pub fn shell_capabilities_for(desktop: bool) -> ShellCapabilities {
+    ShellCapabilities {
+        updater: desktop,
+        tray: desktop,
+        autostart: desktop,
+        library_root_picker: desktop,
+    }
+}
+
+/// The shell's capability declaration as this build assembled it (the
+/// assembly gate `cfg!(desktop)` — the same alias tauri-build defines
+/// per target; the desktop-only crates' compile surface, T 6.2's
+/// FR-MD-02-A3, is the ground truth this reports).
+pub fn shell_capabilities() -> ShellCapabilities {
+    shell_capabilities_for(cfg!(desktop))
+}
+
+/// Answers the shell's capability declaration (T 6.3 / FR-MD-03-A2) —
+/// the one DTO the frontend trims its desktop-only UI options against.
+/// Pure and synchronous on purpose (no store, no I/O): the answer is a
+/// compile-time fact of the build, and the hostile-input half lives in
+/// the frontend normalizer.
+#[tauri::command]
+pub fn get_shell_capabilities() -> Result<ShellCapabilities, String> {
+    Ok(shell_capabilities())
+}
+
+// ---------------------------------------------------------------------------
 // The paste history (T U.14, UX-R1-08 / IA §3)
 // ---------------------------------------------------------------------------
 
@@ -312,4 +390,51 @@ where
     .await
     .map_err(|error| format!("the settings storage task could not run: {error}"))?
     .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T 6.3 / FR-MD-03-A2 — the declaration's two rows, table-driven:
+    /// a desktop shell declares every desktop-exclusive surface, a
+    /// mobile shell none of them (each flag mirrors an assembly-layer
+    /// `cfg(desktop)` gate). The pure core is driven on the host so the
+    /// mobile row is pinned here too; the wiring's `cfg!(desktop)` pick
+    /// is compile-verified per target (the Android cross-build compiles
+    /// the false arm).
+    #[test]
+    fn shell_capability_declaration_table() {
+        let desktop = shell_capabilities_for(true);
+        assert!(desktop.updater, "desktop carries the updater lane");
+        assert!(desktop.tray, "desktop carries the tray");
+        assert!(desktop.autostart, "desktop carries the autostart entry");
+        assert!(
+            desktop.library_root_picker,
+            "desktop carries the library-root picker"
+        );
+
+        let mobile = shell_capabilities_for(false);
+        assert!(!mobile.updater, "mobile has no updater (T 6.2's cfg gate)");
+        assert!(!mobile.tray, "mobile has no tray");
+        assert!(!mobile.autostart, "mobile has no OS login entry");
+        assert!(
+            !mobile.library_root_picker,
+            "mobile has no native directory picker (rfd has no backend)"
+        );
+
+        // The two rows are total inverses (every flag flips together —
+        // the assembly gates are one dimension, not per-flag platform
+        // conditions).
+        assert_ne!(desktop, mobile);
+    }
+
+    /// The command surface: the pure declaration crosses IPC unchanged
+    /// (the command is a plain read — the normalizer's hostile half is
+    /// the frontend's, this pins the Rust arm's answer).
+    #[test]
+    fn get_shell_capabilities_answers_the_build_declaration() {
+        let answered = get_shell_capabilities().expect("the declaration answers");
+        assert_eq!(answered, shell_capabilities());
+    }
 }

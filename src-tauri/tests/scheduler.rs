@@ -1796,3 +1796,146 @@ async fn tsk_10_a_started_idle_run_survives_the_battery_flip() {
     );
     scheduler.stop();
 }
+
+/// T 6.3 / FR-MD-03-H4 (the offline half of the mobile suspend/resume
+/// shape): the scheduler is **live** — past its startup window, with a
+/// task whose projection points one interval out — when the process is
+/// frozen for a stretch spanning several trigger points (the mobile
+/// backgrounded app: the OS pauses the whole process, nothing runs and
+/// nothing fires), then thawed. The freeze is modeled by the
+/// [`JumpingClock`]: both clock axes jump together (the honest model of
+/// real time moving on while the process did not — the anchor mapping
+/// stays valid, and tokio's paused timers never fire the loop because
+/// nothing executes during the freeze). On resume the loop's next
+/// evaluation sees the projection 1.5 intervals in the past and fires
+/// **exactly one** merged catch-up — the TSK-06/TSK-03 merge semantics
+/// reused verbatim (跨多个触发点只补一次), never a queue — and the
+/// projection resets onto the catch-up's own anchor. The process-death
+/// sibling (suspend → OS kill → relaunch) is the startup wave TSK-06
+/// suite above; the on-device resume is the device-window item this
+/// offline pin stands in for.
+#[tokio::test(start_paused = true)]
+async fn fr_md_03_h4_live_loop_resumes_into_one_merged_catchup() {
+    let harness = harness("md-h4-resume").await;
+    // The clock anchors before the freeze; the scheduler goes live with
+    // the startup mark at once (no offline elapse to hold for).
+    let clock = Arc::new(JumpingClock::default());
+    let scheduler = harness.start_scheduler_booting(Arc::clone(&clock) as Arc<dyn ScheduleClock>);
+    scheduler.mark_startup_complete();
+
+    // A task whose first run the scheduler itself fired (the
+    // immediate-due rule: a task with no run yet is due on its first
+    // evaluation once the startup window is past) — the loop's own
+    // evaluation has written the TSK-01 projection one interval past
+    // that run's anchor. No manual spawn: the freeze shape must not
+    // race the scheduler's own coalescing.
+    let task_id = interval_task(&harness, "w-001", MIN_INTERVAL_SECS).await;
+    let first_runs = await_run_count(&harness, task_id, 1).await;
+    await_run_state(&harness, first_runs[0].id, RunState::Succeeded).await;
+    // The projection is the loop's own: one interval past the first
+    // run's anchor (persisted by the fire's bookkeeping).
+    let task = harness.store.task(task_id).unwrap();
+    assert!(
+        task.next_run_at.is_some(),
+        "the first fire persisted the projection: {:?}",
+        task.next_run_at
+    );
+
+    // The freeze: 2.5 intervals of real time pass with the process
+    // frozen — no sleep, no timer, nothing fires. Both axes jump by the
+    // same stretch (the anchor mapping the projection depends on still
+    // holds; the loop's next read of "now" is the post-thaw truth).
+    clock.jump(Duration::from_secs(
+        2 * MIN_INTERVAL_SECS + MIN_INTERVAL_SECS / 2,
+    ));
+
+    // The resume: the loop's next evaluation (its rescan tick, ≤30s
+    // simulated) sees the past projection and fires ONE catch-up run —
+    // the two-plus missed trigger points never queue.
+    let runs = await_run_count(&harness, task_id, 2).await;
+    let catchup = await_run_state(&harness, runs[1].id, RunState::Succeeded).await;
+
+    // The wave is spent: a further stretch (well inside the next natural
+    // elapse) adds nothing — the total stays at exactly two runs, and
+    // the projection has reset onto the catch-up's anchor.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let final_runs = harness.store.runs_of_task(task_id).unwrap();
+    assert_eq!(
+        final_runs.len(),
+        2,
+        "the resume fired one merged catch-up, never a queue: {final_runs:?}"
+    );
+    let task = harness.store.task(task_id).unwrap();
+    let projected = task
+        .next_run_at
+        .as_deref()
+        .and_then(lumicatch_lib::core::scheduler::parse_wall_utc)
+        .expect("the projection follows the catch-up");
+    let catchup_start = catchup
+        .started_at
+        .as_deref()
+        .and_then(lumicatch_lib::core::scheduler::parse_wall_utc)
+        .expect("the catch-up's start stamp parses");
+    assert!(
+        projected
+            .duration_since(catchup_start)
+            .expect("the projection is after the catch-up")
+            >= Duration::from_secs(3590),
+        "the next elapse is a full interval past the catch-up's anchor"
+    );
+    scheduler.stop();
+}
+
+/// The freeze-modeling clock for the H4 resume shape: a wall-consistent
+/// wrapper whose two axes jump together on demand. Both `now()` and
+/// `wall_now()` advance by the jumped offset, the wall→monotonic map
+/// carries the offset (a stamp written before the jump keeps its
+/// pre-freeze age on the scheduler's axis), and `wall_of` is the
+/// consistent inverse — exactly the arithmetic of a process frozen
+/// while the real clocks ran on: the anchor pair the inner clock took
+/// at construction still describes both axes, and only "now" moved.
+#[derive(Debug, Clone, Default)]
+struct JumpingClock {
+    /// The pre-freeze mapping (anchored at construction).
+    inner: TokioScheduleClock,
+    /// How much real time the freeze let pass (both axes).
+    offset: Arc<Mutex<Duration>>,
+}
+
+impl JumpingClock {
+    /// Advances both axes by `by` — the freeze's thaw.
+    fn jump(&self, by: Duration) {
+        let mut offset = self.offset.lock().expect("the jump lock");
+        *offset += by;
+    }
+
+    fn offset(&self) -> Duration {
+        *self.offset.lock().expect("the jump lock")
+    }
+}
+
+impl ScheduleClock for JumpingClock {
+    fn now(&self) -> tokio::time::Instant {
+        self.inner.now() + self.offset()
+    }
+
+    fn wall_now(&self) -> SystemTime {
+        self.inner.wall_now() + self.offset()
+    }
+
+    fn instant_of(&self, wall: SystemTime) -> tokio::time::Instant {
+        self.inner.instant_of(wall) + self.offset()
+    }
+
+    fn wall_of(&self, at: tokio::time::Instant) -> SystemTime {
+        // The subtraction runs on the std axis (tokio's Instant is a
+        // newtype over it): the scheduler only maps instants it read
+        // from `now()`, so the offset never exceeds `at` — the checked
+        // form falls back to the anchor on a hypothetical underflow.
+        let at = at.into_std();
+        let unjumped = at
+            .checked_sub(self.offset())
+            .unwrap_or_else(|| self.inner.now().into_std());
+        self.inner.wall_of(tokio::time::Instant::from_std(unjumped))
+    }
+}

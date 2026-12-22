@@ -81,6 +81,12 @@
 //! other reader's measurement — a valid recent estimate), and only a
 //! read past the guard refreshes the counters.
 
+// T 6.3 (FR-MD-03, F-4 narrowing): the desktop-only callers named below
+// leave tick_silence_ms: the Windows input-sampler's diagnostic lane; the non-Windows idle input is the documented placeholder (the same caliber the power source keeps).
+// Desktop keeps dead-code a hard warning (its callers are compiled);
+// only the mobile build waives it here, at the helper's own home.
+#![cfg_attr(not(desktop), allow(dead_code))]
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};

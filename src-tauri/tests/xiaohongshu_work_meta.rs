@@ -924,6 +924,51 @@ fn a_missing_xiaohongshu_section_skips_registration_loudly() {
     );
 }
 
+/// T 6.3 / FR-MD-03-A5 — the hostile states at the registration seam:
+/// every construction error kind (an unreachable file, a corrupted file)
+/// takes the same loud-skip lane the missing-section error does — no
+/// panic, the registry holds no xiaohongshu adapter, the siblings keep
+/// running. The wiring's unified registration (app/mod.rs N-1: every
+/// shell's construction outcome flows through `register_with`) leans on
+/// exactly this seam, so a missing or damaged config can never abort the
+/// app's startup on either shell.
+#[test]
+fn a_missing_or_corrupted_config_file_never_panics_the_registration() {
+    let unreachable = SignError::ConfigNotFound {
+        searched: vec![
+            std::path::PathBuf::from("/native-lib/sign_config.toml"),
+            std::path::PathBuf::from("/native-lib/_up_/sign_config.toml"),
+        ],
+    };
+    let mut registry = AdapterRegistry::new();
+    let sibling = MockServer::start(Vec::new());
+    registry.register(Box::new(
+        lumicatch_lib::platform::douyin::DouyinAdapter::with_client(mock_client(sibling.addr)),
+    ));
+    lumicatch_lib::platform::xiaohongshu::register_with(&mut registry, Err(unreachable));
+    assert!(
+        registry.get(PLATFORM).is_none(),
+        "the unreachable file skips loudly"
+    );
+    assert!(
+        registry
+            .find_by_url("https://www.douyin.com/video/7301929012345678901/")
+            .is_some(),
+        "the sibling platform survives the unreachable-config skip"
+    );
+
+    let corrupted = SignError::ConfigParse {
+        path: std::path::PathBuf::from("sign_config.toml"),
+        message: "stream did not contain valid UTF-8".to_owned(),
+    };
+    let mut registry = AdapterRegistry::new();
+    lumicatch_lib::platform::xiaohongshu::register_with(&mut registry, Err(corrupted));
+    assert!(
+        registry.get(PLATFORM).is_none(),
+        "the corrupted file skips loudly"
+    );
+}
+
 /// The restored section registers and claims (the other half of the
 /// decision seam).
 #[test]

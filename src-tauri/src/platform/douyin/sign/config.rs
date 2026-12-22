@@ -12,9 +12,15 @@
 //! 1. `$LUMICATCH_SIGN_CONFIG` — explicit override (tests, support tooling);
 //!    when set, only that path is probed;
 //! 2. `sign_config.toml` next to the running executable (installed layout —
+//! 3. `_up_/sign_config.toml` beside the running executable (T 6.3 /
+//!    FR-MD-03-A5: the bundle-resource spelling — Tauri maps the
+//!    out-of-crate `../sign_config.toml` onto `_up_/` under the resource
+//!    root, which on an installed desktop shell IS the exe's directory,
+//!    so a shortcut launch whose cwd is the install directory still finds
+//!    the bundled file);
 //!    the file travels with the app bundle);
-//! 3. `sign_config.toml` in the current working directory;
-//! 4. `../sign_config.toml` relative to the working directory (dev layout:
+//! 5. `sign_config.toml` in the current working directory;
+//! 5. `../sign_config.toml` relative to the working directory (dev layout:
 //!    `tauri dev` starts the binary with `src-tauri` as cwd, so this finds
 //!    the repository-root file).
 //!
@@ -32,6 +38,13 @@ pub const CONFIG_FILE_NAME: &str = "sign_config.toml";
 
 /// Environment variable holding an explicit config path override.
 pub const CONFIG_ENV_OVERRIDE: &str = "LUMICATCH_SIGN_CONFIG";
+
+/// The bundle-resource directory's marker name (T 6.3 / FR-MD-03-A5):
+/// Tauri's resource algorithm maps the out-of-crate `../sign_config.toml`
+/// onto `_up_/sign_config.toml` under the resource root — the loader
+/// probes that spelling beside the executable (the installed desktop
+/// layout) as its second candidate.
+const RESOURCE_DIR_NAME: &str = "_up_";
 
 /// The douyin `[douyin]` table of `sign_config.toml`.
 ///
@@ -150,6 +163,21 @@ fn default_search_paths() -> Vec<PathBuf> {
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
             searched.push(dir.join(CONFIG_FILE_NAME));
+            // T 6.3 (FR-MD-03-A5): the bundle-resource spelling — Tauri
+            // maps `../sign_config.toml` onto `_up_/sign_config.toml`
+            // under the resource root, and on an installed desktop shell
+            // that root IS the exe's directory (the NSIS tree carries
+            // `_up_\sign_config.toml` beside the exe, the installer
+            // walk asserts it). Probing it closes the installed-layout
+            // gap: a shortcut launch whose cwd is the install directory
+            // still finds the bundled config. On a mobile shell
+            // `current_exe()` answers the app's native-library directory
+            // — the APK's `assets/_up_/sign_config.toml` is not a
+            // filesystem path, the probe misses, and the loader answers
+            // its loud `ConfigNotFound` (the mobile resource ruling —
+            // putting the asset where the engine can read it — is the
+            // device-window PoC; see the module docs).
+            searched.push(dir.join(RESOURCE_DIR_NAME).join(CONFIG_FILE_NAME));
         }
     }
     if let Ok(cwd) = env::current_dir() {
@@ -262,8 +290,66 @@ mod tests {
     /// The env override wins and short-circuits the search; a set-but-missing
     /// override is an error naming the path rather than a silent fallback to
     /// other locations.
+    /// T 6.3 / FR-MD-03-A5 — the bundle-resource probe: the search list
+    /// carries `_up_/sign_config.toml` beside the executable (the resource
+    /// root's spelling — the NSIS installed tree lays the file there), so
+    /// an installed launch whose cwd is the install directory still finds
+    /// the bundled config. The probe is structural: the list order pins
+    /// the exe-dir probe first, the resource spelling immediately after.
+    /// (This test reads no env var — `default_search_paths` with the
+    /// override unset; the env-juggling test below stays the suite's only
+    /// override consumer.)
+    #[test]
+    fn search_paths_probe_the_resource_root_spelling_beside_the_exe() {
+        let _guard = SEARCH_ENV_LOCK.lock().expect("the search-env lock");
+        let searched = default_search_paths();
+        let exe = env::current_exe().expect("the test binary has an exe path");
+        let exe_dir = exe.parent().expect("the exe has a parent directory");
+        assert_eq!(
+            searched.first(),
+            Some(&exe_dir.join(CONFIG_FILE_NAME)),
+            "the exe-dir probe stays first: {searched:?}"
+        );
+        assert!(
+            searched.contains(&exe_dir.join(RESOURCE_DIR_NAME).join(CONFIG_FILE_NAME)),
+            "the resource spelling is probed beside the exe: {searched:?}"
+        );
+        // Order: the resource spelling is the SECOND exe-relative probe.
+        let resource_index = searched
+            .iter()
+            .position(|path| path == &exe_dir.join(RESOURCE_DIR_NAME).join(CONFIG_FILE_NAME))
+            .expect("the resource probe exists");
+        assert_eq!(
+            resource_index, 1,
+            "exe-dir probe, then the resource spelling: {searched:?}"
+        );
+    }
+
+    /// FR-MD-03-A5's hostile states through `load_from`: an unreadable
+    /// (corrupted-binary) file answers the readable `ConfigParse` error —
+    /// never a panic, never a silently-wrong salt.
+    #[test]
+    fn corrupted_file_is_a_readable_parse_error_never_a_panic() {
+        let path = temp_config("corrupted.toml");
+        fs::write(&path, [0xffu8, 0xfe, 0x00, 0x01, 0x80]).expect("write binary garbage");
+        let err = SignConfig::load_from(&path).expect_err("corrupted file must error");
+        match err {
+            SignError::ConfigParse { path: at, .. } => assert_eq!(at, path),
+            other => panic!("expected ConfigParse, got {other:?}"),
+        }
+    }
+
+    /// Serializes the two tests that observe the process-global
+    /// `LUMICATCH_SIGN_CONFIG` (the override test sets/removes it; the
+    /// resource-probe test reads the search list, which consults the
+    /// same variable) — the suite runs multi-threaded, and the pair
+    /// would otherwise race the env between them (T 6.3: the probe test
+    /// joined the env-reading family, so the pair now shares one lock).
+    static SEARCH_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn env_override_points_at_exactly_one_location() {
+        let _guard = SEARCH_ENV_LOCK.lock().expect("the search-env lock");
         let dir = env::temp_dir().join(format!("lumicatch-sign-env-test-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("override.toml");

@@ -16,6 +16,11 @@ import { useActivationStatus } from "@/components/activation-gate";
 import { SWITCH_ROWS } from "@/lib/journey-copy";
 import { DEFAULT_QUALITY, type ContentSwitchKey } from "@/lib/download-defaults";
 import {
+  ALL_SHELL_CAPABILITIES,
+  shellCapabilities,
+  type ShellCapabilities,
+} from "@/lib/shell-capabilities";
+import {
   INITIAL_AUTOSTART_VALUES,
   INITIAL_CLOSE_BEHAVIOR_VALUES,
   INITIAL_CLIPBOARD_LISTEN_VALUES,
@@ -195,6 +200,33 @@ function ApplyError({ error }: { error: SettingsErrorCode | null }) {
 }
 
 // ---------------------------------------------------------------------------
+// The shell capability declaration (T 6.3 / FR-MD-03-A2)
+// ---------------------------------------------------------------------------
+
+/**
+ * The shell's capability declaration as component state (T 6.3): starts
+ * at the all-capable default (a desktop build renders exactly as it did
+ * before the declaration existed — no flash, no missing option) and
+ * lands the loaded answer. The app shell warms the memoized promise at
+ * mount (`app-layout.tsx`), so the answer is settled before this page
+ * renders in practice; the default also covers the node test lane
+ * (no bridge → all-capable).
+ */
+export function useShellCapabilities(): ShellCapabilities {
+  const [capabilities, setCapabilities] = useState<ShellCapabilities>(ALL_SHELL_CAPABILITIES);
+  useEffect(() => {
+    let cancelled = false;
+    void shellCapabilities().then((answer) => {
+      if (!cancelled) setCapabilities(answer);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return capabilities;
+}
+
+// ---------------------------------------------------------------------------
 // The applied-state shell: one reducer per section over the pure controllers
 // ---------------------------------------------------------------------------
 
@@ -269,6 +301,15 @@ export interface DownloadSectionViewProps {
   onRedownloadMissing: (value: boolean) => void;
   onBatteryIdleProtection: (value: boolean) => void;
   onPickLibraryRoot: () => void;
+  /**
+   * Whether the native directory picker exists on this shell (T 6.3 /
+   * FR-MD-03-A2: the capability declaration's flag — a mobile shell
+   * has no `rfd` backend and fixes the library root inside the app
+   * sandbox). Defaults to available: the desktop render (and the
+   * existing tests) keep the picker; a trimmed declaration crops the
+   * button, leaving the read-only location display.
+   */
+  libraryRootPickerAvailable?: boolean;
 }
 
 /** The download section's rendered contract (presentational — the tests render it directly). */
@@ -278,6 +319,7 @@ export function DownloadSectionView({
   onRedownloadMissing,
   onBatteryIdleProtection,
   onPickLibraryRoot,
+  libraryRootPickerAvailable = true,
 }: DownloadSectionViewProps) {
   const { t } = useTranslation();
   const { values, busy, loaded, error } = state;
@@ -343,15 +385,17 @@ export function DownloadSectionView({
                   directoryUnavailable ? t("settings.download.library_directory_unavailable") : ""
                 }
               />
-              <AppButton
-                variant="outline"
-                size="sm"
-                disabled={busy}
-                onClick={onPickLibraryRoot}
-                data-settings-pick-library-root="true"
-              >
-                {t("settings.download.library_directory_change")}
-              </AppButton>
+              {libraryRootPickerAvailable ? (
+                <AppButton
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={onPickLibraryRoot}
+                  data-settings-pick-library-root="true"
+                >
+                  {t("settings.download.library_directory_change")}
+                </AppButton>
+              ) : null}
             </div>
             {rootPendingRestart && (
               <p className="text-xs text-muted-foreground" role="status">
@@ -369,10 +413,14 @@ export function DownloadSectionView({
 /** The download section: the live values read on mount, every edit applied through the controllers. */
 export function DownloadSection() {
   const [state, commit] = useAppliedSection(loadDownloadValues, INITIAL_DOWNLOAD_VALUES);
+  // T 6.3 (FR-MD-03-A2): the picker crops against the shell's
+  // declaration — no platform branch, the DTO's answer decides.
+  const capabilities = useShellCapabilities();
   const values = state.values;
   return (
     <DownloadSectionView
       state={state}
+      libraryRootPickerAvailable={capabilities.libraryRootPicker}
       onConcurrency={(limit) =>
         void commit({ ...values, concurrency: limit }, applyConcurrency(values, limit))
       }
@@ -758,6 +806,11 @@ export function AboutSection() {
   // T 4.5 (FR-SH-06): the manual update check — one inline answer line,
   // never a modal (the banner above the routed pages carries the
   // follow-up flow).
+  // T 6.3 (FR-MD-03-A2): the manual check row crops with the updater
+  // capability — a shell without the update lane offers no check button
+  // (the lane's calls are gated in lib/update.ts as well, so nothing
+  // unreachable is ever invoked).
+  const capabilities = useShellCapabilities();
   const [checkLine, setCheckLine] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
   const onCheckUpdates = useCallback(() => {
@@ -788,22 +841,24 @@ export function AboutSection() {
         <dt className="text-muted-foreground">{t("settings.about.build")}</dt>
         <dd data-settings-about="build">{channel}</dd>
       </dl>
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        <AppButton
-          variant="outline"
-          size="sm"
-          data-settings-check-updates="true"
-          disabled={checking}
-          onClick={onCheckUpdates}
-        >
-          {checking ? t("update.check.checking") : t("update.check.action")}
-        </AppButton>
-        {checkLine !== null ? (
-          <span data-settings-check-updates-line="true" className="text-muted-foreground text-xs">
-            {checkLine}
-          </span>
-        ) : null}
-      </div>
+      {capabilities.updater ? (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <AppButton
+            variant="outline"
+            size="sm"
+            data-settings-check-updates="true"
+            disabled={checking}
+            onClick={onCheckUpdates}
+          >
+            {checking ? t("update.check.checking") : t("update.check.action")}
+          </AppButton>
+          {checkLine !== null ? (
+            <span data-settings-check-updates-line="true" className="text-muted-foreground text-xs">
+              {checkLine}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       {/* T 4.6 (FR-SH-09): the activation entry — a block inside "about"
           (FR-SH-11 fixes the page at eight sections). */}
       <ActivationPanel />

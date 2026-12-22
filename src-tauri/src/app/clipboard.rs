@@ -38,6 +38,30 @@
 //! (plain text, an image, an empty read) is the other silence, for both
 //! lanes.
 //!
+//! ## The mobile clipboard ruling (T 6.3 / FR-MD-03 — pinned compliance)
+//!
+//! Android 10+ restricts background clipboard **reads**: an app without
+//! focus (backgrounded, or another app in the foreground) cannot read
+//! the clipboard at all — the OS answers nothing, not stale data. That
+//! platform rule makes this module's existing semantics the compliant
+//! shape with **zero mobile changes** (the ruling 确认并钉住):
+//!
+//! * the *listener* only ever reads meaningfully while the app is in
+//!   the foreground (the no-fight rule below holds it while the window
+//!   is focused; an Android backgrounded read answers nothing
+//!   anyway), so the silent-watcher lane degrades to a no-op behind
+//!   the OS's own gate, never an error surface;
+//! * the *tray's* paste-collect lane does not exist on a mobile shell
+//!   (no tray — the capability declaration crops it, FR-MD-03-A2),
+//!   and the user-facing paste lane is the smart bar's own foreground
+//!   paste (the J1 entry), which reads the clipboard exactly when the
+//!   app has focus — the foreground-read semantics the restriction
+//!   demands.
+//!
+//! No mobile branch exists in this module (D1's red line): the OS's
+//! restriction is the gate, the code's shape already passes through
+//! it.
+//!
 //! ## The listener does not fight the smart bar (IA-02)
 //!
 //! The listener never acts while the main window holds the keyboard
@@ -63,6 +87,12 @@
 //! tick reads the switch and touches nothing else (the clipboard
 //! included). No busy spin, and no platform-specific event plumbing, so
 //! the lane stays portable and testable.
+
+// T 6.3 (FR-MD-03, F-4 narrowing): the desktop-only callers named below
+// leave the tray's paste lane (paste_and_collect / read_clipboard_text / the TrayPaste route): the desktop tray menu is its only caller; a mobile shell has no tray, and its smart-bar paste is the frontend's own lane (the Android-10+ compliance note above).
+// Desktop keeps dead-code a hard warning (its callers are compiled);
+// only the mobile build waives it here, at the helper's own home.
+#![cfg_attr(not(desktop), allow(dead_code))]
 
 use std::sync::Arc;
 

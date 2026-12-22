@@ -163,8 +163,7 @@ pub fn register_with(
         Ok(adapter) => registry.register(Box::new(adapter)),
         Err(error) => tracing::error!(
             %error,
-            "the Kuaishou adapter is not registered: sign_config.toml carries no [kuaishou] \
-             section; Kuaishou links will report unsupported until the section is restored"
+            "the Kuaishou adapter is not registered: sign_config.toml was unreachable, \n             unparseable, or carries no [kuaishou] section — the error above names which; \n             Kuaishou links will report unsupported until the config is restored"
         ),
     }
 }

@@ -25,6 +25,12 @@
 //! [`handle_run_finished`], a sign-in expiry through
 //! [`super::session::handle_session_expired`].
 
+// T 6.3 (FR-MD-03, F-4 narrowing): the desktop-only callers named below
+// leave the notification click route's Windows/desktop helpers (perform_click, activation_destination, main_window_focused): the Windows toast's in-process callback and the desktop focus fact are the desktop callers; the mobile watching source is the lifecycle fact (T 6.3).
+// Desktop keeps dead-code a hard warning (its callers are compiled);
+// only the mobile build waives it here, at the helper's own home.
+#![cfg_attr(not(desktop), allow(dead_code))]
+
 use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, Manager, Runtime};
@@ -206,12 +212,44 @@ pub(crate) struct Moment {
 
 impl Moment {
     /// Reads the moment through its two sources: the managed quiet source
-    /// (absent means not quiet) and the main window's focus.
+    /// (absent means not quiet) and the watching fact (the shell's own
+    /// source — see [`watching_now`]).
     async fn now<R: Runtime>(app: &AppHandle<R>) -> Self {
         Self {
             quiet: is_quiet(app),
-            watching: main_window_focused(app).await,
+            watching: watching_now(app).await,
         }
+    }
+}
+
+/// The "user is watching the app" fact's source (T 6.3 / FR-MD-03-A3 —
+/// the foreground gate's mobile redefinition, phase ruling 前台闸移动重
+/// 定义（app 生命周期前后台）).
+///
+/// The desktop shell keeps the historical fact unchanged: the main
+/// window's keyboard focus ([`main_window_focused`], byte-identical).
+/// The mobile shell answers with the app's lifecycle foreground state
+/// ([`crate::app::lifecycle::AppLifecycle`], maintained by the
+/// window-event router from tao's Suspended/Resumed pair — the
+/// assembly-layer cfg gate D1 ① allows; the OS pauses the whole app, so
+/// "the window has focus" is not a question there, and a backgrounded
+/// app is the background user the gate exists for).
+///
+/// The gate's *decision* is untouched either way: `gate`'s pure function
+/// over the `Moment` (and its suite) is byte-identical — only the fact
+/// source is shell-specific.
+async fn watching_now<R: Runtime>(app: &AppHandle<R>) -> bool {
+    #[cfg(desktop)]
+    {
+        main_window_focused(app).await
+    }
+    #[cfg(not(desktop))]
+    {
+        // The app-lifecycle fact; a missing state reads foreground (the
+        // conservative direction for this gate — an unknown watching
+        // state holds notifications back, never silently sends them).
+        app.try_state::<crate::app::lifecycle::AppLifecycle>()
+            .is_some_and(|state| state.is_foreground())
     }
 }
 
@@ -507,6 +545,71 @@ mod tests {
             finished(RunState::Succeeded, None, 2, 0),
         ));
         assert_eq!(shown(&sink).len(), 1);
+    }
+
+    /// T 6.3 / FR-MD-03 (H1's denied-permission hostile lane, offline):
+    /// a channel that refuses every show — the shape a denied
+    /// notification permission produces on the mobile plugin channel (and
+    /// any platform channel failure) — never panics and never breaks the
+    /// rest of the flow: `notify` answers false (nothing was handed to the
+    /// system), the call returns, and the next event's path is untouched.
+    /// The permission *request* flow itself (grant/deny on a real device)
+    /// is the device-window item; this pins the degradation contract the
+    /// app falls back on when the answer is deny.
+    #[test]
+    fn a_refusing_channel_degrades_to_a_quiet_false_never_a_panic() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        struct RefusingSink(AtomicUsize);
+        impl NotificationSink for RefusingSink {
+            fn show(&self, _notification: &NotificationRequest) -> Result<(), String> {
+                self.0.fetch_add(1, AtomicOrdering::SeqCst);
+                Err("permission denied (the hostile lane's stand-in)".to_owned())
+            }
+        }
+
+        // The harness shape, with the refusing sink as the channel: an
+        // unset switch (default on), a toggle quiet source answering
+        // not-quiet (the real SystemQuiet reads this machine's own
+        // focus/DND state, which would make the test machine-dependent),
+        // and the expiry record — every gate open, the refusal the only
+        // variable.
+        let app = tauri::test::mock_app();
+        let store = SettingsStore::open_in_memory().expect("in-memory store");
+        app.manage(store);
+        let sink = Arc::new(RefusingSink(AtomicUsize::new(0)));
+        app.manage(Arc::clone(&sink) as Arc<dyn NotificationSink>);
+        app.manage(
+            Arc::new(crate::app::notification::test_support::ToggleQuiet(
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            )) as Arc<dyn QuietSource>,
+        );
+        app.manage(crate::app::notification::session::ExpiryNotices::default());
+
+        let text = NotificationText::new("t".to_owned(), "b".to_owned());
+        let request = NotificationBuilder::about(text)
+            .need_to_know(NeedToKnow::Yes)
+            .need_now(NeedNow::No)
+            .next_step(NextStep::Nothing)
+            .build();
+        let delivered = tauri::async_runtime::block_on(notify(app.handle(), request));
+        assert!(!delivered, "a refusing channel answers not-delivered");
+        assert_eq!(
+            sink.0.load(AtomicOrdering::SeqCst),
+            1,
+            "the channel was consulted exactly once"
+        );
+        // The app is still fully alive: a second run through the same
+        // lane consults the channel again and still answers false.
+        let text = NotificationText::new("t2".to_owned(), "b2".to_owned());
+        let request = NotificationBuilder::about(text)
+            .need_to_know(NeedToKnow::Yes)
+            .need_now(NeedNow::No)
+            .next_step(NextStep::Nothing)
+            .build();
+        let again = tauri::async_runtime::block_on(notify(app.handle(), request));
+        assert!(!again);
+        assert_eq!(sink.0.load(AtomicOrdering::SeqCst), 2);
     }
 
     /// Two names are a contract with the frontend: the settings page

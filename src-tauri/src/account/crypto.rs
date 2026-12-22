@@ -35,6 +35,45 @@
 //! task, not T 3.1. [`platform_key_provider`] is the single selection
 //! point where it will slot in.
 //!
+//! # The mobile key-store path (T 6.3 / FR-MD-03, R7 — the registered
+//! design)
+//!
+//! keyring 4.2 (`v1`) has **no Android store**: the crate's target
+//! table selects no credential store for android (T 6.2's verified
+//! finding, `toolchain-support-table.md` §二), so `Entry::new` fails at
+//! runtime and the keyring provider maps that to the readable
+//! [`MasterKeyError::Vault`] — the account surface's documented
+//! degradation (`init_account_state` logs and the login commands
+//! answer the readable error; the rest of the app runs unchanged).
+//! That is today's honest mobile behavior: degraded, never a wrong key,
+//! never a silent fallback.
+//!
+//! The mobile *implementation* lands through this seam —
+//! `AccountService::init_with_provider` (T 6.3) is the injection point
+//! the app assembly layer owns; the account context itself carries no
+//! platform branch (D1's red line). The registered candidates, each
+//! gated before landing:
+//!
+//! 1. **Android Keystore / iOS Keychain behind a `KeyProvider`
+//!    implementation** — the preferred end state; requires Kotlin/Swift
+//!    glue (D1's 自定义原生代码最小化 ruling: a candidate scenario,
+//!    design review + 红线合规论证) or a JNI bridge, and the
+//!    write/read/delete PoC on a real device (the H2 device-window
+//!    item);
+//! 2. **tauri-plugin-stronghold** — an official-plugin alternative;
+//!    a new cargo dependency, so it enters only through
+//!    dependency-governance R1–R4 + a license audit;
+//! 3. **a key file in the app sandbox + `0600`** — the Linux
+//!    degradation's caliber, the weakest option (the OS sandbox is the
+//!    only protection); a last resort to be ruled on, not defaulted to.
+//!
+//! Until one lands, the mobile app assembles the keyring default and
+//! degrades readably. The seam's cross-platform contract is pinned
+//! offline by the mock-provider suites: `StaticKeyProvider` (the fixed
+//! mock) proves provider selection decides the master key, and a
+//! failing mock proves the `Vault` error degrades the account surface
+//! without touching anything else.
+//!
 //! Testing seam: [`KeyProvider`] keeps the vault behind a trait —
 //! [`KeyringKeyProvider`] is the production provider,
 //! [`StaticKeyProvider`] is the tests' (the vault itself is thin enough

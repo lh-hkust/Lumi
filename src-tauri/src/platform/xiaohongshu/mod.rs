@@ -200,9 +200,10 @@ pub fn register_with(
         Ok(adapter) => registry.register(Box::new(adapter)),
         Err(error) => tracing::error!(
             %error,
-            "the Xiaohongshu adapter is not registered: sign_config.toml carries no \
-             [xiaohongshu] section; Xiaohongshu links will report unsupported until the \
-             section is restored"
+            "the Xiaohongshu adapter is not registered: sign_config.toml was unreachable, \
+             unparseable, or carries no [xiaohongshu] section — the error above names \
+             which; Xiaohongshu links will report unsupported until the config is \
+             restored (T 6.3 / FR-MD-03-A5: never a brick, never a wrong salt)"
         ),
     }
 }

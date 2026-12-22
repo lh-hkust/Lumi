@@ -76,10 +76,12 @@
 `src-tauri/gen/android` 是 `tauri android init`（Tauri CLI 2.13.1）生成的 Gradle 工程，**已入库**——它是构建链的一部分（`.gitignore` 只忽略 `src-tauri/gen/schemas/` 等每次构建重写的产物）。日常只需 `tauri android build`；**不要重跑 `init`**（会覆盖 `app/build.gradle.kts` 里钉住的 NDK / SDK / 签名配置）。
 
 ```bash
-# 每条命令显式导出：setx 的变量不一定被当前 shell 继承
-export ANDROID_HOME='D:\DevOps\IDE\Android\Sdk'
+# 每条命令显式导出：setx 的变量不一定被当前 shell 继承。占位符为本机
+# 安装位置（实机路径按上表「Windows 开发机实证状态」列核对——F-3：
+# 配方不携带具体机器路径，实证值归证据列）
+export ANDROID_HOME='<your-android-sdk-root>'
 export NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"   # 缺失时 Tauri CLI 报 NDK 诊断（FR-MD-02-H3 敌意态）
-export JAVA_HOME='D:\DevOps\HUAWEI\jdk-21.0.6'     # 不带末尾反斜杠
+export JAVA_HOME='<your-jdk-21-home>'               # 不带末尾反斜杠
 npx tauri android build --debug --apk --target x86_64   # 模拟器冒烟用 debug APK（x86_64 ABI）
 npx tauri android build --apk --aab                     # release APK + AAB（全部四 ABI）
 ```

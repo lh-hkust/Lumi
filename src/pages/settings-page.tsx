@@ -17,6 +17,7 @@ import {
   NotificationsSection,
   SectionCard,
   SettingField,
+  useShellCapabilities,
 } from "@/components/settings-sections";
 import { DEFAULT_LANGUAGE, SUPPORTED_LANGUAGES, isSupportedLanguage, setLanguage } from "@/i18n";
 import {
@@ -130,8 +131,11 @@ function SectionNavItem({ id, active }: { id: SectionId; active: boolean }) {
 // since M6 T6.3.
 // ---------------------------------------------------------------------------
 
-function GeneralSection() {
+/** Exported for the capability-matrix suite (T 6.3 / FR-MD-03-A2): the
+ * section the dom test mounts under each side of the declaration. */
+export function GeneralSection() {
   const { t, i18n } = useTranslation();
+  const capabilities = useShellCapabilities();
   const currentLanguage = isSupportedLanguage(i18n.resolvedLanguage)
     ? i18n.resolvedLanguage
     : DEFAULT_LANGUAGE;
@@ -162,9 +166,13 @@ function GeneralSection() {
             }}
           />
         </SettingField>
-        <CloseBehaviorField />
+        {/* T 6.3 (FR-MD-03-A2): the `capabilities` declaration crops the
+            `tray` (`CloseBehaviorField`) and `autostart` (`AutostartField`)
+            rows — see `useShellCapabilities`'s docs (the mobile `NO_DESKTOP_SURFACES`
+            vs desktop `ALL_SHELL_CAPABILITIES` matrix). */}
+        {capabilities.tray ? <CloseBehaviorField /> : null}
         <ClipboardListenField />
-        <AutostartField />
+        {capabilities.autostart ? <AutostartField /> : null}
       </div>
     </SectionCard>
   );

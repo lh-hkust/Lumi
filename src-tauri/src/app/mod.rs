@@ -27,6 +27,10 @@ pub mod clipboard;
 pub mod data_dir;
 #[cfg(any(debug_assertions, feature = "bench-fixture"))]
 pub mod fixture;
+// T 6.3 (FR-MD-03-A3): the mobile shell's foreground fact — the module
+// compiles everywhere (its unit table runs on the desktop host), the
+// wiring arms below are the desktop/mobile gates.
+pub mod lifecycle;
 pub mod load_shrink;
 pub mod locale;
 pub mod logging;
@@ -242,6 +246,13 @@ pub fn run() {
             crate::ui::activation::activate_with_code,
             crate::ui::settings::get_setting,
             crate::ui::settings::set_setting,
+            // T 6.3 (FR-MD-03-A2): the shell's capability declaration —
+            // the DTO the frontend trims its desktop-only options
+            // against (updater / autostart / tray / library-root picker).
+            // Registered on every shell: the mobile build answers
+            // all-false through the same channel, never a frontend
+            // platform branch.
+            crate::ui::settings::get_shell_capabilities,
             crate::ui::settings::get_setting_i64,
             crate::ui::settings::set_setting_i64,
             crate::ui::settings::get_setting_bool,
@@ -373,6 +384,12 @@ fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     // state — installed before the engine exists, so the very first
     // `run_finished` already finds them.
     notification::init(app.handle());
+    // T 6.3 (FR-MD-03-A3): the mobile shell's foreground fact — the
+    // notification foreground gate's mobile source (the desktop shell
+    // reads the window focus instead; `dispatch::watching_now`'s cfg
+    // arms). Managed before any notification lane can consult it.
+    #[cfg(not(desktop))]
+    lifecycle::init(app.handle());
     #[cfg(desktop)]
     app.manage(tray_badge::TrayBadge::default());
     // T 4.6 (FR-SH-09): the activation state — managed before any IPC
@@ -645,16 +662,32 @@ fn init_engine_state(
     // capability declaration stays all-false (the stop-the-line ruling
     // lives in the module's docs).
     //
-    // T 5.9: the mock bridge lane (`LUMICATCH_XHS_MOCK_BRIDGE=1`, debug
-    // builds only — distinct from douyin's `LUMICATCH_MOCK_BRIDGE`):
-    // serves the mock bridge page on loopback and injects the bridge
-    // window client. The default lane keeps NoBridge: every routing fact
-    // false, every request stays on the wall lane — byte-identical
-    // (design §5.3: the default lane keeps NoBridge until the PoC gate).
+    // T 6.3 (N-1 / FR-MD-03-A5): ONE registration path for every shell —
+    // both arms' construction outcome flows through
+    // `platform::xiaohongshu::register_with`, whose loud-skip caliber (the
+    // module docs' own: never a brick, never a silent default) is the
+    // behavior both shells keep. T 6.2's split had the desktop release arm
+    // constructing directly with `expect` — a missing or unreachable
+    // sign_config.toml aborted the whole app before its first window —
+    // while the mobile arm loud-skipped; the convergence keeps the
+    // desktop debug arm only for the XHS mock-bridge lane (its port must
+    // be injected at construction) and maps its error instead of
+    // panicking, so a missing file logs and leaves Xiaohongshu links
+    // `unsupported` while everything else runs unchanged — the caliber
+    // the tiktok/kuaishou/wechat arms always had.
+    //
+    // The mobile arm keeps `register` (the same `register_with` with the
+    // default construction): on a mobile shell `current_exe()` answers
+    // the app's native-library directory, so the sign-config search (now
+    // including the `_up_/` resource spelling, FR-MD-03-A5) finds nothing
+    // until the device-window PoC stages the APK's
+    // `assets/_up_/sign_config.toml` where the engine can read it — the
+    // loud skip is the honest interim, never a startup abort.
     #[cfg(all(debug_assertions, desktop))]
-    let xiaohongshu_adapter = if std::env::var("LUMICATCH_XHS_MOCK_BRIDGE").ok().as_deref()
-        == Some("1")
-    {
+    let xiaohongshu_construction: Result<
+        crate::platform::xiaohongshu::XiaohongshuAdapter,
+        crate::platform::douyin::sign::error::SignError,
+    > = if std::env::var("LUMICATCH_XHS_MOCK_BRIDGE").ok().as_deref() == Some("1") {
         let url = crate::platform::xiaohongshu::bridge::mock::start_mock_bridge_page()
             .expect("the mock bridge page serves (LUMICATCH_XHS_MOCK_BRIDGE=1)");
         std::env::set_var("LUMICATCH_XHS_BRIDGE_URL", url.as_str());
@@ -663,29 +696,14 @@ fn init_engine_state(
             crate::platform::xiaohongshu::bridge::window::XhsBridgeWindow::for_app(handle.clone());
         let port: Arc<dyn crate::platform::xiaohongshu::bridge::PageBridge> = Arc::new(client);
         crate::platform::xiaohongshu::XiaohongshuAdapter::new()
-            .expect("the xiaohongshu adapter builds")
-            .with_bridge(Some(port))
+            .map(|adapter| adapter.with_bridge(Some(port)))
     } else {
         crate::platform::xiaohongshu::XiaohongshuAdapter::new()
-            .expect("the xiaohongshu adapter builds")
     };
     #[cfg(all(not(debug_assertions), desktop))]
-    let xiaohongshu_adapter = crate::platform::xiaohongshu::XiaohongshuAdapter::new()
-        .expect("the xiaohongshu adapter builds");
+    let xiaohongshu_construction = crate::platform::xiaohongshu::XiaohongshuAdapter::new();
     #[cfg(desktop)]
-    registry.register(Box::new(xiaohongshu_adapter));
-    // T 6.2 (FR-MD-02): the direct construction above resolves the
-    // Xiaohongshu salts from sign_config.toml AT STARTUP and treats an
-    // unresolvable file as a startup failure. A mobile build has no way to
-    // reach that file yet — the bundled resource sits inside the APK
-    // (assets/_up_/sign_config.toml), which the config resolver's
-    // exe-dir / cwd / `..` search cannot see; putting the APK asset on the
-    // salt loader's path is T 6.3's ruling (FR-MD-03-A5). Until then the
-    // mobile shell registers the adapter through the platform module's own
-    // loud-skip entry — the caliber its docs declare — so a missing file
-    // logs and leaves Xiaohongshu links `unsupported` instead of aborting
-    // the whole app before its first window. Desktop keeps the startup
-    // check exactly as it was.
+    crate::platform::xiaohongshu::register_with(&mut registry, xiaohongshu_construction);
     #[cfg(not(desktop))]
     crate::platform::xiaohongshu::register(&mut registry);
     // T 5.6 (FR-PL-02): the WeChat Channels (视频号) adapter — the same
@@ -1341,6 +1359,27 @@ fn route_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::Wind
         return;
     }
     if window.label() != single_instance::MAIN_WINDOW_LABEL {
+        return;
+    }
+    // T 6.3 (FR-MD-03-A3): the mobile shell's lifecycle pair — tao maps
+    // Android onPause→Suspended / onResume→Resumed, and the notification
+    // foreground gate's mobile source reads the recorded fact (the
+    // desktop shell never receives these events from its window system,
+    // and its gate arm below keeps the window-focus fact it always had).
+    #[cfg(not(desktop))]
+    if let tauri::WindowEvent::Suspended = event {
+        window
+            .app_handle()
+            .try_state::<lifecycle::AppLifecycle>()
+            .map(|state| state.mark_suspended());
+        return;
+    }
+    #[cfg(not(desktop))]
+    if let tauri::WindowEvent::Resumed = event {
+        window
+            .app_handle()
+            .try_state::<lifecycle::AppLifecycle>()
+            .map(|state| state.mark_resumed());
         return;
     }
     // T 4.2: the user is looking at the main window — whatever the tray

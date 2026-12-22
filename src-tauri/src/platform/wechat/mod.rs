@@ -219,8 +219,7 @@ pub fn register_with(
         Ok(adapter) => registry.register(Box::new(adapter)),
         Err(error) => tracing::error!(
             %error,
-            "the WeChat Channels adapter is not registered: sign_config.toml carries no [wechat] \
-             section; WeChat Channels links will report unsupported until the section is restored"
+            "the WeChat Channels adapter is not registered: sign_config.toml was unreachable, \n             unparseable, or carries no [wechat] section — the error above names which; \n             WeChat Channels links will report unsupported until the config is restored"
         ),
     }
 }

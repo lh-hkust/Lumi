@@ -104,6 +104,16 @@ pub fn persisted_battery_protection(store: &SettingsStore) -> Option<bool> {
 /// on Windows, the never-suppressing placeholder elsewhere (the design's
 /// §2.4 non-Windows ruling — the same generation the idle input
 /// placeholder is, pending a cross-platform ruling).
+///
+/// T 6.3 (FR-MD-03): "elsewhere" includes the mobile shells — the phase
+/// ruling keeps the 不抑制 caliber on mobile verbatim (an idle trigger's
+/// fire gate reads the same never-suppress answer under
+/// `cfg(not(windows))`; no mobile battery branch exists anywhere in this
+/// module, the selector's target tables carry the difference). The
+/// placeholder compiles under `cfg(any(not(windows), test))` so its
+/// never-suppress contract is pinned by a host-runnable test (see
+/// `the_placeholder_never_suppresses`), not only by the cross-target
+/// build.
 pub fn system_power_source() -> Arc<dyn PowerStateSource> {
     #[cfg(windows)]
     {
@@ -209,10 +219,14 @@ impl PowerStateSource for WinPowerSource {
 /// silent standstill on platforms it cannot judge), the same generation
 /// the idle input placeholder is (a documented stand-in, not a
 /// cross-platform promise).
-#[cfg(not(windows))]
+/// The placeholder compiles wherever the selector can reach it — every
+/// non-Windows target (the mobile shells included) and the test builds
+/// of any host (T 6.3: the host-runnable pin of the mobile caliber; a
+/// Windows release build excludes it, where it would be dead code).
+#[cfg(any(not(windows), test))]
 pub struct PlaceholderPowerSource;
 
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 impl PowerStateSource for PlaceholderPowerSource {
     fn on_battery(&self) -> bool {
         false
@@ -454,13 +468,20 @@ mod tests {
         );
     }
 
-    /// The non-Windows placeholder: no power visibility, so never "on
-    /// battery" (不抑制 — the baseline idle behavior stands).
+    /// The non-Windows (mobile included) placeholder: no power
+    /// visibility, so never "on battery" (不抑制 — the baseline idle
+    /// behavior stands). T 6.3 (FR-MD-03): the placeholder type compiles
+    /// in test builds on every host, so this pin runs where the suite
+    /// runs — the selector's own Windows arm stays `WinPowerSource`
+    /// (pinned by the AC gate-machine smoke below), and the mobile
+    /// arm's compile is the cross-target build's evidence.
     #[test]
-    #[cfg(not(windows))]
     fn the_placeholder_never_suppresses() {
-        let source = system_power_source();
-        assert!(!source.on_battery());
+        let source = PlaceholderPowerSource;
+        assert!(
+            !source.on_battery(),
+            "the placeholder never suppresses (the mobile 不抑制 caliber)"
+        );
     }
 
     /// The wrapper reads the inner verdict per judgment (never a cache of

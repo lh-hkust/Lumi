@@ -747,6 +747,10 @@ fn an_uppercase_extension_is_a_video_container() {
 #[test]
 fn spellings_that_resolve_to_another_file_are_refused() {
     let (store, tmp) = store_with_media("spellings");
+    // The `mut` is Windows-only in effect (the cfg(windows) block below is
+    // the only pusher); spelling it per-platform keeps both the host and
+    // the Android cross-target check warning-free.
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cases: Vec<(&str, &str)> = vec![
         // A backslash-separated parent escape.
         ("backslash parent escape", "..%5C..%5Coutside.mp4"),

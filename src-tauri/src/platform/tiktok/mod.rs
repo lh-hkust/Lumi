@@ -154,8 +154,7 @@ pub fn register_with(
         Ok(adapter) => registry.register(Box::new(adapter)),
         Err(error) => tracing::error!(
             %error,
-            "the TikTok adapter is not registered: sign_config.toml carries no [tiktok] \
-             section; TikTok links will report unsupported until the section is restored"
+            "the TikTok adapter is not registered: sign_config.toml was unreachable, \n             unparseable, or carries no [tiktok] section — the error above names which; \n             TikTok links will report unsupported until the config is restored"
         ),
     }
 }

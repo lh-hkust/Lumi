@@ -141,10 +141,42 @@ impl AccountService {
     /// the platform vault master key (creating the key on first use),
     /// and wires the production binding source and probe.
     pub fn init(db_path: &Path) -> Result<Self, LoginError> {
-        let store = Arc::new(AccountStore::open(db_path)?);
         let provider = crypto::platform_key_provider()?;
+        Self::init_with_provider(db_path, Box::new(provider))
+    }
+
+    /// The provider-injecting constructor (T 6.3 / FR-MD-03, the
+    /// KeyProvider seam's selection point): everything [`init`] does,
+    /// over an explicitly supplied master-key provider instead of the
+    /// platform default.
+    ///
+    /// This is the mobile key-store path's landing zone: the account
+    /// context takes no platform branch of its own (the D1 red line —
+    /// the four core contexts stay platform-neutral); the *selection*
+    /// of which provider an app assembles with belongs to the app
+    /// assembly layer, which is free to inject the mobile
+    /// implementation (an Android Keystore / iOS Keychain
+    /// `KeyProvider` — see `crypto`'s module docs for the registered
+    /// candidates and their gates) once a device-window PoC lands one
+    /// through governance. Until then `init`'s default is what both
+    /// shells assemble: the keyring provider, whose construction on a
+    /// store-less platform (keyring 4.2 has no Android store, T 6.2's
+    /// verified finding) fails with the readable `Vault` error — the
+    /// account surface's documented degradation lane (readable error,
+    /// never a wrong key, never a silent fallback).
+    ///
+    /// The offline seam contract is pinned by the mock-provider suite:
+    /// an injected provider decides the master key (two services over
+    /// two different providers cannot read each other's records), and
+    /// a provider that answers the `Vault` error degrades exactly like
+    /// the platform default does on a store-less platform.
+    pub fn init_with_provider(
+        db_path: &Path,
+        provider: Box<dyn crypto::KeyProvider>,
+    ) -> Result<Self, LoginError> {
+        let store = Arc::new(AccountStore::open(db_path)?);
         tracing::debug!(vault = %provider.describe(), "account master key ready");
-        let cipher = Arc::new(AccountCipher::new(&provider)?);
+        let cipher = Arc::new(AccountCipher::new(provider.as_ref())?);
         Ok(Self::with_parts(
             store,
             cipher,

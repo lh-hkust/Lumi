@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
+import { shellCapabilities } from "@/lib/shell-capabilities";
+
 /**
  * The update lane's typed bindings (T 4.5 / FR-SH-06): the IPC surface
  * `ui::update` exposes — the manifest check, the background download, the
@@ -8,6 +10,13 @@ import { invoke } from "@tauri-apps/api/core";
  *
  * Every function answers a value instead of throwing: a failed step is
  * a state the banner renders, never an unhandled rejection.
+ *
+ * T 6.3 (FR-MD-03-A2): every step consults the shell's capability
+ * declaration before it invokes — a build whose updater lane was not
+ * assembled (the mobile shell; the command is `cfg(desktop)`-gated,
+ * T 6.2) never sends the call, answering the same quiet states a
+ * browser preview does. The desktop build's all-capable declaration
+ * keeps its calls exactly as they were.
  */
 
 /** The check's quiet statuses (a state, not an error). */
@@ -95,6 +104,9 @@ function hasTauriBridge(): boolean {
  */
 export async function checkForUpdates(): Promise<UpdateCheck> {
   if (!hasTauriBridge()) return NO_UPDATE;
+  // T 6.3: no updater lane, no call — the up-to-date answer (the banner
+  // stays quiet, the same state an unreachable channel produces).
+  if (!(await shellCapabilities()).updater) return NO_UPDATE;
   try {
     return normalizeUpdateCheck(await invoke<unknown>("check_for_updates"));
   } catch (error) {
@@ -116,6 +128,7 @@ export interface UpdateDownload {
  */
 export async function downloadUpdate(): Promise<StepOutcome<UpdateDownload>> {
   if (!hasTauriBridge()) return { ok: false, code: "update_check_failed" };
+  if (!(await shellCapabilities()).updater) return { ok: false, code: "update_no_channel" };
   try {
     const value = await invoke<unknown>("download_update");
     const candidate = value as { version?: unknown; size?: unknown } | null;
@@ -141,6 +154,7 @@ export async function downloadUpdate(): Promise<StepOutcome<UpdateDownload>> {
  */
 export async function installUpdate(force: boolean): Promise<StepOutcome<null>> {
   if (!hasTauriBridge()) return { ok: false, code: "update_not_downloaded" };
+  if (!(await shellCapabilities()).updater) return { ok: false, code: "update_not_downloaded" };
   try {
     await invoke("install_update", { force });
     return { ok: true, value: null };

@@ -7,6 +7,12 @@
 //! always allows exit. Later phases swap in a guard that settles in-flight
 //! downloads or prompts the user before the process terminates.
 
+// T 6.3 (FR-MD-03, F-4 narrowing): the desktop-only callers named below
+// leave request_exit: the close-to-tray decision path is the desktop caller (the tray's close handling); a mobile close goes through the system's own app lifecycle.
+// Desktop keeps dead-code a hard warning (its callers are compiled);
+// only the mobile build waives it here, at the helper's own home.
+#![cfg_attr(not(desktop), allow(dead_code))]
+
 use tauri::{AppHandle, Runtime};
 
 /// Decides whether the process may exit right now.

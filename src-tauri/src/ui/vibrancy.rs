@@ -51,6 +51,12 @@
 //! suite drives [`decide`] / [`apply_decision`] with recording sinks and
 //! scripted failures, and the IPC shape on the mock runtime — no WebView.
 
+// T 6.3 (FR-MD-03, F-4 narrowing): the desktop-only callers named below
+// leave map_vibrancy_error: the native-chrome error mapping is consumed by the desktop apply lane (macOS/Windows); the mobile shell's chrome is the CSS face.
+// Desktop keeps dead-code a hard warning (its callers are compiled);
+// only the mobile build waives it here, at the helper's own home.
+#![cfg_attr(not(desktop), allow(dead_code))]
+
 use std::sync::Mutex;
 
 use async_trait::async_trait;

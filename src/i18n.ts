@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+
+import { shellCapabilities } from "@/lib/shell-capabilities";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 
@@ -112,7 +114,13 @@ export async function setLanguage(language: SupportedLanguage): Promise<void> {
     await invoke("set_setting", { key: LANGUAGE_SETTING_KEY, value: language });
     // The tray menu is built Rust-side from the persisted language (T 0.4);
     // rebuild it after the write so its labels follow the switch (FR-SH-08).
-    await invoke("refresh_tray_menu");
+    // T 6.3 (FR-MD-03-A2): only a shell that assembled the tray sends the
+    // rebuild — the capability declaration gates the call (a mobile build
+    // has no tray, and the command is cfg(desktop)-gated there, so the
+    // call would only produce a console warning).
+    if ((await shellCapabilities()).tray) {
+      await invoke("refresh_tray_menu");
+    }
   } catch (error) {
     console.warn("i18n: could not persist the language choice or refresh the tray menu", error);
   }

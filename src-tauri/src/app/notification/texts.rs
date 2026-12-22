@@ -12,6 +12,12 @@
 //! variables are deliberately not named `count`: i18next treats that name
 //! as its plural option, and these keys have no plural forms.
 
+// T 6.3 (FR-MD-03, F-4 narrowing): the desktop-only callers named below
+// leave tray_badge_text: the tray badge is a desktop surface (T 6.2's cfg gate); the mobile unread story is the frontend's task surfaces (FR-MD-03's 应用内未读 ruling).
+// Desktop keeps dead-code a hard warning (its callers are compiled);
+// only the mobile build waives it here, at the helper's own home.
+#![cfg_attr(not(desktop), allow(dead_code))]
+
 use serde_json::Value;
 
 // T 6.2: the shared locale readers moved from the (now desktop-only)

@@ -9,7 +9,18 @@
 //      forbidden tokens (v1 word list): fixture.local, 样例, mock-.
 //      These tokens indicate that dev-only fixture/platform/sample data or
 //      mock-login wiring leaked into the production bundle.
-//      [FROZEN — v1 rule 1, byte-identical]
+//      T 6.3 (FR-MD-03 rider F-1) extends the same word list to the mobile
+//      lane: dist-mobile/assets/** is scanned with the identical tokens
+//      whenever it exists (the Tauri CLI builds it on the android lanes;
+//      a desktop-only checkout skips it like rule 2's exe). The APK's own
+//      frontend bytes are brotli-compressed inside liblumicatch_lib.so
+//      (tauri's EmbeddedAssets), so they are not readable in the archive
+//      image — the dist-mobile scan IS the offline-reproducible check of
+//      the exact byte source the APK embeds, and rule 6's raw APK scan
+//      (extended to DIST_TOKENS too, T 6.3) covers the uncompressed
+//      surfaces (the staged assets/ entries and the native libs' strings)
+//      as defense in depth.
+//      [v1 word list FROZEN; the dist-mobile extension is T 6.3 / F-1]
 //
 //   2. Release binary: when src-tauri/target/release/lumicatch.exe exists,
 //      scan its bytes for LUMICATCH_DEV_FIXTURES, LUMICATCH_MOCK_LOGIN,
@@ -89,6 +100,9 @@ const SCRIPT_DIR = fileURLToPath(new URL(".", import.meta.url));
 const ROOT_DIR = join(SCRIPT_DIR, "..");
 
 const DIST_ASSETS_DIR = join(ROOT_DIR, "dist", "assets");
+// The mobile frontend lane's assets (T 6.3 / F-1): scanned with the same
+// DIST_TOKENS whenever a mobile build produced it.
+const DIST_MOBILE_ASSETS_DIR = join(ROOT_DIR, "dist-mobile", "assets");
 const RELEASE_EXE = join(
   ROOT_DIR,
   "src-tauri",
@@ -235,8 +249,13 @@ function main() {
   const issues = [];
   let distFiles = 0;
 
-  // === RULE 1 (FROZEN from v1) — frontend bundle scan ====================
-  console.log("==> [artifact 1/7] frontend bundle scan (dist/assets/**)");
+  // === RULE 1 (FROZEN from v1; mobile lane added T 6.3 / F-1) =============
+  // Frontend bundle scan: the desktop lane dist/assets/** (v1, frozen)
+  // plus the mobile lane dist-mobile/assets/** with the identical word
+  // list (F-1: the mobile bundle is the byte source the APK embeds, so
+  // this scan is the release gate's offline-reproducible check of the
+  // APK's frontend JS).
+  console.log("==> [artifact 1/7] frontend bundle scan (dist/assets/** + dist-mobile/assets/**)");
   if (!existsSync(DIST_ASSETS_DIR)) {
     console.log("    dist/assets/ not found — skipped (run pnpm build first)");
   } else {
@@ -249,7 +268,22 @@ function main() {
         );
       }
     }
-    console.log(`    files scanned: ${distFiles}`);
+    console.log(`    desktop files scanned: ${distFiles}`);
+  }
+  let mobileFiles = 0;
+  if (!existsSync(DIST_MOBILE_ASSETS_DIR)) {
+    console.log("    dist-mobile/assets/ not found — skipped (mobile build not run)");
+  } else {
+    for (const filePath of walkFiles(DIST_MOBILE_ASSETS_DIR)) {
+      mobileFiles++;
+      const hits = scanTextFile(filePath, DIST_TOKENS);
+      for (const hit of hits) {
+        issues.push(
+          `[dist-mobile] ${hit.file}:${hit.line}:${hit.column} forbidden token "${hit.token}"`,
+        );
+      }
+    }
+    console.log(`    mobile files scanned: ${mobileFiles}`);
   }
 
   // === RULE 2 (FROZEN from v1) — canonical release binary scan ===========
@@ -414,6 +448,16 @@ function main() {
         }
         for (const hit of scanBinaryFile(filePath, EXE_TOKENS)) {
           issues.push(`[mobile-artifact] ${posixPath} — forbidden token "${hit.token}" ×${hit.count}`);
+        }
+        // T 6.3 / F-1: the v1 frontend word list over the raw archive
+        // image too — defense in depth for the uncompressed surfaces
+        // (the staged assets/ entries, the native libs' path strings).
+        // The APK's embedded frontend JS itself is brotli-compressed
+        // inside liblumicatch_lib.so and invisible to a raw scan; the
+        // dist-mobile/assets scan (rule 1's mobile lane) is that byte
+        // source's own gate.
+        for (const hit of scanBinaryFile(filePath, DIST_TOKENS)) {
+          issues.push(`[mobile-artifact] ${posixPath} — forbidden frontend token "${hit.token}" ×${hit.count}`);
         }
       }
       console.log(`    mobile artifacts found: ${mobileArtifacts}`);

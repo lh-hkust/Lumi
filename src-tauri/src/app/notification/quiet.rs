@@ -22,6 +22,12 @@
 //! do-not-disturb still governs the toast's banner; only the record in the
 //! notification center differs. To be confirmed on site.
 
+// T 6.3 (FR-MD-03, F-4 narrowing): the desktop-only callers named below
+// leave the 免打扰 Windows-era variants and their from_code parser: only the desktop diagnostics lane constructs them; the live mobile check reads the system's own DND through the same QuietSource trait.
+// Desktop keeps dead-code a hard warning (its callers are compiled);
+// only the mobile build waives it here, at the helper's own home.
+#![cfg_attr(not(desktop), allow(dead_code))]
+
 /// Answers "may the user be disturbed now?"
 pub trait QuietSource: Send + Sync + 'static {
     /// Whether 免打扰 holds at the moment of the call.

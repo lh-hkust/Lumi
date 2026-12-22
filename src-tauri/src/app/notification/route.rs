@@ -7,6 +7,12 @@
 //! entry that performs a resolved jump: raise the main window, then tell the
 //! frontend which route to show.
 
+// T 6.3 (FR-MD-03, F-4 narrowing): the desktop-only callers named below
+// leave JumpTarget::argument: the activation channel's argument spelling is consumed by the desktop click routes (winrt's callback and the plugin-channel source); the mobile plugin channel reports no clicks (T 4.2's finding).
+// Desktop keeps dead-code a hard warning (its callers are compiled);
+// only the mobile build waives it here, at the helper's own home.
+#![cfg_attr(not(desktop), allow(dead_code))]
+
 /// The page a notification sends the user to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum JumpTarget {

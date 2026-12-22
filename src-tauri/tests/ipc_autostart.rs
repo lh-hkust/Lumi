@@ -20,6 +20,12 @@
 //! comctl32 v6; `build.rs` embeds the Common-Controls manifest into test
 //! executables for exactly this reason.
 
+// T 6.3 (FR-MD-03-A4): the autostart commands are desktop-only
+// (T 6.2's cfg(desktop) gates); the suite compiles only where the
+// registration write does.
+
+#![cfg(desktop)]
+
 use lumicatch_lib::storage::settings::SettingsStore;
 use lumicatch_lib::ui::autostart::{get_autostart_enabled, set_autostart_enabled};
 use tauri::Manager;

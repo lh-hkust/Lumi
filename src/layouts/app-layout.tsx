@@ -6,6 +6,7 @@ import { ErrorBoundary } from "@/components/error-boundary";
 import { UpdateBanner } from "@/components/update-banner";
 import { createGlobalNavKeyDown } from "@/lib/global-nav-keys";
 import { onNotificationNavigate } from "@/lib/notifications";
+import { shellCapabilities } from "@/lib/shell-capabilities";
 import { useTheme } from "@/theme-provider";
 import { platformOf } from "@/layouts/platform";
 import { NavShell } from "@/layouts/nav-shell";
@@ -34,6 +35,18 @@ export function AppLayout() {
   // folds into the linux font bucket, iPhone/iPad into darwin).
   useEffect(() => {
     document.documentElement.dataset.platform = platformOf(navigator.userAgent);
+  }, []);
+
+  // T 6.3 (FR-MD-03-A2): warm the shell's capability declaration at
+  // mount — one IPC round-trip the whole page load shares (the update
+  // banner's gated check, the settings sections' option trim, the
+  // language switch's tray refresh all read the same memoized
+  // promise). Warming it here means the declaration is resolved before
+  // the first settings page can render, so the mobile trim settles
+  // without a visible intermediate state; the desktop answer
+  // (all-capable) changes nothing.
+  useEffect(() => {
+    void shellCapabilities();
   }, []);
 
   // IA-02's other two thirds (T U.5 batch D): Ctrl+1..5 switch the five

@@ -21,6 +21,14 @@
 //! `no_proxy` configuration, deterministic keys, `tauri::test`'s mock
 //! runtime carrying the production plugin wiring.
 
+// T 6.3 (FR-MD-03-A4): the update lane is a desktop-only surface
+// (T 6.2's cfg(desktop) gates — the plugin and both ui/app modules);
+// the suite compiles only where the lane does. The mobile cross-target
+// evidence is the lib check (zero warnings) plus the host run of this
+// suite.
+
+#![cfg(desktop)]
+
 use std::io::{BufRead, BufReader, Write};
 
 use ring::signature::KeyPair as _;
