@@ -236,6 +236,12 @@ pub fn get_library_directory<R: tauri::Runtime>(
 }
 
 /// Opens the native OS directory picker (J6-H1). Returns None on cancel.
+///
+/// T 6.2 (FR-MD-02): desktop-only — `rfd` has no Android backend and
+/// the mobile shell fixes the library root inside the app sandbox (the
+/// T 6.3 mobile capability ruling crops the picker from the mobile
+/// settings UI); the command is not registered on a mobile target.
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn pick_library_directory() -> Result<Option<String>, String> {
     let result = tauri::async_runtime::spawn_blocking(|| rfd::FileDialog::new().pick_folder())

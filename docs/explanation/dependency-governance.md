@@ -330,7 +330,22 @@ cargo audit **重试成功**（0.21.2 工具损坏已随 0.22.1 消解；advisor
 4. **证据表登记**：§4.1 依赖治理证据表新增 Gradle 行（动作 / 组件 / 前后版本 / 验证方式 / 结果）；无变更的巡检轮登记「Gradle 面：无变更（生成模板基线未动）」。
 5. **零 Gradle 依赖基线（多窗口默认不启用）**：Phase 6 裁决多窗口（Android Activity Embedding / iPad UIScene）**默认不启用**（阶段包 D9 默认值采纳）——`androidx.window` 等多窗口依赖**不进门**；gen/android 生成时的固有依赖之外，任何新增 Gradle 依赖（如 MediaStore 导出、前台服务等场景触发）须先走 §6.1 三级选型的等价评估 + D1「自定义原生代码最小化」裁决（每处设计评审 + 红线合规论证）。
 
-**首跑状态**：本节为**预登记**（T 6.0 治理前置）——`tauri android init` 尚未执行（NDK 与 rustup Android targets 待装，见 contributing 前置依赖表移动工具链基线），gen/android 工程生成时（T 6.2）以生成模板实际版本回填基线行，届时证据表首跑登记。同构适用 gen/apple（iOS 臂，6b 开工时）。
+**首跑状态（2026-12-22 T 6.2 回填）**：`tauri android init` 已执行（Tauri CLI 2.13.1， `--ci --skip-targets-install`），`src-tauri/gen/android` 入库（`.gitignore` 只忽略 `src-tauri/gen/schemas/` 等每次构建重写的产物）。生成的模板基线如下（`gen/android/{build.gradle.kts, app/build.gradle.kts, buildSrc/build.gradle.kts, gradle/wrapper/gradle-wrapper.properties}` 可直接核对；证据 `phases/evidence/multi-device/6a/t6-2/`）：
+
+| 组件 | 模板基线（Tauri CLI 2.13.1 生成） | 本仓钉住值 | 说明 |
+|------|------|------|------|
+| Gradle 发行版（wrapper） | 9.9.2（`gradle-9.9.2-bin.zip`） | 同模板 | 受限网络机器按 contributing「受限网络开发机」附录预置 |
+| Android Gradle Plugin | `com.android.tools.build:gradle:9.5.2` | 同模板 | buildscript classpath 与 `buildSrc` compileOnly 两处同值 |
+| Kotlin Gradle Plugin | `org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.10` | 同模板 | buildSrc 的 `kotlin-dsl` 另经 Gradle 内嵌 Kotlin 解析 kotlin-reflect 2.4.21——Gradle 自身传递依赖，非本仓 pin |
+| compileSdk / targetSdk | 37 / 37 | **36 / 36** | 本机 SDK 只有 android-36 / 36.1 平台包（android-37 不可经本网络获取）；37 升级须经发布阶梯（T 6.5），届时回填本行 |
+| minSdk | 24 | 同模板 | 候选值维持；与 D8（旧 WebView 降级）联动的 minSdk 裁决归 T 6.3 / 6.5 |
+| NDK（`ndkVersion`） | 模板未设 | **`30.0.16248370`（r30 LTS）** | Tauri CLI 从 `NDK_HOME` 读同一版本；Rust Android target 用它交叉链接 |
+| androidx 系 | webkit 1.14.0 / appcompat 1.7.1 / activity-ktx 1.10.1 / material 1.12.0 / lifecycle-process 2.10.0 | 同模板 | `androidx.window` 不进门（D9 默认不启用多窗口） |
+| 测试依赖 | junit 4.13.2 / androidx.test.ext junit 1.1.4 / espresso-core 3.5.0 | 同模板 | — |
+
+**T 6.2 对模板的改动（仅必要项，逐项登记）**：① `ndkVersion` 钉 30.0.16248370；② compileSdk / targetSdk 37→36（上表）；③ release 签名配置读环境变量（`LUMICATCH_ANDROID_KEYSTORE_PATH` / `..._PASSWORD` / `..._KEY_ALIAS` / `..._KEY_PASSWORD`），任一缺失则 release 保持未签名——keystore 与口令不入库；④ CLI 在 Windows 写出的 CRLF 按模板 `.editorconfig`（`end_of_line = lf`）归一为 LF（入库的 24 个文本文件逐一核对均为 LF）；⑤ `buildToolsVersion` 钉本机已装的 `36.1.0`（AGP 9.5.x 默认 36.0.0，受限网络不能自动下载——与 contributing 附录第 5 条配套）；⑥ `androidResources.ignoreAssetsPattern` 重述 aapt 默认值但去掉 `<dir>_*` 一项——Tauri 把 `../sign_config.toml` 资源映射到 `assets/_up_/`，而 aapt 默认忽略一切下划线开头的目录，不改则盐文件静默不进 APK（Tauri CLI 2.13.1 未覆盖该模式）。其余与模板字节一致（`git diff` 不适用于生成物——以模板版本号与本表为基线）。
+
+**首跑验证面（本裁决第 3 条）**：移动构建链——debug APK（x86_64 模拟器）与 release APK/AAB 签名构建通过；桌面 `./scripts/check.sh` 9/9 不降面（Gradle 面变更零桌面影响：桌面编译面不含 Cargo target 门之外的任何改动）。**验证记录**见 contributing「移动构建（Android 臂）」与档案库证据目录。同构适用 gen/apple（iOS 臂，6b 开工时按 `tauri ios init` 实际模板回填）。
 
 ---
 

@@ -326,6 +326,9 @@ fn request_for(notice: &Notice, language: Option<&str>) -> Result<NotificationRe
 /// the payload and one more fact (FB-06): whether the sign-in-expired
 /// notification for the run's bound account was already sent.
 pub async fn handle_run_finished<R: Runtime>(app: &AppHandle<R>, event: RunFinished) {
+    // T 6.2 (FR-MD-02-A3): the tray badge is a desktop surface; on
+    // mobile the run-finished notification path below runs alone.
+    #[cfg(desktop)]
     crate::app::tray_badge::record_finished(app, &event).await;
     let expiry_notified = super::session::expiry_notified_for(app, &event).await;
     let moment = Moment::now(app).await;

@@ -1,0 +1,9 @@
+/src/main/**/generated
+/src/main/jniLibs/**/*.so
+/src/main/assets/tauri.conf.json
+/tauri.build.gradle.kts
+/proguard-tauri.pro
+/tauri.properties
+# Build-time staging of bundle.resources / the merged tauri.conf.json (written by
+# `tauri android build`; LumiCatch T 6.2) — never source.
+/src/main/assets/

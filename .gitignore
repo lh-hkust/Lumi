@@ -17,11 +17,27 @@ target/
 # Node.js
 node_modules/
 dist/
+# The mobile frontend lane (vite.config.ts picks it when TAURI_ENV_PLATFORM
+# is android/ios, T 6.1); the desktop artifact lane stays dist/
+dist-mobile/
 *.tsbuildinfo
 
 # Tauri
 src-tauri/target/
-src-tauri/gen/
+# src-tauri/gen/android is the Tauri-generated Gradle project and is tracked
+# (T 6.2 / FR-MD-02): the template is the build chain. Only the parts the
+# toolchain regenerates on every build are ignored — the ACL/capability
+# schemas tauri-build rewrites under gen/schemas/, and gen/android's own
+# .gitignore already covers its build outputs (build/, .gradle/, the
+# per-build tauri.* Gradle files, the copied .so and merged assets).
+src-tauri/gen/schemas/
+# Android release signing material (FR-MD-02-H2): keystores and any
+# keystore.properties never enter the repository — signing inputs come
+# from the build machine's environment at release time.
+*.jks
+*.keystore
+src-tauri/gen/android/keystore.properties
+src-tauri/gen/android/key.properties
 
 # Tauri bench lane (TODO-D-04): measurement-only release-profile build
 # with bench-fixture feature — isolated from canonical target/release/

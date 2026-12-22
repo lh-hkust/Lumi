@@ -41,6 +41,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Manager, Runtime};
 
 use crate::app::load_shrink::{MarkState, ShrinkMark};
+use crate::app::locale::{document, text_from, DEFAULT_LANGUAGE};
 use crate::app::notification::texts;
 use crate::app::tray;
 use crate::core::acquisition::RunFinished;
@@ -219,14 +220,14 @@ fn shrink_text(document: &serde_json::Value, state: MarkState) -> Result<String,
         MarkState::AtFloor => "tray.load_shrunk_floor",
         MarkState::Off => "tray.load_shrunk",
     };
-    tray::text_from(document, key)
+    text_from(document, key)
 }
 
 /// The pause mark's tooltip text from a locale document (`tray.paused`
 /// — the same locale source every other mark's copy reads; a missing
 /// key degrades to the pixels only, never a blank tooltip part).
 fn pause_text(document: &serde_json::Value) -> Result<String, String> {
-    tray::text_from(document, "tray.paused")
+    text_from(document, "tray.paused")
 }
 
 /// Adds a finished run's new entries to the badge and repaints the tray. A
@@ -299,11 +300,11 @@ async fn render<R: Runtime>(app: &AppHandle<R>, unseen: i64, mark: MarkState, pa
                 error,
                 "the marks language could not be read; the marks keep the default"
             );
-            tray::DEFAULT_LANGUAGE
+            DEFAULT_LANGUAGE
         }
     };
-    let document = tray::document(language);
-    let title = tray::text_from(&document, "app.title").unwrap_or_else(|_| "LumiCatch".to_owned());
+    let document = document(language);
+    let title = text_from(&document, "app.title").unwrap_or_else(|_| "LumiCatch".to_owned());
     let mut parts: Vec<String> = Vec::new();
     if unseen > 0 {
         let badge = texts::tray_badge_text(unseen, Some(language)).unwrap_or_else(|error| {
@@ -668,7 +669,7 @@ mod tests {
     #[test]
     fn both_languages_carry_the_pause_mark_text() {
         for language in ["zh-CN", "en-US"] {
-            let document = tray::document(language);
+            let document = document(language);
             let text = pause_text(&document).unwrap_or_else(|error| panic!("{language}: {error}"));
             assert!(!text.is_empty(), "{language}: empty pause text");
         }
@@ -680,7 +681,7 @@ mod tests {
     #[test]
     fn both_languages_carry_the_shrink_mark_text() {
         for language in ["zh-CN", "en-US"] {
-            let document = tray::document(language);
+            let document = document(language);
             // Every episode state's copy exists and is non-empty: the
             // slowdown copy (`tray.load_shrunk`, an episode that moved
             // the gate) and the floor copy (`tray.load_shrunk_floor`,

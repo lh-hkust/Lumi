@@ -18,7 +18,9 @@
 
 use tauri::Manager;
 
-use crate::app::autostart::{apply_autostart_switch, read_autostart_switch, AutostartRegistration};
+use crate::app::autostart::read_autostart_switch;
+#[cfg(desktop)]
+use crate::app::autostart::{apply_autostart_switch, AutostartRegistration};
 use crate::storage::database::DbError;
 use crate::storage::settings::SettingsStore;
 
@@ -37,6 +39,11 @@ pub async fn get_autostart_enabled<R: tauri::Runtime>(
 /// Applies the autostart switch — the registration first, the row after
 /// it landed ([`app::autostart::apply_autostart_switch`]'s consistency
 /// contract, FR-SH-07-A1).
+///
+/// T 6.2 (FR-MD-02-A3): desktop-only — the write drives the plugin's
+/// OS registration manager, which the mobile shell does not register
+/// (the read command above stays: the stored switch is plain settings).
+#[cfg(desktop)]
 #[tauri::command]
 pub async fn set_autostart_enabled<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -57,6 +64,7 @@ pub async fn set_autostart_enabled<R: tauri::Runtime>(
 /// helper), with the plugin manager's state acquired alongside the
 /// settings store — the task's result yields the operation's outcome
 /// with both failure layers readable (the task join and the operation).
+#[cfg(desktop)]
 async fn run_registration_task<T, F, R>(app: tauri::AppHandle<R>, operation: F) -> Result<T, String>
 where
     R: tauri::Runtime,

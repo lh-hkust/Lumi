@@ -17,6 +17,15 @@ pub const MAIN_WINDOW_LABEL: &str = "main";
 /// Upstream requires this plugin to be registered **first** in the builder
 /// so a second launch exits before other plugins initialize — that matters
 /// once Phase-4 plugins (deep-link, notification) join the builder.
+///
+/// T 6.2 (FR-MD-02-A3): desktop-only. The plugin crate is empty on
+/// android/ios (`#![cfg(not(any(target_os = "android", target_os = "ios")))]`
+/// at its root) and sits under the desktop target table in Cargo.toml; the
+/// mobile shell never registers a lock. The rest of this module — the
+/// main-window label and the raise sequence — stays cross-platform: every
+/// window lookup and the notification dispatcher's raise path read them
+/// on mobile too.
+#[cfg(desktop)]
 pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
     tauri_plugin_single_instance::init(|app, _argv, _cwd| {
         // Best-effort by design: a failure while raising the window must
@@ -39,6 +48,9 @@ pub fn plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
 /// * `unminimize` restores a taskbar-minimized window;
 /// * `set_focus` brings it to the foreground (FR-SH-13-A1).
 ///
+/// T 6.2: `unminimize` is a desktop-only window API — a mobile window has
+/// no minimized state to restore, so the raise is show → focus there.
+///
 /// Returns an error when the main window is missing or the platform
 /// rejects a step; the caller decides how loudly to surface it.
 pub fn focus_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
@@ -47,6 +59,7 @@ pub fn focus_main_window<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .ok_or(tauri::Error::WindowNotFound)?;
 
     window.show()?;
+    #[cfg(desktop)]
     window.unminimize()?;
     window.set_focus()?;
     Ok(())

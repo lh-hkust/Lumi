@@ -7,7 +7,13 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
-    ignores: ["dist/", ".worktrees/"],
+    // Build outputs only. `src-tauri/target/` joined the list with the
+    // Android cross-build (T 6.2): cargo writes extensionless binary assets
+    // under target/<triple>/build/*/out/tauri-codegen-assets/ and ESLint 10
+    // lints extensionless files by default, so the frontend lint step was
+    // parsing them as JavaScript. dist-mobile/ is the T 6.1 mobile frontend
+    // lane — the same shape as dist/.
+    ignores: ["dist/", "dist-mobile/", "src-tauri/target/", ".worktrees/"],
   },
   {
     files: ["**/*.{ts,tsx}"],

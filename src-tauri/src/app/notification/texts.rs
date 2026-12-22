@@ -14,7 +14,10 @@
 
 use serde_json::Value;
 
-use crate::app::tray::{locale_document, resolve_language, text_from};
+// T 6.2: the shared locale readers moved from the (now desktop-only)
+// tray module to `app::locale` — the notification copy renders on
+// mobile too.
+use crate::app::locale::{locale_document, resolve_language, text_from};
 
 use super::policy::NoticeKind;
 use super::questions::NotificationText;

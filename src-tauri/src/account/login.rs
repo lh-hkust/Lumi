@@ -889,7 +889,7 @@ fn spawn_login_flow<R: Runtime>(
         ),
         page_url.clone(),
     );
-    let window = builder
+    let builder = builder
         // The window title is the short function name (T U.8): the
         // guidance that lived here in r1 moved to the main window's
         // guidance card — the title bar labels the window, it does not
@@ -922,8 +922,13 @@ fn spawn_login_flow<R: Runtime>(
         // the user resizes (640×560: still landscape, still modal-visible).
         .inner_size(880.0, 640.0)
         .min_inner_size(640.0, 560.0)
-        .resizable(true)
-        .center()
+        .resizable(true);
+    // T 6.2 (FR-MD-02): centering is a desktop-window concept and
+    // `WebviewWindowBuilder::center` is a desktop-only API — a mobile
+    // window is its Activity's full-screen content, nothing to center.
+    #[cfg(desktop)]
+    let builder = builder.center();
+    let window = builder
         .build()
         .map_err(|error| LoginError::Window(error.to_string()))?;
 

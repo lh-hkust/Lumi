@@ -9,6 +9,17 @@
 //! hands the decision to the tray module (hide / minimize / exit per
 //! `shell.close_behavior`, FR-SH-02); the exit-guard every quit path
 //! consults lives in [`shutdown`].
+//!
+//! ## Desktop-only assembly (T 6.2 / FR-MD-02-A3)
+//!
+//! The desktop shell's exclusive surfaces — the single-instance lock,
+//! autostart, the updater, the tray and its badge, the OS directory
+//! picker — are gated with `#[cfg(desktop)]` (the alias tauri-build
+//! defines from the target OS) and their crates live under the matching
+//! Cargo target table. On a mobile target the same engine starts in the
+//! mobile shell's shape: no lock, no login entry, no in-app updater, no
+//! tray; the window simply shows. Every gate sits in this assembly
+//! layer — the four core contexts compile unconditionally.
 
 pub mod activation;
 pub mod autostart;
@@ -17,14 +28,18 @@ pub mod data_dir;
 #[cfg(any(debug_assertions, feature = "bench-fixture"))]
 pub mod fixture;
 pub mod load_shrink;
+pub mod locale;
 pub mod logging;
 pub mod notification;
 pub mod scheduler_lifecycle;
 pub mod shutdown;
 pub mod single_instance;
 pub mod startup;
+#[cfg(desktop)]
 pub mod tray;
+#[cfg(desktop)]
 pub mod tray_badge;
+#[cfg(desktop)]
 pub mod update;
 
 use std::sync::Arc;
@@ -155,6 +170,12 @@ pub fn run() {
     // plugins: it is a protocol handler, not a plugin, and must be on
     // the builder before the first webview is created.
     let builder = crate::ui::library_media::register(tauri::Builder::default());
+    // T 6.2 (FR-MD-02-A3): the single-instance lock is a desktop plugin
+    // (the official support table lists it "No support" on android and
+    // ios, and the crate compiles to nothing there). On mobile the OS
+    // already runs one instance of an app, so there is nothing to take
+    // its place — the builder simply starts without it.
+    #[cfg(desktop)]
     let builder = builder
         // Single-instance must be the FIRST registered plugin so a second
         // launch exits before other plugins initialize (FR-SH-13).
@@ -170,13 +191,22 @@ pub fn run() {
     // plugin is registered only where it sends.
     #[cfg(not(windows))]
     let builder = builder.plugin(tauri_plugin_notification::init());
-    builder
+    let builder = builder
         // T 4.1 (FR-SH-03): the clipboard read lane. Registered for its
         // Rust-side API only (`app::clipboard` reads through the plugin's
         // managed state — the listener's tick and the tray's
         // paste-and-collect); the frontend never calls the plugin's
         // commands, so no capability grants them.
-        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_clipboard_manager::init());
+    // T 6.2 (FR-MD-02-A3): the two lanes below are desktop-exclusive
+    // plugins (autostart and updater: "No support" on android and ios in
+    // the official support table), so they bind in their own `let` under
+    // a `#[cfg(desktop)]` statement gate (an attribute on a method-chain
+    // link is not stable Rust). The desktop registration order is the one
+    // it always was: single instance → notification (off Windows) →
+    // clipboard → autostart → updater; the mobile shell registers neither.
+    #[cfg(desktop)]
+    let builder = builder
         // T 4.4 (FR-SH-07): the autostart registration lane. Registered
         // for its Rust-side API only (`app::autostart` drives the manager
         // through `ui::autostart`'s two commands, keeping the stored
@@ -197,7 +227,8 @@ pub fn run() {
         // commands, so no capability grants them. The bare plugin: the
         // endpoint and the public key are per-lane decisions, applied
         // through the updater builder on every check.
-        .plugin(crate::app::update::plugin())
+        .plugin(crate::app::update::plugin());
+    builder
         // Fixed init order inside setup: logging → config → tray (see
         // startup.rs), then settings-driven logging tuning, then the
         // acquisition engine (T 1.8), then the account login surface
@@ -216,6 +247,10 @@ pub fn run() {
             crate::ui::settings::get_setting_bool,
             crate::ui::settings::set_setting_bool,
             crate::ui::autostart::get_autostart_enabled,
+            // T 6.2 (FR-MD-02-A3): the desktop-only command surface — the
+            // registration write (the OS login entry does not exist on a
+            // mobile shell), the tray menu refresh, and the update lane.
+            #[cfg(desktop)]
             crate::ui::autostart::set_autostart_enabled,
             crate::ui::settings::get_paste_history,
             crate::ui::settings::record_paste_history,
@@ -224,11 +259,13 @@ pub fn run() {
             crate::ui::settings::set_battery_idle_protection,
             crate::ui::settings::get_battery_idle_protection,
             crate::ui::settings::get_library_directory,
+            #[cfg(desktop)]
             crate::ui::settings::pick_library_directory,
             crate::ui::window_theme::sync_window_theme,
             crate::ui::vibrancy::get_vibrancy_state,
             crate::ui::vibrancy::sync_vibrancy,
             crate::ui::logging::get_log_directory,
+            #[cfg(desktop)]
             crate::ui::tray::refresh_tray_menu,
             crate::ui::acquisition::start_single_work,
             crate::ui::acquisition::get_work_status,
@@ -290,8 +327,11 @@ pub fn run() {
             crate::ui::account::relogin_account,
             crate::ui::account::preview_delete_account,
             crate::ui::account::delete_account,
+            #[cfg(desktop)]
             crate::ui::update::check_for_updates,
+            #[cfg(desktop)]
             crate::ui::update::download_update,
+            #[cfg(desktop)]
             crate::ui::update::install_update
         ])
         .run(tauri::generate_context!())
@@ -333,6 +373,7 @@ fn init_app_state(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>
     // state — installed before the engine exists, so the very first
     // `run_finished` already finds them.
     notification::init(app.handle());
+    #[cfg(desktop)]
     app.manage(tray_badge::TrayBadge::default());
     // T 4.6 (FR-SH-09): the activation state — managed before any IPC
     // surface exists, so the very first command already meets the gate.
@@ -610,7 +651,7 @@ fn init_engine_state(
     // window client. The default lane keeps NoBridge: every routing fact
     // false, every request stays on the wall lane — byte-identical
     // (design §5.3: the default lane keeps NoBridge until the PoC gate).
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, desktop))]
     let xiaohongshu_adapter = if std::env::var("LUMICATCH_XHS_MOCK_BRIDGE").ok().as_deref()
         == Some("1")
     {
@@ -628,10 +669,25 @@ fn init_engine_state(
         crate::platform::xiaohongshu::XiaohongshuAdapter::new()
             .expect("the xiaohongshu adapter builds")
     };
-    #[cfg(not(debug_assertions))]
+    #[cfg(all(not(debug_assertions), desktop))]
     let xiaohongshu_adapter = crate::platform::xiaohongshu::XiaohongshuAdapter::new()
         .expect("the xiaohongshu adapter builds");
+    #[cfg(desktop)]
     registry.register(Box::new(xiaohongshu_adapter));
+    // T 6.2 (FR-MD-02): the direct construction above resolves the
+    // Xiaohongshu salts from sign_config.toml AT STARTUP and treats an
+    // unresolvable file as a startup failure. A mobile build has no way to
+    // reach that file yet — the bundled resource sits inside the APK
+    // (assets/_up_/sign_config.toml), which the config resolver's
+    // exe-dir / cwd / `..` search cannot see; putting the APK asset on the
+    // salt loader's path is T 6.3's ruling (FR-MD-03-A5). Until then the
+    // mobile shell registers the adapter through the platform module's own
+    // loud-skip entry — the caliber its docs declare — so a missing file
+    // logs and leaves Xiaohongshu links `unsupported` instead of aborting
+    // the whole app before its first window. Desktop keeps the startup
+    // check exactly as it was.
+    #[cfg(not(desktop))]
+    crate::platform::xiaohongshu::register(&mut registry);
     // T 5.6 (FR-PL-02): the WeChat Channels (视频号) adapter — the same
     // loud-skip caliber over its [wechat] section (the missing-section
     // rationale lives in `platform::wechat::register`); the finder-preview
@@ -811,6 +867,7 @@ fn init_engine_state(
     // the tooltip; the menu label already rendered from the same
     // settings row at tray creation. The repaint is the icon-side half
     // of "重启后保持暂停" being visible, not just in force.
+    #[cfg(desktop)]
     if app
         .try_state::<Arc<crate::core::acquisition::WorkEngine>>()
         .is_some_and(|engine| engine.is_paused())
@@ -868,6 +925,11 @@ fn init_engine_state(
 /// plugin's handler calls `show()` itself. Degrades, never fails startup:
 /// a missing window or a failed show is a trace record.
 fn show_main_window_unless_autostarted<R: Runtime>(app: &tauri::AppHandle<R>) {
+    // T 6.2: the silent-boot predicate is a desktop fact (a mobile shell
+    // has no OS login entry to launch from), so the launch-argument check
+    // exists only where the autostart lane does; on mobile the window is
+    // always the launch's visible surface.
+    #[cfg(desktop)]
     if autostart::launched_from_autostart(std::env::args()) {
         tracing::info!(
             "the launch came from the autostart entry: the main window stays hidden (FR-SH-07)"
@@ -1283,6 +1345,7 @@ fn route_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::Wind
     }
     // T 4.2: the user is looking at the main window — whatever the tray
     // badge counted as unseen is seen now.
+    #[cfg(desktop)]
     if let tauri::WindowEvent::Focused(true) = event {
         let app = window.app_handle().clone();
         tauri::async_runtime::spawn(async move {
@@ -1290,6 +1353,12 @@ fn route_window_event<R: Runtime>(window: &tauri::Window<R>, event: &tauri::Wind
         });
         return;
     }
+    // T 6.2 (FR-MD-02-A3): close-to-tray is a desktop behavior — the tray
+    // is the window's alternative resident surface and mobile has none —
+    // so the close interception (and the tray decision behind it) exists
+    // only where the tray does; on mobile the system's close is the
+    // app's close.
+    #[cfg(desktop)]
     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
         api.prevent_close();
         tray::handle_main_window_close(window);

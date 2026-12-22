@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile-notification",
+  "description": "Mobile-only capability: the notification plugin's own injected init script (tauri-plugin-notification init-iife.js) queries the permission state once at page boot through plugin:notification|is_permission_granted. The frontend never calls the plugin's JS API (notifications are posted Rust-side), so this is the single grant that script needs; nothing else is exposed. Windows never registers the plugin (toasts go through tauri-winrt-notification), so the grant is scoped to the mobile platforms — the desktop capability set is unchanged. T 6.2 / FR-MD-02 (capabilities-for-windows-and-platforms guide).",
+  "platforms": ["android", "iOS"],
+  "windows": ["main"],
+  "permissions": ["notification:allow-is-permission-granted"]
+}

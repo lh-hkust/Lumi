@@ -78,9 +78,38 @@ fn main() {
         }
         std::process::exit(1);
     }
+    host_cdylib_export_ceiling();
     mirror_webview2_loader_into_deps();
     activation_build_config();
     update_build_config();
+}
+
+/// The windows-gnu cdylib export ceiling (T 6.2 / FR-MD-02).
+///
+/// Since T 6.2 the lib declares `staticlib` + `cdylib` next to the `rlib`
+/// — the mobile shells (the iOS archive, the Android `liblumicatch_lib.so`
+/// the Kotlin shell loads) need them. On this crate's windows-gnu host
+/// that extra cdylib link trips binutils' 65535-export ceiling: GNU ld
+/// turns every globally visible symbol of every statically linked rlib into
+/// a DLL export (`export ordinal too large: 213993` on the 1.98 toolchain —
+/// the failure T 0.1 recorded when it dropped the two entry points).
+///
+/// `--exclude-all-symbols` keeps only the explicit `dllexport`ed symbols
+/// (the `#[no_mangle] extern "C"` entry points rustc marks as exported,
+/// e.g. the mobile entry point) — nothing else of the host cdylib has a
+/// consumer: the desktop shell is `main.rs` over the `rlib`, and the
+/// Windows installer bundles `lumicatch.exe` alone. The Windows artifact
+/// therefore links exactly as before; only the unused host cdylib changes.
+///
+/// Scope: `cargo:rustc-cdylib-link-arg` is appended to THIS crate's cdylib
+/// link line only — no other crate, no other target (MSVC, Android and
+/// macOS/Linux links never see it, matching their own toolchains' rules).
+fn host_cdylib_export_ceiling() {
+    let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let gnu = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("gnu");
+    if windows && gnu {
+        println!("cargo:rustc-cdylib-link-arg=-Wl,--exclude-all-symbols");
+    }
 }
 
 /// The update lane's build-time variables (T 4.5 / FR-SH-06): the two

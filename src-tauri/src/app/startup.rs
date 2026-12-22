@@ -70,6 +70,9 @@ pub fn run_startup_sequence<R: Runtime>(
     init_logging(app);
     init_config(app)?;
     super::logging::finalize(app);
+    // T 6.2 (FR-MD-02-A3): the tray is a desktop surface — the step (and
+    // the `tray` module it calls) exists only on desktop targets.
+    #[cfg(desktop)]
     init_tray(app);
     Ok(())
 }
@@ -116,6 +119,7 @@ fn init_config<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn std::error:
 /// language from the settings store the config step just injected. See
 /// `super::tray` for the menu, close-to-tray, and Linux degradation
 /// design.
+#[cfg(desktop)]
 fn init_tray<R: Runtime>(app: &AppHandle<R>) {
     super::tray::init(app);
 }

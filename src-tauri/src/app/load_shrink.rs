@@ -96,6 +96,9 @@ use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
 
+// T 6.2 (FR-MD-02-A3): the badge the monitor repaints lives on the
+// (desktop-only) tray icon.
+#[cfg(desktop)]
 use crate::app::tray_badge;
 use crate::core::acquisition::throttle::persisted_limit;
 use crate::core::acquisition::{ConcurrencyGate, DEFAULT_CONCURRENCY, MIN_CONCURRENCY};
@@ -419,6 +422,9 @@ async fn run<R: Runtime>(
             "the load-shrink monitor stopped: the gate returned to the configured limit (TSK-13 lifecycle)"
         );
     }
+    // T 6.2 (FR-MD-02-A3): the mark is painted on the tray icon — a
+    // desktop surface; the gate logic above is cross-platform.
+    #[cfg(desktop)]
     tray_badge::repaint(&app).await;
 }
 
@@ -453,6 +459,7 @@ async fn apply_shrink<R: Runtime>(app: &AppHandle<R>, gate: &ConcurrencyGate) {
             "sustained high CPU load with the gate already at the floor (TSK-13 下限 1; the episode is marked, nothing further to yield)"
         );
     }
+    #[cfg(desktop)]
     tray_badge::repaint(app).await;
 }
 
@@ -470,6 +477,7 @@ async fn apply_restore<R: Runtime>(app: &AppHandle<R>, gate: &ConcurrencyGate) {
             "the load recovered for five minutes: the run gate is restored (TSK-13)"
         );
     }
+    #[cfg(desktop)]
     tray_badge::repaint(app).await;
 }
 

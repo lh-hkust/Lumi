@@ -54,7 +54,9 @@ pub mod recovery;
 pub mod schedules;
 pub mod settings;
 pub mod tasks;
+#[cfg(desktop)]
 pub mod tray;
+#[cfg(desktop)]
 pub mod update;
 pub mod vibrancy;
 pub mod window_theme;

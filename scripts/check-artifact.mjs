@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // check-artifact — LumiCatch artifact fake-data gate (audit-r1, Must-4).
 //
-// Four scans (v2 — rules 1/2 frozen from v1, rules 3/4 added by TODO-D-04);
-// any hit exits non-zero (1):
+// Seven scans (v3 — rules 1/2 frozen from v1, rules 3/4 added by TODO-D-04,
+// rules 5/6/7 added by Phase 6 T 6.2 / FR-MD-02-A2 + A3); any hit exits
+// non-zero (1):
 //
 //   1. Frontend bundle: every file under dist/assets/** must not contain the
 //      forbidden tokens (v1 word list): fixture.local, 样例, mock-.
@@ -35,13 +36,51 @@
 //      Any other location (repo root, dist/, canonical release path, etc.)
 //      with token bytes = fail. [NEW — v2 rule 4]
 //
+//   5. Desktop bundle mobile-residue scan (T 6.2 / FR-MD-02-A2): the mobile
+//      frontend lane builds into dist-mobile/ (vite.config.ts, T 6.1); the
+//      desktop artifact lane dist/ must carry no mobile residue — none of
+//      the T 6.1 mobile-shell markers ("data-mobile-tabbar" /
+//      "data-mobile-tab") in dist/assets/**, and no mobile artifact file
+//      (*.apk / *.aab / *.so / AndroidManifest.xml) anywhere under dist/.
+//      The desktop shell's own marker ("data-app-sidebar") must still be
+//      present when dist/assets has JS (the lane is the desktop build's).
+//      [NEW — v3 rule 5]
+//
+//   6. Mobile artifact naming / size lines (T 6.2 / FR-MD-02-A2): every
+//      APK/AAB under src-tauri/gen/android/app/build/outputs/** must match the
+//      Gradle/Tauri naming scheme, and release artifacts must stay under the
+//      registered size lines (first-run measurements in
+//      phases/evidence/multi-device/6a/t6-2/; T 6.5 ratifies the NFR values).
+//      The forbidden desktop tokens are also scanned inside every APK/AAB
+//      that is not a debug build (the archive entries are scanned
+//      uncompressed; a release package carrying the dev-fixture lane is the
+//      same leak rule 2 guards on the desktop binary). [NEW — v3 rule 6]
+//
+//   7. Desktop-only plugin compile surface (T 6.2 / FR-MD-02-A3):
+//      a. Cargo.toml declares tauri-plugin-single-instance,
+//         tauri-plugin-autostart, tauri-plugin-updater and rfd ONLY under the
+//         desktop target table (never under the unconditional [dependencies]);
+//      b. when cargo is available, `cargo metadata --filter-platform
+//         aarch64-linux-android --locked` must not list those crates in the
+//         lumicatch resolve node, while keyring / rusqlite / reqwest / sysinfo
+//         (the engine's cross-target crates) must still be there;
+//      c. every Android liblumicatch_lib.so under src-tauri/target/<android
+//         triple>/** must not embed the desktop-only crates' identity strings
+//         (debug builds carry registry paths; release strips but panics keep
+//         crate names where they occur).
+//      "Desktop byte-identical" is the other half: the desktop resolve
+//      (x86_64-pc-windows-gnu, when cargo runs) must still list them.
+//      [NEW — v3 rule 7]
+//
 // The word list is intentionally narrow (v1): fixture.local / 样例 / mock-.
 // The bare token "fixture" is NOT in v1 because serde JSON traces may appear
 // in the Rust binary; it tightens to "fixture" after Must-2 lands.
 //
-// Standalone gate; scripts/check.sh adopts it as step 9/9 (audit-r1).
+// Standalone gate (plain Node — rule 7b uses cargo only when it is on PATH
+// and reports "skipped" otherwise); scripts/check.sh adopts it as step 9/9.
 // Usage: node scripts/check-artifact.mjs  (or: bash scripts/check-artifact.sh)
 
+import { spawnSync } from "node:child_process";
 import { readFileSync, readdirSync, existsSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join, relative, sep, basename } from "node:path";
@@ -59,6 +98,9 @@ const RELEASE_EXE = join(
 );
 const SRC_TAURI_DIR = join(ROOT_DIR, "src-tauri");
 const BENCH_TARGET_DIR = join(ROOT_DIR, "src-tauri", "target-bench");
+const GEN_ANDROID_DIR = join(SRC_TAURI_DIR, "gen", "android");
+const ANDROID_OUTPUTS_DIR = join(GEN_ANDROID_DIR, "app", "build", "outputs");
+const CARGO_MANIFEST = join(SRC_TAURI_DIR, "Cargo.toml");
 
 // Build entry points scanned by rule 3 (the packaging chain — not scripts/perf/**)
 const BUILD_ENTRY_FILES = [
@@ -79,6 +121,43 @@ const EXE_TOKENS = [
 
 // The feature name scanned for in build entry points (rule 3)
 const BENCH_FEATURE_NAME = "bench-fixture";
+
+// --- rule 5: desktop lane free of mobile residue ----------------------------
+// The shell markers are T 6.1's (scripts/check-t61-variant.mjs keeps the
+// variant resolution itself honest; this rule keeps the two lanes apart).
+const DESKTOP_SHELL_MARKER = "data-app-sidebar";
+const MOBILE_SHELL_MARKERS = ["data-mobile-tabbar", "data-mobile-tab"];
+const MOBILE_ARTIFACT_SUFFIXES = [".apk", ".aab", ".so", "AndroidManifest.xml"];
+
+// --- rule 6: mobile artifact naming / size lines -----------------------------
+const APK_NAME = /^app-(universal|arm64|arm|x86|x86_64)-(debug|release)(-unsigned)?\.apk$/;
+// AGP names a bundle after its build type plus the variant dimension when
+// one exists (`universalRelease` -> app-universal-release.aab); a project
+// without that dimension emits the bare form. Both are the registered
+// scheme (first-run measurement: T 6.2 release build, 2026-12-22).
+const AAB_NAME = /^app-(universal-)?(debug|release)(-unsigned)?\.aab$/;
+// Size lines (MB). The Windows installer line is <15 MB (NFR-RES-01); the
+// mobile lines are T 6.2's first-run ceilings (first release measurements
+// with headroom, phases/evidence/multi-device/6a/t6-2/), to be tightened to
+// the ratified mobile NFR values by T 6.5 (phase-6 §4.7).
+const RELEASE_APK_MAX_MB = 120;
+const RELEASE_AAB_MAX_MB = 120;
+
+// --- rule 7: desktop-only crates off the Android compile surface -------------
+const DESKTOP_ONLY_CRATES = [
+  "tauri-plugin-single-instance",
+  "tauri-plugin-autostart",
+  "tauri-plugin-updater",
+  "rfd",
+];
+// The registry directory spelling of each crate — what a debug build's panic
+// and path strings embed (`<registry>/tauri-plugin-updater-2.14.1/src/...`).
+const DESKTOP_ONLY_CRATE_TOKENS = DESKTOP_ONLY_CRATES.map((crate) => `/${crate}-`);
+const ENGINE_CROSS_TARGET_CRATES = ["keyring", "rusqlite", "reqwest", "sysinfo"];
+const ANDROID_FILTER_TRIPLE = "aarch64-linux-android";
+const DESKTOP_FILTER_TRIPLE = "x86_64-pc-windows-gnu";
+const DESKTOP_TARGET_TABLE_HEADER =
+  `[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]`;
 
 // --- helpers ---------------------------------------------------------------
 function toPosix(path) {
@@ -157,7 +236,7 @@ function main() {
   let distFiles = 0;
 
   // === RULE 1 (FROZEN from v1) — frontend bundle scan ====================
-  console.log("==> [artifact 1/4] frontend bundle scan (dist/assets/**)");
+  console.log("==> [artifact 1/7] frontend bundle scan (dist/assets/**)");
   if (!existsSync(DIST_ASSETS_DIR)) {
     console.log("    dist/assets/ not found — skipped (run pnpm build first)");
   } else {
@@ -176,7 +255,7 @@ function main() {
   // === RULE 2 (FROZEN from v1) — canonical release binary scan ===========
   // Also the structural assertion that bench-fixture was NOT enabled:
   // feature ON → fixture module compiles → EXE_TOKENS bytes appear → caught.
-  console.log("==> [artifact 2/4] release binary scan (lumicatch.exe)");
+  console.log("==> [artifact 2/7] release binary scan (lumicatch.exe)");
   if (!existsSync(RELEASE_EXE)) {
     console.log("    lumicatch.exe not found — skipped (run cargo build --release first)");
   } else {
@@ -197,7 +276,7 @@ function main() {
   // === RULE 3 (NEW v2) — build path zero bench-fixture reference =========
   // Asserts that the packaging chain never enables the bench-fixture feature.
   // scripts/perf/** is the legitimate reference zone and is NOT scanned.
-  console.log("==> [artifact 3/4] build path zero bench-fixture reference");
+  console.log("==> [artifact 3/7] build path zero bench-fixture reference");
   let buildFilesScanned = 0;
   for (const buildFile of BUILD_ENTRY_FILES) {
     if (!existsSync(buildFile)) continue;
@@ -214,7 +293,7 @@ function main() {
   // === RULE 4 (NEW v2) — full-tree app-binary scan =======================
   // Recursively scan src-tauri/ for lumicatch*.exe; token-bearing exes
   // only allowed in target/debug/** or target-bench/** (with manifest).
-  console.log("==> [artifact 4/4] full-tree app-binary scan (lumicatch*.exe)");
+  console.log("==> [artifact 4/7] full-tree app-binary scan (lumicatch*.exe)");
   let appBinsFound = 0;
   let appBinsWithTokens = 0;
   if (!existsSync(SRC_TAURI_DIR)) {
@@ -255,6 +334,187 @@ function main() {
       );
     }
     console.log(`    app binaries found: ${appBinsFound} (with tokens: ${appBinsWithTokens})`);
+  }
+
+  // === RULE 5 (NEW v3, T 6.2) — desktop lane free of mobile residue =========
+  // FR-MD-02-A2: the mobile frontend builds into dist-mobile/ (T 6.1); the
+  // desktop lane dist/ must carry no mobile shell marker and no mobile
+  // artifact file, and must still be the desktop build's (its shell marker).
+  console.log("==> [artifact 5/7] desktop lane mobile-residue scan (dist/)");
+  {
+    const distDir = join(ROOT_DIR, "dist");
+    if (!existsSync(distDir)) {
+      console.log("    dist/ not found — skipped (run pnpm build first)");
+    } else {
+      let filesScanned = 0;
+      let jsSeen = false;
+      let desktopShellSeen = false;
+      for (const filePath of walkFiles(distDir)) {
+        filesScanned++;
+        const posixPath = toPosix(relative(ROOT_DIR, filePath));
+        if (MOBILE_ARTIFACT_SUFFIXES.some((suffix) => posixPath.endsWith(suffix))) {
+          issues.push(
+            `[dist-mobile-residue] ${posixPath} — mobile artifact file inside the desktop lane dist/`,
+          );
+        }
+        if (!posixPath.startsWith("dist/assets/") || !posixPath.endsWith(".js")) continue;
+        const text = readFileSync(filePath, "utf8");
+        jsSeen = true;
+        if (text.includes(DESKTOP_SHELL_MARKER)) desktopShellSeen = true;
+        for (const marker of MOBILE_SHELL_MARKERS) {
+          if (text.includes(marker)) {
+            issues.push(
+              `[dist-mobile-residue] ${posixPath} — mobile shell marker "${marker}" in the desktop bundle`,
+            );
+          }
+        }
+      }
+      // The converse half: a desktop lane that lost its own shell is just
+      // as wrong as one that gained the mobile shell.
+      if (jsSeen && !desktopShellSeen) {
+        issues.push(
+          `[dist-mobile-residue] dist/assets/*.js — desktop shell marker "${DESKTOP_SHELL_MARKER}" missing (the desktop lane must stay the desktop build's)`,
+        );
+      }
+      console.log(`    files scanned: ${filesScanned} (mobile shell markers: ${MOBILE_SHELL_MARKERS.length}, mobile artifact suffixes: ${MOBILE_ARTIFACT_SUFFIXES.length})`);
+    }
+  }
+
+  // === RULE 6 (NEW v3, T 6.2) — mobile artifact naming / size lines =========
+  // FR-MD-02-A2: every APK/AAB Gradle produced must follow the naming scheme,
+  // stay under the registered release lines, and (release) carry none of the
+  // dev-fixture tokens. The token scan is a raw byte scan: AGP stores native
+  // libraries uncompressed in the APK (extractNativeLibs=false, the default
+  // since minSdk 23), so the Rust library's bytes — where the fixture lane
+  // would live — are visible in the archive image.
+  console.log("==> [artifact 6/7] mobile artifact naming / size lines (APK/AAB)");
+  {
+    let mobileArtifacts = 0;
+    if (!existsSync(ANDROID_OUTPUTS_DIR)) {
+      console.log("    no Android build outputs — skipped (tauri android build first)");
+    } else {
+      for (const filePath of walkFiles(ANDROID_OUTPUTS_DIR)) {
+        const name = basename(filePath);
+        const isApk = name.endsWith(".apk");
+        const isAab = name.endsWith(".aab");
+        if (!isApk && !isAab) continue;
+        mobileArtifacts++;
+        const posixPath = toPosix(relative(ROOT_DIR, filePath));
+        const naming = isApk ? APK_NAME : AAB_NAME;
+        if (!naming.test(name)) {
+          issues.push(`[mobile-artifact] ${posixPath} — name outside the registered scheme (${naming})`);
+        }
+        const release = /release/.test(name);
+        const sizeMB = statSync(filePath).size / (1024 * 1024);
+        const line = isApk ? RELEASE_APK_MAX_MB : RELEASE_AAB_MAX_MB;
+        console.log(`    ${posixPath} — ${sizeMB.toFixed(1)} MB${release ? ` (release line ${line} MB)` : ""}`);
+        if (!release) continue;
+        if (sizeMB > line) {
+          issues.push(`[mobile-artifact] ${posixPath} — ${sizeMB.toFixed(1)} MB exceeds the registered ${line} MB line`);
+        }
+        for (const hit of scanBinaryFile(filePath, EXE_TOKENS)) {
+          issues.push(`[mobile-artifact] ${posixPath} — forbidden token "${hit.token}" ×${hit.count}`);
+        }
+      }
+      console.log(`    mobile artifacts found: ${mobileArtifacts}`);
+    }
+  }
+
+  // === RULE 7 (NEW v3, T 6.2) — desktop-only plugin compile surface =========
+  // FR-MD-02-A3: the desktop-exclusive crates are gated off the Android
+  // target by (a) the manifest's target table, (b) the resolved dependency
+  // graph for the Android triple, and (c) the built Android library's bytes;
+  // the desktop resolve must still list them (byte-identical desktop set).
+  console.log("==> [artifact 7/7] desktop-only plugin compile surface (cfg(desktop) gates)");
+  {
+    // 7a — manifest tables
+    if (!existsSync(CARGO_MANIFEST)) {
+      issues.push("[compile-surface] src-tauri/Cargo.toml not found");
+    } else {
+      const tablesOf = new Map(DESKTOP_ONLY_CRATES.map((crate) => [crate, new Set()]));
+      let table = null;
+      for (const rawLine of readFileSync(CARGO_MANIFEST, "utf8").split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line.startsWith("[")) {
+          table = line.replace(/\s+/g, " ");
+          continue;
+        }
+        if (table === null || line.startsWith("#") || line === "") continue;
+        const match = /^([A-Za-z0-9_-]+)\s*=/.exec(line);
+        if (!match || !tablesOf.has(match[1])) continue;
+        tablesOf.get(match[1]).add(table);
+      }
+      for (const [crate, tables] of tablesOf) {
+        const onlyDesktopTable = tables.size === 1 && tables.has(DESKTOP_TARGET_TABLE_HEADER);
+        if (!onlyDesktopTable) {
+          issues.push(
+            `[compile-surface] src-tauri/Cargo.toml: "${crate}" is declared under {${[...tables].join(", ") || "no table"}} — it must appear only under ${DESKTOP_TARGET_TABLE_HEADER}`,
+          );
+        }
+      }
+      console.log(`    manifest crates asserted: ${DESKTOP_ONLY_CRATES.length} (desktop target table only)`);
+    }
+
+    // 7b — resolved graph per platform (cargo only when it is available)
+    const cargoVersion = spawnSync("cargo", ["--version"], { encoding: "utf8" });
+    if (cargoVersion.error || cargoVersion.status !== 0) {
+      console.log("    cargo not available — resolve-graph assertion skipped");
+    } else {
+      const resolveDeps = (triple) => {
+        const result = spawnSync(
+          "cargo",
+          ["metadata", "--format-version", "1", "--locked", "--filter-platform", triple],
+          { cwd: SRC_TAURI_DIR, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
+        );
+        if (result.status !== 0) {
+          const reason = (result.stderr || "").trim().split("\n").slice(-2).join(" | ");
+          throw new Error(`cargo metadata --filter-platform ${triple} failed: ${reason}`);
+        }
+        const metadata = JSON.parse(result.stdout);
+        const pkg = metadata.packages.find((entry) => entry.name === "lumicatch");
+        const node = metadata.resolve.nodes.find((entry) => entry.id === pkg.id);
+        // cargo spells resolve names with underscores (the extern-crate
+        // spelling); normalize to the manifest's hyphenated names.
+        return new Set(node.deps.map((dep) => dep.name.replace(/_/g, "-")));
+      };
+      try {
+        const android = resolveDeps(ANDROID_FILTER_TRIPLE);
+        const desktop = resolveDeps(DESKTOP_FILTER_TRIPLE);
+        for (const crate of DESKTOP_ONLY_CRATES) {
+          if (android.has(crate)) {
+            issues.push(`[compile-surface] ${ANDROID_FILTER_TRIPLE} resolve lists desktop-only crate "${crate}"`);
+          }
+          if (!desktop.has(crate)) {
+            issues.push(`[compile-surface] ${DESKTOP_FILTER_TRIPLE} resolve lost desktop crate "${crate}" (the desktop dependency set must stay unchanged)`);
+          }
+        }
+        for (const crate of ENGINE_CROSS_TARGET_CRATES) {
+          if (!android.has(crate)) {
+            issues.push(`[compile-surface] ${ANDROID_FILTER_TRIPLE} resolve lost the engine crate "${crate}"`);
+          }
+        }
+        console.log(
+          `    resolve asserted: ${DESKTOP_ONLY_CRATES.length} desktop-only crates absent on ${ANDROID_FILTER_TRIPLE} and present on ${DESKTOP_FILTER_TRIPLE}; ${ENGINE_CROSS_TARGET_CRATES.length} engine crates present on both`,
+        );
+      } catch (error) {
+        issues.push(`[compile-surface] ${error.message}`);
+      }
+    }
+
+    // 7c — built Android libraries carry no desktop-only crate identity
+    const targetDir = join(SRC_TAURI_DIR, "target");
+    if (existsSync(targetDir)) {
+      let libs = 0;
+      for (const filePath of walkFiles(targetDir)) {
+        if (basename(filePath) !== "liblumicatch_lib.so") continue;
+        libs++;
+        const posixPath = toPosix(relative(ROOT_DIR, filePath));
+        for (const hit of scanBinaryFile(filePath, DESKTOP_ONLY_CRATE_TOKENS)) {
+          issues.push(`[compile-surface] ${posixPath} — desktop-only crate identity "${hit.token}" ×${hit.count}`);
+        }
+      }
+      console.log(`    Android libraries scanned: ${libs}`);
+    }
   }
 
   if (issues.length > 0) {

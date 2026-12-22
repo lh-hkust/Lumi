@@ -59,14 +59,51 @@
 
 **移动构建工具链（Tauri mobile，Android 臂；构建环境依赖，非仓库依赖）**——Phase 6 T 6.0 治理登记（2026-12-21），出处 [Tauri v2 官方 prerequisites](https://v2.tauri.app/start/prerequisites/)（阶段包【观察】采信；组件要求以官方文档为准，下表基线为本仓库登记口径）：
 
-| 组件 | 基线 | 用途 | Windows 开发机实证状态（2026-12-21） |
+| 组件 | 基线 | 用途 | Windows 开发机实证状态（2026-12-22，T 6.2 首跑实证） |
 |------|------|------|------|
 | JDK | 21（LTS） | Android Gradle 构建 | ✅ 已装：`JAVA_HOME=D:\DevOps\HUAWEI\jdk-21.0.6`（`java -version` 实测 21.0.6 LTS） |
 | Android SDK | `ANDROID_HOME` 指向 SDK 根 | Android 构建 / 模拟器 | ✅ 已装：`D:\DevOps\IDE\Android\Sdk`——platform-tools、emulator、platforms（android-36、android-36.1）、build-tools（36.1.0、37.0.0）、system-images 齐备 |
-| Android NDK（Side by side） | 按官方 prerequisites 要求（装后设 `NDK_HOME`） | Rust Android target 交叉链接 | ❌ 待装（`$ANDROID_HOME/ndk` 目录不存在） |
-| rustup Android targets | `aarch64-linux-android` / `armv7-linux-androideabi` / `i686-linux-android` / `x86_64-linux-android` 四 target | Rust 交叉编译 | ❌ 待装（当前仅 `x86_64-pc-windows-gnu`） |
+| Android NDK（Side by side） | **r30 LTS `30.0.16248370`**（装后设 `NDK_HOME`；`src-tauri/gen/android/app/build.gradle.kts` 的 `ndkVersion` 钉同一字符串） | Rust Android target 交叉链接（clang 包装器 + sysroot） | ✅ 已装：`D:\DevOps\IDE\Android\Sdk\ndk\30.0.16248370`（官方 SHA1 校验通过）。`NDK_HOME` 已 `setx` 持久化——**已开着的 shell 不会继承，每条构建命令前显式 `export NDK_HOME=...`**（缺失时 Tauri CLI 也会自行扫描 `$ANDROID_HOME/ndk`，给出同一版本的 "Using installed NDK"） |
+| rustup Android targets | `aarch64-linux-android` / `armv7-linux-androideabi` / `i686-linux-android` / `x86_64-linux-android` 四 target | Rust 交叉编译 | ✅ 四 target 已装（`rustup target list --installed` 实测） |
+| Android 平台包 | `platforms;android-36`（`compileSdk = 36`） | AGP 编译 | ✅ 已装 android-36 / android-36.1。Tauri CLI 2.13.1 模板默认 `compileSdk = 37`，本仓钉 36——37 平台包须经发布阶梯才升级（dependency-governance §八 基线行） |
+| Gradle 发行版 | wrapper `gradle-9.9.2-bin.zip`（`gen/android/gradle/wrapper/gradle-wrapper.properties`） | Android 工程 | ✅ 首跑经镜像预置到 `$GRADLE_USER_HOME/wrapper/dists/`（`services.gradle.org` 现重定向到 GitHub，本机不可达——见下文「受限网络开发机」附录） |
+| cmdline-tools（sdkmanager / avdmanager） | 可选 | 自动装 SDK 组件 / 建 AVD | ⚠️ 本机未装：AVD 按手写口径创建——`%ANDROID_SDK_HOME%\avd\<name>.avd\config.ini` + `<name>.ini`，`image.sysdir.1` 指向 system-images 下的镜像目录、`abi.type=x86_64`（本机 `ANDROID_SDK_HOME=D:\DevOps\IDE\Android\.android`，即 AVD 根目录） |
 
 > 定位说明：上述组件是**构建环境依赖**（开发机/CI 侧），不是仓库依赖——不进 Cargo.lock / pnpm-lock.yaml 治理面（Gradle 侧 `gen/android` 的治理范围扩展见 [dependency-governance.md](../explanation/dependency-governance.md) §八 R13 裁决）。`./scripts/check.sh` 九步桌面语义不变，移动构建步骤（`tauri android init/dev/build`）独立登记于 Phase 6 发布阶梯移动扩展裁决（T 6.5，未开工不预设）。iOS 臂（Xcode / Cocoapods / rustup 三 iOS target）硬依赖 macOS，本 Windows 开发机不适用——6b 开工时按官方 prerequisites 补登记。
+
+### 移动构建（Android 臂）
+
+`src-tauri/gen/android` 是 `tauri android init`（Tauri CLI 2.13.1）生成的 Gradle 工程，**已入库**——它是构建链的一部分（`.gitignore` 只忽略 `src-tauri/gen/schemas/` 等每次构建重写的产物）。日常只需 `tauri android build`；**不要重跑 `init`**（会覆盖 `app/build.gradle.kts` 里钉住的 NDK / SDK / 签名配置）。
+
+```bash
+# 每条命令显式导出：setx 的变量不一定被当前 shell 继承
+export ANDROID_HOME='D:\DevOps\IDE\Android\Sdk'
+export NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"   # 缺失时 Tauri CLI 报 NDK 诊断（FR-MD-02-H3 敌意态）
+export JAVA_HOME='D:\DevOps\HUAWEI\jdk-21.0.6'     # 不带末尾反斜杠
+npx tauri android build --debug --apk --target x86_64   # 模拟器冒烟用 debug APK（x86_64 ABI）
+npx tauri android build --apk --aab                     # release APK + AAB（全部四 ABI）
+```
+
+- **产物**：`src-tauri/gen/android/app/build/outputs/apk/**` 与 `bundle/**`；制品命名 / 体积线 / release 禁词由 `scripts/check-artifact.mjs` 规则 6 断言，桌面 `dist/` 的零移动残留由规则 5 断言，桌面专属插件的 Android 编译面由规则 7 断言。
+- **前端输出目录**：Android 构建时 Tauri CLI 注入 `TAURI_ENV_PLATFORM=android`，`vite.config.ts` 据此把前端输出到 `dist-mobile/`（T 6.1 的平台变体机制），`src-tauri/tauri.android.conf.json` 的 `build.frontendDist` 指向它——桌面 `dist/` 与桌面制品因此零移动残留。
+- **签名（release-process 秘密规则）**：release 签名输入只从环境读取，仓库里没有任何 keystore / 口令——`LUMICATCH_ANDROID_KEYSTORE_PATH`（keystore 文件绝对路径）、`LUMICATCH_ANDROID_KEYSTORE_PASSWORD`、`LUMICATCH_ANDROID_KEY_ALIAS`、`LUMICATCH_ANDROID_KEY_PASSWORD`；任一缺失时 release 产物保持未签名（`app-*-release-unsigned.apk/.aab`），绝不静默用磁盘上顺手找到的 key 签名。keystore 不放在仓库目录内（`.gitignore` 另有 `*.jks` / `*.keystore` 兜底）。
+- **`bundle.targets` 不含 apk/aab**：Tauri 配置 schema 拒绝这两个值（CLI 报 `is not valid under any of the schemas listed in the 'anyOf' keyword`）——APK/AAB 由 `--apk` / `--aab` 标志选择，`bundle.targets` 保持纯桌面语义（Windows `nsis` / macOS `dmg`）。
+- **Windows GNU 工具链主机**：`src-tauri/Cargo.toml` 的 lib 同时声明 `rlib` / `staticlib` / `cdylib`（iOS / Android 壳需要后两者）。windows-gnu 上 cdylib 的导出表会撞 binutils 的 65535 上限（`export ordinal too large`），`src-tauri/build.rs` 以 `cargo:rustc-cdylib-link-arg=-Wl,--exclude-all-symbols` 只对主机的 cdylib 链接放行；桌面 `lumicatch.exe` 的链接不受影响。
+- **`tauri android build -- <args>` 的尾随参数是传给 cargo 的**（不是 Gradle）——Gradle 侧的参数 / 代理走 `GRADLE_OPTS` 环境变量（见下文附录）。
+- **敌意态诊断（FR-MD-02-H3，2026-12-22 实测）**：`NDK_HOME` 未设时 Tauri CLI 会扫描 `$ANDROID_HOME/ndk/` 下**任意**带 `source.properties` 的子目录（目录名不重要，改名藏不住）；只有整个目录都为空时才在 **1.3 秒内**失败且不进入 cargo / Gradle、不产出任何半成品，报错为 `failed to ensure Android environment: Skipping Android Studio command line tools installation. Please go through the manual setup process described in the documentation: https://tauri.app/start/prerequisites/#android`。该信息**不点名缺失组件**（本机无 sdkmanager，CLI 无法自动补装，只能指向前置文档）——看到它就对照上表逐项核对（先看 NDK，再看 `NDK_HOME` 指向的版本是否与 `app/build.gradle.kts` 的 `ndkVersion` 一致）。日志：档案库证据目录 `android-build-hostile-ndk-missing.log`。
+- **Capability 按平台拆分**：`src-tauri/capabilities/default.json` 只授 `core:default`；`mobile.json` 以 `"platforms": ["android", "iOS"]` 只在移动平台生效，授出 `notification:allow-is-permission-granted` 一项——`tauri-plugin-notification` 自带的 `init-iife.js` 在页面启动时会查询一次权限状态，Windows 上从不注册该插件所以从未暴露这个缺口，Android 上则会在控制台留下 `notification.is_permission_granted not allowed`。tauri-build 2.8.0 对 `platforms` 不含当前目标的 capability 跳过校验（`acl.rs` `validate_capabilities`），所以 Windows 主机构建不受该文件影响。**拼写以工具链为准**：解析器只接受 `linux` / `windows` / `macOS` / `android` / `iOS`（官方 "Capabilities for Different Windows and Platforms" 页写的是全小写 `ios`，照抄会得到 `unknown variant 'ios'` 的构建失败）。
+
+### 受限网络开发机：Gradle 镜像与代理（机器级配置，非仓库配置）
+
+适用：开发机无法访问 Google Maven（`dl.google.com` 限速到不可用、`maven.google.com` 被封）与 GitHub，且 `$GRADLE_USER_HOME/gradle.properties` 里配置的代理已失效。**仓库代码零改动**——`gen/android` 保持 Tauri 模板的 `google()` / `mavenCentral()` / `gradlePluginPortal()`，正常网络的机器直接可用；受限机器按下述三步在本机配置（2026-12-22 T 6.2 实测：Tauri CLI 2.13.1 模板 / AGP 9.5.2 / Gradle 9.9.2）：
+
+1. **仓库镜像改写（init 脚本）**：在 `$GRADLE_USER_HOME/init.d/` 放一个 Gradle init 脚本，用 `gradle.beforeProject` / `gradle.settingsEvaluated` 把指向 Google Maven（`https://dl.google.com/dl/android/maven2`、`https://maven.google.com`）与 Plugin Portal（`https://plugins.gradle.org/m2`）的仓库**原位**改写到阿里云镜像（`https://maven.aliyun.com/repository/google`、`.../repository/gradle-plugin`）；Maven Central（`repo.maven.apache.org`）可达且保持权威，不改写。脚本只改 URL、不改仓库身份与顺序；删除该文件即退出。
+2. **代理覆盖**：`gradle.properties` 的 `systemProp.*.proxyHost` 指向失效代理时，每次构建用命令行系统属性覆盖（`-D` 优先级高于 `systemProp.*`，并同样传给下载发行版的 wrapper JVM）。Tauri CLI 调用 gradlew 时不经手 Gradle 参数，用环境变量最省事：`export GRADLE_OPTS="-Dhttp.proxyHost=<可用代理> -Dhttp.proxyPort=<端口> -Dhttps.proxyHost=<可用代理> -Dhttps.proxyPort=<端口>"`。
+3. **Gradle 发行版预置**：`services.gradle.org/distributions/` 现重定向到 GitHub releases（受限机器不可达）。从可达镜像（华为云 / 腾讯云的 `gradle/` 目录）下载 `gradle-wrapper.properties` 指定的**同一** zip（核对大小与 sha256），放进 `$GRADLE_USER_HOME/wrapper/dists/gradle-<版本>-bin/<哈希>/`（哈希目录由 wrapper 首次尝试时自动创建），解压后 `touch gradle-<版本>-bin.zip.ok`，wrapper 即直接使用、不再下载。
+4. **手工解压的 NDK 需补 `package.xml`**：从官方 zip 解压（而非 sdkmanager 安装）的 NDK 只有 `source.properties`，AGP 的 SDK 仓库管理器不认它是已安装包，会向 dl.google.com 拉远程清单并长时间停在 "Still waiting for package manifests to be fetched remotely."。按 SDK 内其他包（如 `build-tools/<ver>/package.xml`）的同一格式为 `ndk/<ver>/` 补一份 `package.xml`（`localPackage path="ndk;<ver>"` + `revision`，type-details 用 `genericDetailsType`），AGP 即按 `ndkVersion` 命中。
+5. **build-tools 版本对齐**：AGP 9.5.x 默认 build-tools 36.0.0；Tauri 的 Android 库模块（registry 内的 `tauri/mobile/android` 与各插件 `android/` 库）不设 `buildToolsVersion`，仓库里的 `app/build.gradle.kts` 则钉了本机已装的 `36.1.0`。库模块文件不可编辑，故在同一个 init 脚本里加一条策略：`LUMICATCH_ANDROID_BUILD_TOOLS=<已装版本>` 把未显式钉住的 Android 模块统一钉到该版本（显式设置者不受影响）。
+
+本机实际生效的 init 脚本与环境变量脚本归档：`phases/evidence/multi-device/6a/t6-2/`（`lumicatch-restricted-network-mirrors.gradle`、`android-build-env.sh`）。
 
 ### 初始化
 

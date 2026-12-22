@@ -74,6 +74,11 @@ pub trait AutostartRegistration {
     fn disable(&self) -> Result<(), String>;
 }
 
+// T 6.2 (FR-MD-02-A3): the plugin's manager exists on desktop only
+// (tauri-plugin-autostart is empty on android/ios and sits under the
+// desktop target table); the trait above and the switch logic below stay
+// cross-platform so the stored switch keeps reading the same everywhere.
+#[cfg(desktop)]
 impl AutostartRegistration for tauri_plugin_autostart::AutoLaunchManager {
     fn enable(&self) -> Result<(), String> {
         Self::enable(self).map_err(|error| error.to_string())

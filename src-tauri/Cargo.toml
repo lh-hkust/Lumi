@@ -8,11 +8,19 @@ rust-version = "1.98.0"
 
 [lib]
 name = "lumicatch_lib"
-# Desktop-only shell: `main.rs` links the lib directly, so a plain rlib is
-# enough. The template's `staticlib`/`cdylib` entries exist for mobile
-# targets and trip mingw's "export ordinal too large" on this GNU-ABI
-# toolchain — re-add them together with mobile support.
-crate-type = ["rlib"]
+# Three crate types, three shells (T 6.2 / FR-MD-02):
+#   - `rlib`      — the desktop shell: `main.rs` links the lib directly;
+#   - `staticlib` — the iOS shell links the Rust archive into the app;
+#   - `cdylib`    — the Android shell loads `liblumicatch_lib.so` from the
+#                   APK's `jniLibs/<abi>/` (`System.loadLibrary`, same app
+#                   process — the framework shell, not a sidecar).
+# T 0.1 shipped `rlib` alone with a note that the other two tripped mingw's
+# "export ordinal too large" on this GNU-ABI host; T 6.2 re-tested that on
+# the 1.98 toolchain and the host build links all three (evidence:
+# phases/evidence/multi-device/6a/t6-2/host-build-crate-types.log). The
+# desktop binary is unaffected either way — `main.rs` keeps consuming the
+# `rlib`, so the Windows artifact is the same link it always was.
+crate-type = ["rlib", "staticlib", "cdylib"]
 
 [features]
 # Measurement-only bench lane (TODO-D-04): compiles the dev fixture lane
@@ -74,15 +82,6 @@ tauri-build = { version = "~2.8", features = [] }
 # back to 2.6.3 / 2.9.3 sunset with this cross-line — see
 # dependency-governance.md §1.3 for the hold recipe that is now history.
 tauri = { version = "~2.13", features = ["tray-icon", "macos-private-api"] }
-
-# Single-instance lock (T 0.2 / FR-SH-13): a second launch focuses the
-# existing main window and exits the new process. Rust-only plugin — no npm
-# counterpart is needed. Crossed to ~2.5 in T D.9: the recorded reason was
-# the 2.5 line's MSRV 1.90 gate, which the 1.98 floor satisfies, and the
-# cross-line task is this one. 2.5.5 requires tauri ^2.12 — satisfied by the
-# ~2.13 pin above (2.4.5's tauri ^2.10 floor would have blocked the tauri
-# move, so the two lines had to move together).
-tauri-plugin-single-instance = "~2.5"
 
 # Phase-4 plugins: declared but deliberately NOT registered in the builder
 # (disabled). Minor versions are locked (`~`) — plugin upgrades must go
@@ -314,21 +313,11 @@ sysinfo = { version = "~0.32", default-features = false, features = [
 # (~) per repo policy; 0.17.14 is the version already resolved.
 ring = "~0.17"
 
-tauri-plugin-autostart = "~2.5"
-# Crossed to ~2.14 in T D.9 (was ~2.12): 2.14.1 depends on `zip ^9`, which
-# is the whole point — the 2.12 line pinned `zip = "4"` and that 4.6.1 held
-# six RustSec advisories (RUSTSEC-2026-0369 critical plus five more;
-# dependency-governance.md §7.3 / §7.4, LED-003). 2.14.1 requires tauri
-# ^2.12, satisfied by the ~2.13 pin above.
-tauri-plugin-updater = "~2.14"
 # tauri-plugin-notification lives in [target.'cfg(not(windows))'.dependencies]
 # since T 4.2b: Windows posts toasts through tauri-winrt-notification
 # directly (the click-callback channel), so the plugin is the non-Windows
 # send path only.
 tauri-plugin-clipboard-manager = "~2.3"
-
-# J6-H1 root picker: native OS directory dialog (pure Rust).
-rfd = "~0.14"
 
 # M7 T7.3 native vibrancy (design: docs/explanation/vibrancy-design.md,
 # Lead-approved; governance ledger: phases/evidence/m7/t7.3/). R3-equivalent
@@ -445,6 +434,44 @@ windows-version = "~0.1"
 # locked (~) per repo policy — upgrades go through a dedicated PR.
 [target.'cfg(not(windows))'.dependencies]
 tauri-plugin-notification = "~2.4"
+
+# --- Desktop-only plugins and APIs (T 6.2 / FR-MD-02-A3, R14) --------------
+# Every crate below is a desktop-exclusive surface. The official support
+# table (https://v2.tauri.app/plugin/#support-table, read 2026-12-21) lists
+# autostart / single-instance / updater as "No support" on android and ios
+# — and the plugin crates themselves agree: tauri-plugin-single-instance and
+# tauri-plugin-autostart carry `#![cfg(not(any(target_os = "android",
+# target_os = "ios")))]` at their crate root, so on a mobile target they
+# compile to an EMPTY crate whose `init` does not exist. `rfd` has no
+# Android backend module at all (no `backend::*` arm matches android).
+# Keeping them off the mobile compile surface is both the compile fix and
+# the governance line: a desktop-only dependency must not reach an Android
+# build (FR-MD-02-A3). Cargo's target tables cannot spell tauri's
+# `cfg(desktop)` alias (it is set by tauri-build per crate), so the platform
+# list is spelled out; the Rust code uses the matching `#[cfg(desktop)]`
+# gates (tauri-build defines the alias from the same target_os test).
+# The desktop dependency set — versions, features, lock — is unchanged.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# Single-instance lock (T 0.2 / FR-SH-13): a second launch focuses the
+# existing main window and exits the new process. Rust-only plugin — no npm
+# counterpart is needed. Crossed to ~2.5 in T D.9: the recorded reason was
+# the 2.5 line's MSRV 1.90 gate, which the 1.98 floor satisfies, and the
+# cross-line task is this one. 2.5.5 requires tauri ^2.12 — satisfied by the
+# ~2.13 pin above (2.4.5's tauri ^2.10 floor would have blocked the tauri
+# move, so the two lines had to move together).
+# Mobile: the OS already guarantees a single app instance (Android launches
+# the existing task), so there is nothing to replace — the secondary-launch
+# raise in `app::single_instance::plugin` is compiled out with the crate.
+tauri-plugin-single-instance = "~2.5"
+tauri-plugin-autostart = "~2.5"
+# Crossed to ~2.14 in T D.9 (was ~2.12): 2.14.1 depends on `zip ^9`, which
+# is the whole point — the 2.12 line pinned `zip = "4"` and that 4.6.1 held
+# six RustSec advisories (RUSTSEC-2026-0369 critical plus five more;
+# dependency-governance.md §7.3 / §7.4, LED-003). 2.14.1 requires tauri
+# ^2.12, satisfied by the ~2.13 pin above.
+tauri-plugin-updater = "~2.14"
+# J6-H1 root picker: native OS directory dialog (pure Rust).
+rfd = "~0.14"
 
 [profile.dev]
 incremental = true

@@ -37,12 +37,17 @@
 //! never a silent failure. The probe is a documented heuristic; an unknown
 //! desktop is assumed to have a tray.
 
+use tauri::{AppHandle, Manager, Runtime};
+
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime};
 
 use crate::app::shutdown;
 use crate::app::single_instance;
+// The frontend locale documents read Rust-side — the shared readers the
+// tray menu and the notification copy resolve through (T 6.2 moved the
+// helpers from this module to `app::locale`, byte-identical).
+use crate::app::locale::{locale_document, resolve_language, text_from};
 use crate::storage::settings::SettingsStore;
 
 /// Tray icon id — also the lookup key for later menu/icon updates (the
@@ -64,15 +69,7 @@ pub(crate) const CLOSE_BEHAVIOR_KEY: &str = "shell.close_behavior";
 /// (`LANGUAGE_SETTING_KEY` there); same constant, Rust spelling.
 const UI_LANGUAGE_KEY: &str = "ui.language";
 
-/// Default tray language: zh-CN, the locale README's default and fallback.
-pub(crate) const DEFAULT_LANGUAGE: &str = "zh-CN";
-
-/// Embedded locale documents — the SAME files the frontend bundles, so
-/// tray copy and UI copy can never drift apart. Path anchor: moving
-/// `src/locales/` without updating these include paths fails the build.
-/// Shared with `super::notification`, whose copy is also read Rust-side.
-pub(crate) const ZH_CN_LOCALE_JSON: &str = include_str!("../../../src/locales/zh-CN.json");
-pub(crate) const EN_US_LOCALE_JSON: &str = include_str!("../../../src/locales/en-US.json");
+use crate::app::locale::DEFAULT_LANGUAGE;
 
 /// The tray menu labels (and tooltip) for one language.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,20 +85,6 @@ struct TrayTexts {
     quit: String,
     /// Tooltip text (`app.title` — the brand title, not a `tray.*` key).
     app_title: String,
-}
-
-/// The embedded locale document for a resolved language.
-pub(crate) fn locale_document(language: &str) -> &'static str {
-    match language {
-        "en-US" => EN_US_LOCALE_JSON,
-        _ => ZH_CN_LOCALE_JSON,
-    }
-}
-
-/// Parses the embedded locale document for a resolved language.
-pub(crate) fn document(language: &'static str) -> serde_json::Value {
-    serde_json::from_str(locale_document(language))
-        .expect("the embedded locale documents parse; the tray tests pin both")
 }
 
 /// Resolves the tray texts for a settings language value.
@@ -127,35 +110,6 @@ fn tray_texts_from(document: &serde_json::Value) -> Result<TrayTexts, String> {
         quit: text_from(document, "tray.quit")?,
         app_title: text_from(document, "app.title")?,
     })
-}
-
-/// Reads one dotted key ("tray.quit") as a string from a locale document.
-pub(crate) fn text_from(document: &serde_json::Value, dotted_key: &str) -> Result<String, String> {
-    dotted_key
-        .split('.')
-        .try_fold(document, |node, segment| node.get(segment))
-        .and_then(|node| node.as_str())
-        .map(str::to_owned)
-        .ok_or_else(|| format!("locale key `{dotted_key}` is missing or not a string"))
-}
-
-/// Maps a stored `ui.language` value onto a locale the tray supports.
-///
-/// Unknown values degrade to zh-CN with a `warn!` — degraded behavior is
-/// logged, never silent — and a never-set key simply means the default.
-pub(crate) fn resolve_language(stored: Option<&str>) -> &'static str {
-    match stored {
-        Some("zh-CN") => "zh-CN",
-        Some("en-US") => "en-US",
-        Some(unknown) => {
-            tracing::warn!(
-                value = unknown,
-                "unknown ui.language value; the tray menu falls back to zh-CN"
-            );
-            DEFAULT_LANGUAGE
-        }
-        None => DEFAULT_LANGUAGE,
-    }
 }
 
 /// Whether the tray runs in normal or degraded mode this process.
