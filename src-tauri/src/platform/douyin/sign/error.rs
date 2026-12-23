@@ -1,8 +1,18 @@
-//! Error type surfaced by the douyin sign engine.
+//! Error type surfaced by the douyin sign engine — the T4 facade's
+//! app-side half.
 //!
 //! Signing failures must surface as explicit errors — never silently fall
 //! back inside the sign module itself (the "web → App" dual-link fallback is
 //! T 1.4's orchestration decision, which consumes these variants).
+//!
+//! T4's split of labor: the **algorithm** errors live in the crate
+//! (`douyin_api::sign::error`, one variant — `InvalidInput`, exactly the
+//! reference's own raise); the **configuration** errors (the
+//! `sign_config.toml` loader's not-found/parse/missing-key family) stay
+//! app-side with the loader itself ([`super::config`], the salt supplier).
+//! This union type keeps the app's single `SignError` face — the facade's
+//! [`From`] bridge folds the crate's algorithm errors in, so callers keep
+//! one error type and one `?`.
 
 use std::path::PathBuf;
 
@@ -63,6 +73,19 @@ fn searched_display(searched: &[PathBuf]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("[{joined}]")
+}
+
+/// The facade bridge: the crate's algorithm error folds into this union
+/// (the only variant the crate carries is `InvalidInput`, byte-equal in
+/// shape — the conversion is a rename, never a lossy map).
+impl From<douyin_api::sign::error::SignError> for SignError {
+    fn from(error: douyin_api::sign::error::SignError) -> Self {
+        match error {
+            douyin_api::sign::error::SignError::InvalidInput { reason } => {
+                SignError::InvalidInput { reason }
+            }
+        }
+    }
 }
 
 /// Convenience alias used across the sign modules.

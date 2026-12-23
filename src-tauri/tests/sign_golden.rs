@@ -6,6 +6,14 @@
 //! nondeterministic input pinned (see the fixtures README for the
 //! regeneration method). These tests drive the Rust port table-driven and
 //! demand **byte-exact** equality per row.
+//!
+//! T4 (the crate convergence): the sign algorithms now live in the
+//! `douyin-api` crate; the app-side `platform::douyin::sign` module is the
+//! facade. This suite keeps running the same fixture tables **through the
+//! facade** — the convergence's zero-drift evidence: the app's consumed
+//! import surface resolves to the crate's implementation and produces the
+//! same byte-exact outputs (the crate's own suite runs the same fixtures
+//! against the implementation directly).
 
 use std::fs;
 use std::path::PathBuf;

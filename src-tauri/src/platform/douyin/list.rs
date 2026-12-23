@@ -1,8 +1,8 @@
 //! Douyin paged listings (T 2.2, FR-DL-02/03/04; T 2.5's incremental
-//! cursors; T 3.4's own-listing calibers): `list_page`'s real
-//! implementation behind the adapter's [`PlatformAdapter`] entry point —
-//! the three author listing calibers, the 合集/音乐页 variants, and the
-//! `my_*` own listings.
+//! cursors; T 3.4's own-listing calibers; T 4.0's crate-lane repair):
+//! `list_page`'s real implementation behind the adapter's
+//! [`PlatformAdapter`] entry point — the three author listing calibers,
+//! the 合集/音乐页 variants, and the `my_*` own listings.
 //!
 //! # Endpoints (the ASSUMPTION ledger)
 //!
@@ -18,21 +18,66 @@
 //! | `author_collections` | `/aweme/v1/web/aweme/collect/` | ASSUMPTION: no reference-backed public endpoint for another author's favorites; the collect family is the closest documented shape. Unverified until L5 — acceptance is mock-driven (the delivery workflow's rule). |
 //! | 合集 variant | `/aweme/v1/web/mix/aweme/` | The mix listing (`mix_id` + cursor). |
 //! | 音乐页 variant | `/aweme/v1/web/music/aweme/` | ASSUMPTION: the music page's works listing (`music_id` + cursor). |
-//! | `my_likes` (T 3.4) | `/aweme/v1/web/aweme/favorite/` | ASSUMPTION: the same favorite endpoint keyed by the *account's own* sec_uid answers the logged-in user's likes; the own sec_uid is resolved per walk from the user-info route below. |
-//! | `my_collections` (T 3.4) | `/aweme/v1/web/aweme/collect/` | ASSUMPTION: the collect family keyed by the own sec_uid answers the logged-in user's collections. The per-分组 caliber rides the entry payloads — each collected work's raw JSON retains its folder facts (the 登记来源 audit trail), matching the keyed-variant classification (task-model §2's 评审补充). |
+//! | `my_likes` (T 4.0) | `/aweme/v1/web/aweme/favorite/` | Reference-backed (the T 4.0 crate lane): the `douyin-api` crate's `get_user_like`, keyed by the account's own sec_uid. |
+//! | `my_collections` (T 4.0) | `POST /aweme/v1/web/aweme/listcollection/` | Reference-backed (the T 4.0 crate lane): the crate's `get_user_collection` — a form-encoded POST whose `count`/`cursor` live in the request body (the reference's `get_user_collection`). The per-分组 caliber rides the entry payloads — each collected work's raw JSON retains its folder facts (the 登记来源 audit trail). |
 //!
-//! The `my_*` walk's own-sec_uid resolution (T 3.4, ASSUMPTION):
-//! `/aweme/v1/web/im/user/info/` — the probe lane's own endpoint
-//! (login-gated, the shared `is_login_required` classifier) — is asked
-//! once per walk, unsigned (the probe's own request shape: the
-//! WEB_HEADERS plus the session's cookie header), for the logged-in
-//! user's `sec_uid`; the continuation cursor embeds it
-//! (`sec:<id>:<max>`) so later pages skip the resolution. A `my_*`
-//! request without a session is refused up front with `LoginExpired`:
-//! the listing *is* the login's own data, there is no anonymous shape
-//! to try.
+//! # The `my_*` crate lane (T 4.0 — the own-listing repair)
+//!
+//! The own-listing calibers walk the `douyin-api` crate's client (the
+//! reference's endpoint/parameter chain, ported 1:1): the parameter
+//! table is the crate's `default_query` — 30 items including
+//! `support_h265`/`support_dash`/`uifid`/`msToken`, the table the
+//! app-side lane below never carried — the request is signed and
+//! retried by the crate's own channel (a_bogus/X-Bogus, the Argus
+//! websign when a uifid cookie exists, the 1/2/5 s retry schedule),
+//! and the call routes through [`api`]'s factory: the app's D1–D5
+//! matrix decides whether the client gets the page-bridge at all, and
+//! the crate-error → `AdapterError` mapping table lives in [`api`]'s
+//! module doc (断链二's fix is the crate lane's POST shape;
+//! 断链一's fix is `resolve_own_sec_uid` below).
+//!
+//! The `my_*` walk's own-sec_uid resolution (T 4.0,
+//! reference-backed): `profile/self` (`/aweme/v1/web/user/profile/self/`)
+//! — the crate's `get_self_info`, signed with the same default query —
+//! is asked once per walk for the logged-in user's `user.sec_uid`; the
+//! continuation cursor embeds it (`sec:<id>:<max>`) so later pages skip
+//! the resolution. A `my_*` request without a session is refused up
+//! front with `LoginExpired`: the listing *is* the login's own data,
+//! there is no anonymous shape to try.
+//!
+//! # The parameter-table boundary (T 4.0, item 4 of the fix list)
+//!
+//! The crate lane (`my_*` + the following walk in [`following`]) walks
+//! the crate's 30-item `default_query`; the app-side
+//! [`web_param_table`] below (26 items — no
+//! `support_h265`/`support_dash`/`uifid`/`msToken`) remains the table
+//! of the **author/variant lanes** (author posts/likes/collections and
+//! the 合集/音乐页 variants — chains outside this defect's scope;
+//! their migration onto the crate's `get_user_post`/`get_user_mix`/
+//! `get_mix_aweme`/`get_music_aweme` is follow-up work, tracked with
+//! the endpoint table's ASSUMPTION rows above). The detail chain's
+//! table is neither: [`meta`]'s `detail_send_spec` builds its own.
+//! `web_param_table` is therefore **not retired** — its remaining
+//! users are exactly the author/variant listing lanes.
+//! The `im/user/info` route's own residual is registered the same
+//! way: the account-side probe and nickname lanes (`account::probe`,
+//! `account::profile`) still walk that route with the probe caliber —
+//! their migration onto the crate's `profile/self` lane (one route,
+//! one caliber, signed) is follow-up work; the listing walks' first
+//! step is migrated (the design baseline §4.5 item 1's floor).
 //!
 //! # Response translation (防腐层)
+//!
+//! The `my_*` crate lane's translation: the crate's normalized page →
+//! the page's works (each entry through [`meta::normalize_detail`],
+//! the same per-entry tolerance as below) and the embedded cursor;
+//! the crate-error → `AdapterError` mapping (LoginExpired /
+//! RateLimited / SignFailure) is [`api`]'s table, and the deterministic
+//! Argus rejection rides the page's own `failure` classification.
+//! `my_*` listings never report `TargetNotPublic` (a refused own
+//! listing is a login or sign problem — the crate's own classifiers
+//! answer first), so the crate lane's translation below takes no
+//! visibility arm.
 //!
 //! `status_code == 0` + `aweme_list` → the page's works, each through
 //! [`meta::normalize_detail`] (paid/DRM refusals degrade to an
@@ -70,6 +115,7 @@
 
 use serde_json::Value;
 
+use super::api::{map_api_client_error, ApiClientFactory, PagedLane};
 use super::meta::{
     is_login_required, network_error, normalize_detail, sign_failure_str, web_send_soft_refresh,
     with_audit, WebRoute, WebSendAnswer, WebSendError, WebSendSpec, WebSession,
@@ -78,7 +124,7 @@ use super::sign::config::SignConfig;
 use super::PLATFORM;
 use crate::platform::contract::{
     AdapterError, AdapterSession, AuthorId, AuthorMeta, ListRequest, ListingVariant, PageBatch,
-    PageCursor, WorkId, WorkMeta, WorkType,
+    PageCursor, TargetKind, WorkId, WorkMeta, WorkType,
 };
 
 /// The author-posts listing endpoint (reference `get_user_post_videos`).
@@ -92,16 +138,17 @@ const FAVORITE_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/aweme/favor
 /// shape for another author's public favorites listing.
 const COLLECT_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/aweme/collect/";
 
+/// The own-collections crate lane's endpoint (reference
+/// `get_user_collection`): a form-encoded POST whose `count`/`cursor`
+/// live in the request body (断链二's fix — the collect-family GET is
+/// retired for the own caliber).
+const LISTCOLLECTION_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/aweme/listcollection/";
+
 /// The 合集 (mix) listing endpoint.
 const MIX_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/mix/aweme/";
 
 /// ASSUMPTION (module doc): the music page's works listing endpoint.
 const MUSIC_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/music/aweme/";
-
-/// The user-info route the `my_*` walks resolve the own sec_uid
-/// through (module doc's ASSUMPTION ledger) — the probe lane's own
-/// login-gated endpoint.
-const USER_INFO_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/im/user/info/";
 
 /// The page size every listing requests (the reference's count).
 const PAGE_SIZE: i64 = 20;
@@ -130,13 +177,16 @@ enum ListingRoute {
         /// The page's id (mix/collection or music id).
         list_id: String,
     },
-    /// The logged-in account's own listing (T 3.4, `my_likes` /
-    /// `my_collections`): the endpoint pages the account's own
-    /// likes/collections keyed by the account's own sec_uid — resolved
-    /// once per walk (module doc), carried by the continuation cursor.
+    /// The logged-in account's own listing (T 4.0, `my_likes` /
+    /// `my_collections`): the crate lane pages the account's own
+    /// likes/collections — the kind names the crate method
+    /// (`get_user_like` / `get_user_collection`), the own sec_uid is
+    /// resolved once per walk (module doc), carried by the continuation
+    /// cursor.
     My {
-        /// The endpoint the caliber pages (favorite/collect).
-        endpoint: &'static str,
+        /// Which own listing (MyLikes walks `get_user_like`,
+        /// MyCollections walks `get_user_collection`).
+        kind: TargetKind,
     },
 }
 
@@ -148,6 +198,7 @@ enum ListingRoute {
 pub(crate) async fn list_page(
     client: &reqwest::Client,
     web_route: &WebRoute,
+    api_hooks: &super::api::ApiClientHooks,
     target: &ListRequest,
     cursor: Option<PageCursor>,
     session: Option<&AdapterSession>,
@@ -163,12 +214,15 @@ pub(crate) async fn list_page(
         .as_ref()
         .map(|cursor| cursor.as_str().to_owned())
         .unwrap_or_else(|| "0".to_owned());
-    // The `my_*` walk's own sec_uid: resolved on the first page (one
-    // unsigned user-info round-trip, module doc), carried by the
-    // continuation cursor afterwards — and the walk itself refuses
-    // a session-less request up front (the listing is the login's own
-    // data; there is no anonymous shape to try).
     let (endpoint, key_params, hidden_means_not_public) = match &route {
+        ListingRoute::My { kind } => {
+            // The own-listing caliber (T 4.0): the crate lane — resolved,
+            // called, translated, and returned before the author/variant
+            // face below (their web-param table and send seam stay
+            // theirs). The already-loaded config rides along (one load
+            // per page call, never one per lane).
+            return own_listing_page(&config, web_route, api_hooks, *kind, cursor, session).await;
+        }
         ListingRoute::Author {
             endpoint,
             sec_uid,
@@ -182,36 +236,6 @@ pub(crate) async fn list_page(
             ],
             *hidden_means_not_public,
         ),
-        ListingRoute::My { endpoint } => {
-            let Some(_session) = session else {
-                return Err(AdapterError::LoginExpired { platform: PLATFORM });
-            };
-            let carried = cursor.as_ref().and_then(|cursor| {
-                cursor
-                    .as_str()
-                    .strip_prefix("sec:")
-                    .and_then(|rest| rest.split_once(':'))
-                    .map(|(sec, _)| sec.to_owned())
-            });
-            let sec_uid = match carried {
-                Some(sec_uid) => sec_uid,
-                None => {
-                    // The walk's first page: resolve the own identity
-                    // (module doc's ASSUMPTION shape).
-                    let resolved = resolve_own_sec_uid(client, &web).await?;
-                    resolved.as_str().to_owned()
-                }
-            };
-            (
-                *endpoint,
-                vec![
-                    ("sec_user_id".to_owned(), sec_uid),
-                    ("max_cursor".to_owned(), max_cursor.clone()),
-                    ("count".to_owned(), PAGE_SIZE.to_string()),
-                ],
-                false,
-            )
-        }
         ListingRoute::Variant { variant, list_id } => {
             let (endpoint, key) = match variant {
                 ListingVariant::Collection => (MIX_ENDPOINT, "mix_id"),
@@ -232,9 +256,6 @@ pub(crate) async fn list_page(
         .into_iter()
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
-    // The `sec_user_id` this page keys on (the `my_*` continuation's
-    // embedded id), read back before the params join the request.
-    let keyed_sec_uid = data_keyed_sec_uid(&key_params);
     params.extend(key_params);
 
     // — the send (ACC-03's soft refresh rides inside: an empty-200
@@ -329,81 +350,185 @@ pub(crate) async fn list_page(
         .unwrap_or_default();
     let has_more =
         data["has_more"].as_i64().unwrap_or(0) != 0 || data["has_more"].as_bool().unwrap_or(false);
+    // The author/variant continuation: the plain cursor (the `my_*`
+    // continuation's embedded `sec:<id>:<max>` grammar belongs to the
+    // crate lane's own translation below).
     let next_cursor = has_more.then(|| {
         let max = data["max_cursor"].as_i64().unwrap_or(0).to_string();
-        match route {
-            // The `my_*` continuation embeds the walk's own sec_uid
-            // (module doc): the next page skips the resolution. The
-            // id is the one this page used — resolved here or carried
-            // by the incoming cursor.
-            ListingRoute::My { .. } => PageCursor::new(format!("sec:{keyed_sec_uid}:{max}")),
-            _ => PageCursor::new(max),
-        }
+        PageCursor::new(max)
     });
     Ok(PageBatch { items, next_cursor })
 }
 
-/// The `sec_user_id` parameter value one request carried (the `my_*`
-/// continuation's embedded id): the params are already built, so the
-/// lookup reads the pair back instead of threading another local.
-fn data_keyed_sec_uid(key_params: &[(String, String)]) -> String {
-    key_params
-        .iter()
-        .find(|(name, _)| name == "sec_user_id")
-        .map(|(_, value)| value.clone())
-        .unwrap_or_default()
-}
-
-/// Resolves the logged-in account's own sec_uid (module doc's
-/// ASSUMPTION): one unsigned user-info round-trip carrying the
-/// session's cookie header — the probe lane's own request shape. The
-/// login-required rule is shared (`is_login_required`, single source);
-/// a body without the sec_uid is the retryable sign family (an
-/// endpoint-shape drift, never a login verdict).
+/// Resolves the logged-in account's own sec_uid (module doc, T 4.0 —
+/// reference-backed): the crate's `get_self_info` — the
+/// `/aweme/v1/web/user/profile/self/` endpoint, a plain lane outside
+/// the 14-path bridge whitelist, signed with the reference's full
+/// default query (断链一's fix; the `im/user/info` probe lane and its
+/// unsigned request are retired for the listing walks). The crate's own
+/// classifiers carry the login verdict (a 2483/login-marked answer is
+/// `LoginRequiredError`); an answer without the `user.sec_uid` is the
+/// retryable sign family (an endpoint-shape drift, never a login
+/// verdict).
 ///
 /// T 3.5 shares this resolver with the following listing (its
 /// `following.rs` module): both walks key their first page on the
 /// account's own identity and carry it inside their continuation
 /// cursors afterwards — one resolution rule, one request shape.
 pub(super) async fn resolve_own_sec_uid(
-    client: &reqwest::Client,
-    web: &WebSession,
+    factory: &ApiClientFactory<'_>,
 ) -> Result<AuthorId, AdapterError> {
-    let mut request = client.get(USER_INFO_ENDPOINT);
-    for (name, value) in super::meta::WEB_HEADERS {
-        request = request.header(name, value);
+    // `profile/self` is a plain lane (never in the 14-path whitelist),
+    // so the client stays bridgeless: the crate's direct signed channel
+    // answers.
+    let client = factory.client_for(false)?;
+    match client.get_self_info().await {
+        Ok(Some(user)) => {
+            let sec_uid = user["sec_uid"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    sign_failure_str("the own-identity answer carried no sec_uid (endpoint drift?)")
+                })?;
+            Ok(AuthorId::new(sec_uid))
+        }
+        Ok(None) => Err(match client.last_risk_control_status() {
+            // The module doc's 429 arm: the resolution burned the crate's
+            // retry schedule on a risk-control answer — the same family
+            // the pre-fix web lane surfaced as RateLimited.
+            Some(429) => AdapterError::RateLimited {
+                platform: PLATFORM,
+                retry_after: None,
+            },
+            _ => sign_failure_str("the own-identity answer carried no user object"),
+        }),
+        Err(error) => Err(map_api_client_error(error)),
     }
-    if let Some(header) = &web.cookie_header {
-        // The sanctioned value egress (the probe's own discipline): on
-        // the request, never a log line.
-        request = request.header("Cookie", header);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| network_error(&format!("the own-identity resolution failed: {error}")))?;
-    if response.status().as_u16() != 200 {
+}
+
+/// Parses a `my_*` continuation cursor (`sec:<id>:<max>`, the module
+/// doc's grammar): the embedded own sec_uid (the next page's key,
+/// skipping the resolution) and the page cursor the next request
+/// carries. An empty or foreign-shaped token degrades to the first
+/// page (`(None, 0)`) — a malformed continuation restarts the walk
+/// rather than failing it (the same tolerance the following lane's
+/// own parser takes).
+fn parse_own_cursor(raw: &str) -> (Option<String>, i64) {
+    raw.strip_prefix("sec:")
+        .and_then(|rest| rest.split_once(':'))
+        .map(|(sec, max)| {
+            (
+                (!sec.is_empty()).then(|| sec.to_owned()),
+                max.parse::<i64>().unwrap_or(0),
+            )
+        })
+        .unwrap_or((None, 0))
+}
+
+/// One own-listing page over the crate lane (module doc's T 4.0
+/// section): resolve or carry the own sec_uid, drive the lane's crate
+/// method under the app's routing matrix ([`api`]'s factory), and
+/// translate the normalized page — the entries through the same
+/// per-entry [`listing_work`] tolerance the author/variant lanes take,
+/// the continuation cursor embedding the walk's own sec_uid.
+async fn own_listing_page(
+    config: &SignConfig,
+    web_route: &WebRoute,
+    api_hooks: &super::api::ApiClientHooks,
+    kind: TargetKind,
+    cursor: Option<PageCursor>,
+    session: Option<&AdapterSession>,
+) -> Result<PageBatch, AdapterError> {
+    // The listing is the login's own data: no session, no anonymous
+    // shape (the module doc's own rule, unchanged).
+    let Some(session) = session else {
+        return Err(AdapterError::LoginExpired { platform: PLATFORM });
+    };
+    let cookie_header = session.as_cookie_header();
+    let factory = ApiClientFactory::new(config, Some(cookie_header), web_route, api_hooks);
+
+    // The cursor's grammar: `sec:<id>:<max>` — the id embedded at the
+    // walk's start, the page cursor the crate method receives.
+    let raw_cursor = cursor
+        .as_ref()
+        .map(|cursor| cursor.as_str().to_owned())
+        .unwrap_or_default();
+    let (carried, max_cursor) = parse_own_cursor(&raw_cursor);
+    let sec_uid = match carried {
+        Some(sec_uid) => sec_uid,
+        None => {
+            // The walk's first page: resolve the own identity (the
+            // crate's `get_self_info` lane). A deliberate trade-off:
+            // MyCollections' own first page resolves the identity too
+            // — the crate's `get_user_collection` is self-keyed and
+            // needs no sec_uid, but the continuation cursor's grammar
+            // is uniform across both own lanes (`sec:<id>:<max>`, the
+            // one parser), so the resolution round-trip is spent once
+            // per walk for the embedding alone. Merging the
+            // collections lane onto the crate's self semantics (a
+            // cursor without the embedded id) to save the round-trip
+            // is follow-up work, registered with the module doc's
+            // other follow-ups.
+            let resolved = resolve_own_sec_uid(&factory).await?;
+            resolved.as_str().to_owned()
+        }
+    };
+
+    // The lane's own endpoint drives the routing verdict and the crate
+    // method (the kind's caliber — favorite vs the form-POST lane).
+    let (endpoint, lane) = match kind {
+        TargetKind::MyLikes => (
+            FAVORITE_ENDPOINT,
+            PagedLane::Likes {
+                sec_uid: sec_uid.as_str(),
+            },
+        ),
+        TargetKind::MyCollections => (LISTCOLLECTION_ENDPOINT, PagedLane::Collection),
+        // `route_of` refuses every other kind before this lane.
+        other => {
+            return Err(AdapterError::UnsupportedLink {
+                url: other.code().to_owned(),
+            })
+        }
+    };
+    let (page, risk_status) = factory.call_paged(endpoint, lane, max_cursor).await?;
+
+    // — the translation (module doc's 防腐层): the deterministic Argus
+    //   rejection first, then the failed-request family with its 429
+    //   arm, then the entries and the embedded continuation —
+    if let Some(failure) = &page.failure {
         return Err(sign_failure_str(&format!(
-            "the own-identity resolution answered {}",
-            response.status().as_u16()
+            "the own listing was rejected (HTTP {}): {}",
+            failure.status, failure.detail
         )));
     }
-    let body: Value = response
-        .json()
-        .await
-        .map_err(|_| sign_failure_str("the own-identity answer was not JSON"))?;
-    if is_login_required(&body) {
-        return Err(AdapterError::LoginExpired { platform: PLATFORM });
+    if page.items_missing {
+        // A present-but-null list key: a failed own listing, never an
+        // empty one (the crate's own `items_missing` distinction).
+        return Err(sign_failure_str(
+            "the own listing answered a null list (a failed page, never an empty one)",
+        ));
     }
-    let sec_uid = body["data"]["user"]["sec_uid"]
-        .as_str()
-        .or_else(|| body["data"]["sec_uid"].as_str())
-        .map(str::trim)
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| {
-            sign_failure_str("the own-identity answer carried no sec_uid (endpoint drift?)")
-        })?;
-    Ok(AuthorId::new(sec_uid))
+    if douyin_api::client::page_request_failed(&page) {
+        return Err(match risk_status {
+            Some(429) => AdapterError::RateLimited {
+                platform: PLATFORM,
+                retry_after: None,
+            },
+            _ => sign_failure_str(
+                "the own listing request failed (an empty answer or a non-zero status_code)",
+            ),
+        });
+    }
+    let items = page.items.iter().map(listing_work).collect();
+    let next_cursor = page.has_more.then(|| {
+        // The continuation embeds the walk's own sec_uid: the next page
+        // skips the resolution (the id this page used — resolved here
+        // or carried by the incoming cursor).
+        PageCursor::new(format!("sec:{sec_uid}:{}", page.max_cursor))
+    });
+    Ok(PageBatch { items, next_cursor })
 }
 
 /// The route one listing request walks (module doc's endpoint table).
@@ -421,11 +546,7 @@ fn route_of(target: &ListRequest) -> Result<ListingRoute, AdapterError> {
         crate::platform::contract::TargetKind::MyLikes
             | crate::platform::contract::TargetKind::MyCollections
     ) {
-        let endpoint = match target.kind {
-            crate::platform::contract::TargetKind::MyLikes => FAVORITE_ENDPOINT,
-            _ => COLLECT_ENDPOINT,
-        };
-        return Ok(ListingRoute::My { endpoint });
+        return Ok(ListingRoute::My { kind: target.kind });
     }
     let Some(sec_uid) = target.author_id.as_ref() else {
         // `following_selection` is T 3.5's lane; anything else
@@ -551,18 +672,20 @@ mod tests {
     use crate::platform::contract::TargetKind;
 
     /// The `my_*` kinds route to the own-listing endpoints (module
-    /// doc's table): own likes on the favorite family, own collections
-    /// on the collect family — the T 3.4 caliber routing.
+    /// doc's table): the kind names the crate lane's method — own
+    /// likes on the favorite family (`get_user_like`), own
+    /// collections on the form-POST lane (`get_user_collection`) —
+    /// the T 4.0 crate-lane routing.
     #[test]
     fn my_kinds_route_to_the_own_listings() {
         let likes = ListRequest::account(TargetKind::MyLikes);
         let collects = ListRequest::account(TargetKind::MyCollections);
         match route_of(&likes).expect("route") {
-            ListingRoute::My { endpoint } => assert_eq!(endpoint, FAVORITE_ENDPOINT),
+            ListingRoute::My { kind } => assert_eq!(kind, TargetKind::MyLikes),
             other => panic!("my_likes must route My, got {other:?}"),
         }
         match route_of(&collects).expect("route") {
-            ListingRoute::My { endpoint } => assert_eq!(endpoint, COLLECT_ENDPOINT),
+            ListingRoute::My { kind } => assert_eq!(kind, TargetKind::MyCollections),
             other => panic!("my_collections must route My, got {other:?}"),
         }
     }
@@ -583,14 +706,24 @@ mod tests {
 
     /// The `my_*` continuation cursor's grammar: `sec:<id>:<max>` is
     /// one opaque token the same adapter parses back — the embedded id
-    /// survives the round shape (the next page's key).
+    /// and the page cursor both survive the round shape (the next
+    /// page's key and its `max_cursor`), and a foreign token degrades
+    /// to the first page rather than failing the walk.
     #[test]
-    fn my_cursor_embeds_the_own_sec_uid() {
-        let params = vec![
-            ("sec_user_id".to_owned(), "MS4wLjABOWN".to_owned()),
-            ("max_cursor".to_owned(), "40".to_owned()),
-        ];
-        assert_eq!(data_keyed_sec_uid(&params), "MS4wLjABOWN");
-        assert_eq!(data_keyed_sec_uid(&[]), "");
+    fn my_cursor_round_trips_the_own_sec_uid_and_page_cursor() {
+        assert_eq!(
+            parse_own_cursor("sec:MS4wLjABOWN:40"),
+            (Some("MS4wLjABOWN".to_owned()), 40)
+        );
+        // The first page: empty or foreign-shaped.
+        assert_eq!(parse_own_cursor(""), (None, 0));
+        assert_eq!(parse_own_cursor("40"), (None, 0));
+        assert_eq!(parse_own_cursor("sec:only-id"), (None, 0));
+        // A malformed page cursor degrades to the first page, keeping
+        // the id.
+        assert_eq!(
+            parse_own_cursor("sec:MS4wLjABOWN:not-a-number"),
+            (Some("MS4wLjABOWN".to_owned()), 0)
+        );
     }
 }

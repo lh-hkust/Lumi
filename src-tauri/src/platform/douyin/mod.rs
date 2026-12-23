@@ -53,12 +53,15 @@
 //! (`tests/douyin_bridge_route.rs`, design §5.2) pins every verdict row
 //! offline.
 
+pub mod api;
 pub mod bridge;
 pub mod following;
 pub mod list;
 pub mod meta;
 pub mod sign;
 pub mod url;
+
+pub use api::ApiClientHooks;
 
 pub use url::{recognize, RecognizedLink, UrlParser};
 
@@ -94,6 +97,13 @@ pub struct DouyinAdapter {
     /// app-side registration keeps passing it until T U.19/T U.20 inject
     /// the hidden-window client.
     bridge: Arc<dyn bridge::PageBridge>,
+    /// T4 (the own-listing fix): the `douyin-api` crate lane's hooks —
+    /// the offline suite's base-URL/delay injection for the crate-backed
+    /// own-listing lanes (the crate client builds its own transport, so
+    /// [`Self::with_client`]'s resolve-onto-mock trick cannot reach it).
+    /// Production keeps the defaults (the crate's own base URL and the
+    /// reference's 1/2/5 s retry schedule).
+    api_hooks: ApiClientHooks,
 }
 
 impl DouyinAdapter {
@@ -111,7 +121,18 @@ impl DouyinAdapter {
             parser: UrlParser::with_client(client.clone()),
             client,
             bridge: Arc::new(bridge::NoBridge),
+            api_hooks: ApiClientHooks::default(),
         }
+    }
+
+    /// T4: the crate lane's offline hooks — the base-URL override and
+    /// retry delays the `douyin-api` client is configured with (both
+    /// `None` in production; the offline suites point the crate client
+    /// at a loopback mock with a near-zero retry schedule — the
+    /// `with_client` counterpart for the crate-backed lanes).
+    pub fn with_api_hooks(mut self, hooks: ApiClientHooks) -> Self {
+        self.api_hooks = hooks;
+        self
     }
 
     /// T U.18b (design §4.3): the optional page-bridge port — the
@@ -204,7 +225,15 @@ impl PlatformAdapter for DouyinAdapter {
         // endpoint table and the ASSUMPTION ledger. T U.18b: the call's
         // routing context.
         let route = meta::WebRoute::for_call(&self.bridge, session);
-        list::list_page(&self.client, &route, target, cursor, session).await
+        list::list_page(
+            &self.client,
+            &route,
+            &self.api_hooks,
+            target,
+            cursor,
+            session,
+        )
+        .await
     }
 
     async fn list_following(
@@ -217,7 +246,7 @@ impl PlatformAdapter for DouyinAdapter {
         // module doc holds the endpoint ASSUMPTION ledger. T U.18b: the
         // call's routing context.
         let route = meta::WebRoute::for_call(&self.bridge, session);
-        following::list_following(&self.client, &route, cursor, session).await
+        following::list_following(&route, &self.api_hooks, cursor, session).await
     }
 
     // probe_visibility: the trait's default (first page) is this

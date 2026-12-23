@@ -583,10 +583,18 @@ impl WebRoute {
         }
     }
 
+    /// The bridge port this route carries (T4's crate lane: the
+    /// `douyin-api` client factory wraps it into the crate's
+    /// `PageBridge` when the verdict says Bridge — the port instance
+    /// itself stays the app's own).
+    pub(super) fn port(&self) -> &Arc<dyn PageBridge> {
+        &self.bridge
+    }
+
     /// The pure routing verdict for one unsigned request: §4.3's data
     /// half ([`bridge_route`] over the merged skeleton's matrix), the
     /// path read off the endpoint.
-    fn verdict(&self, spec: &WebSendSpec) -> BridgeRoute {
+    pub(super) fn verdict(&self, spec: &WebSendSpec) -> BridgeRoute {
         bridge_route(&BridgeRouteInput {
             path: web_path_of(spec.endpoint),
             has_session: self.has_session,
@@ -865,6 +873,8 @@ pub(super) fn sign_web_query(
         // shape (Argus may still reject it — that is the 403 fallback).
         Ok(signed)
     } else {
+        // The crate's websign returns the crate's algorithm error; the
+        // facade's `From` bridge folds it into the app's `SignError`.
         websign::sign_web_url(
             &signed,
             web.uifid.as_str(),
@@ -872,6 +882,7 @@ pub(super) fn sign_web_query(
             now_secs(),
             &config.douyin.secsdk_salt,
         )
+        .map_err(super::sign::SignError::from)
     }
 }
 

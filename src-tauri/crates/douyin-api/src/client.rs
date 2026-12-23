@@ -46,7 +46,7 @@
 //! queries redacted); cookies and tokens never reach a log line.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -915,6 +915,10 @@ pub struct DouyinApiClient {
     ms_token: Mutex<String>,
     retry_delays: [Duration; 3],
     websign_rejected: AtomicBool,
+    /// The HTTP status of the last risk-control exhaustion (403/429
+    /// without the Argus marker), 0 when none — see
+    /// [`Self::last_risk_control_status`].
+    risk_control_exhaustion: AtomicU16,
     story_detail_failures: Mutex<HashSet<String>>,
     signature_rejected_details: Mutex<HashSet<String>>,
 }
@@ -1009,6 +1013,7 @@ impl DouyinApiClient {
                 |(a, b, c)| [a, b, c],
             ),
             websign_rejected: AtomicBool::new(false),
+            risk_control_exhaustion: AtomicU16::new(0),
             story_detail_failures: Mutex::new(HashSet::new()),
             signature_rejected_details: Mutex::new(HashSet::new()),
         })
@@ -1026,6 +1031,22 @@ impl DouyinApiClient {
     /// flag (facts only; how to present it is the caller's decision).
     pub fn websign_rejected(&self) -> bool {
         self.websign_rejected.load(Ordering::SeqCst)
+    }
+
+    /// The HTTP status the direct channel's retry schedule last
+    /// exhausted on, when that exhaustion followed a risk-control answer
+    /// (403/429 without the Argus marker — the retryable family the
+    /// Python contract folds into the empty payload). The payload itself
+    /// stays `{}` per the failed⇒`{}` contract; this observer exists for
+    /// callers whose anti-corruption layer distinguishes rate limiting
+    /// (429) from signature failures, which the reference never needed
+    /// (its callers never classify HTTP statuses). Read per request when
+    /// the client instance answers one request (the application
+    /// constructs a client per request); a long-lived client reports the
+    /// most recent exhaustion only.
+    pub fn last_risk_control_status(&self) -> Option<u16> {
+        let status = self.risk_control_exhaustion.load(Ordering::SeqCst);
+        (status != 0).then_some(status)
     }
 
     /// A raw cookie lookup (trimmed values, as inserted).
@@ -1194,6 +1215,10 @@ impl DouyinApiClient {
         let max_retries = options.max_retries();
         let delays = self.retry_delays;
         let mut last_error: Option<String> = None;
+        // The risk-control status the schedule last saw (403/429 without
+        // the Argus marker — retryable answers the exhausted loop folds
+        // into the empty payload); kept for the observer below.
+        let mut last_risk_status: Option<u16> = None;
 
         for attempt in 0..max_retries {
             let started = std::time::Instant::now();
@@ -1435,6 +1460,9 @@ impl DouyinApiClient {
                             via_bridge: false,
                         }));
                     }
+                    if risk_control_hit {
+                        last_risk_status = Some(status);
+                    }
                     last_error = Some(format!("HTTP {status}"));
                     tracing::warn!(
                         path,
@@ -1479,6 +1507,13 @@ impl DouyinApiClient {
                 last_error = last_error.as_deref().unwrap_or("-"),
                 "Douyin API request exhausted"
             );
+        }
+        // The empty payload keeps the “failed ⇒ `{}`” contract, but a
+        // caller whose error layer distinguishes rate limiting (429) from
+        // signature failures still needs the status — surface it through
+        // the per-client observer ([`Self::last_risk_control_status`]).
+        if let Some(status) = last_risk_status {
+            self.risk_control_exhaustion.store(status, Ordering::SeqCst);
         }
         Ok(RequestOutcome::empty())
     }

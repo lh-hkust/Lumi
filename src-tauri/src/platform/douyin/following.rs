@@ -1,47 +1,51 @@
-//! Douyin following listing (T 3.5, FR-DL-07 / J7 step 1): the
+//! Douyin following listing (T 3.5, FR-DL-07 / J7 step 1; T 4.0's
+//! crate-lane repair): the
 //! `list_following` implementation behind the adapter's
 //! [`PlatformAdapter`] entry point — the logged-in account's followed
 //! authors, paged for the J7 selection dialog.
 //!
-//! # The endpoint (the ASSUMPTION ledger)
+//! # The endpoint (T 4.0 — reference-backed, the crate lane)
 //!
-//! Rides the web chain's exact request shape — the a_bogus/X-Bogus
-//! signature, the reference client's headers — the same machinery
-//! [`list`] and [`meta`] sign with (`sign_web_query`, shared). The
-//! reference client this repo mirrors has no pinned following lane, so
-//! every endpoint fact below is an ASSUMPTION flagged for the L5
-//! smoke; acceptance is mock-driven (the delivery workflow's rule).
+//! The walk rides the `douyin-api` crate's `get_following_page` (the
+//! reference's `get_following_page`, ported 1:1): the parameter table
+//! is the crate's `default_query` plus the reference's own key params,
+//! and the request is signed and retried by the crate's direct channel
+//! (`a_bogus`/X-Bogus — a plain lane, never the Argus websign gate).
+//! The call routes through [`api`]'s factory (the crate-error →
+//! `AdapterError` mapping table lives in its module doc).
 //!
 //! | Fact | Value | Note |
 //! |---|---|---|
 //! | Endpoint | `/aweme/v1/web/user/following/list/` | ASSUMPTION: the web route the profile page's 关注 tab drives. |
-//! | Identity | the account's own `sec_user_id` | Resolved once per walk through the shared user-info route ([`super::list::resolve_own_sec_uid`]) — the `my_*` walks' own rule. |
-//! | Paging | `offset` + `count` (20) | ASSUMPTION: the following list pages by offset, not by a time cursor; `has_more` gates the continuation. |
-//! | Entries | `following_list[]` | ASSUMPTION: each entry carries `sec_uid` / `nickname` / `avatar_thumb.url_list[]` / `signature` — the J7 author card's 头像/昵称/简介 triple. |
+//! | Identity | `user_id` + `sec_user_id`, both the account's own id | Resolved once per walk through the shared crate lane ([`super::list::resolve_own_sec_uid`]) — the `my_*` walks' own rule. |
+//! | Params | `offset=0` + `count` (≤20) + `source_type=1` + `gps_access=0` + `address_book_access=0` + `min_change=0` | The reference's exact key-param shape (断链三's fix: the app-side lane's `source_type=4` and the three missing access markers are retired). |
+//! | Paging | the **time cursor**: the response's `min_time` becomes the next request's `max_time` | The reference's own pagination (the app-side offset walk is retired — 断链三's second half; `has_more` gates the continuation). |
+//! | Entries | `followings[]` / `follow_list[]` / `user_list[]` — three-key normalization | The crate's `_normalize_paged_response` shape; each entry carries `sec_uid` / `nickname` / `avatar_thumb.url_list[]` / `signature` — the J7 author card's 头像/昵称/简介 triple. |
 //!
-//! The continuation cursor embeds the walk's own sec_uid
-//! (`sec:<id>:<offset>`, the `my_*` cursor's grammar) so later pages
-//! skip the resolution. A session-less call is refused up front with
+//! The continuation cursor embeds the walk's own sec_uid and the time
+//! cursor (`sec:<id>:<max_time>`, the `my_*` cursor's grammar with the
+//! time-cursor third segment) so later pages skip the resolution. A
+//! session-less call is refused up front with
 //! [`AdapterError::LoginExpired`]: the following list is the login's
 //! own data, there is no anonymous shape to try.
 //!
 //! # Response translation (防腐层)
 //!
-//! `status_code == 0` + `following_list` → the page's authors, each
+//! The crate's normalized page → the page's authors, each
 //! normalized into a [`FollowedAuthor`] whose `posts_url` is the
 //! **canonical user-homepage link** (`https://www.douyin.com/user/<sec_uid>`)
 //! — the URL this adapter's own parser round-trips into an
 //! `author_posts` target for the same author, which is exactly what
 //! the J7 expansion (step 4) stores per checked author; `has_more` →
-//! the continuation cursor at the advanced offset. Failures follow the
-//! listings' own table: 429 → [`AdapterError::RateLimited`] (with the
-//! server's hint), transport → [`AdapterError::Network`], and every
-//! other answered-but-unusable outcome (403/5xx, empty or non-JSON
-//! body, `status_code != 0`) → [`AdapterError::SignFailure`] — ERR-01's
-//! retryable bucket. The login-required markers
-//! ([`is_login_required`], shared) answer
-//! [`AdapterError::LoginExpired`]: the J7-E banner's own signal (the
-//! selection keeps its loaded pages, the run never starts).
+//! the continuation cursor at the response's `min_time`. Failures
+//! answer through [`api`]'s mapping table: the crate's
+//! `LoginRequiredError` → [`AdapterError::LoginExpired`] (the J7-E
+//! banner's own signal — the selection keeps its loaded pages, the run
+//! never starts), the deterministic Argus rejection →
+//! [`AdapterError::SignFailure`], and the failed-request family (the
+//! crate's 1/2/5 s schedule burned through) →
+//! [`AdapterError::SignFailure`] with its 429 arm answering
+//! [`AdapterError::RateLimited`] — ERR-01's retryable bucket.
 //!
 //! # Session-safety discipline (INV-ACC-01)
 //!
@@ -50,197 +54,142 @@
 //! [`AdapterSession`] wrapper cannot render, and this module logs
 //! offsets and verdicts only).
 
-use serde_json::Value;
-
-use super::meta::{
-    is_login_required, network_error, sign_failure_str, web_send_soft_refresh, WebRoute,
-    WebSendAnswer, WebSendError, WebSendSpec, WebSession,
-};
+use super::api::{ApiClientFactory, PagedLane};
+use super::list::resolve_own_sec_uid;
+use super::meta::{sign_failure_str, WebRoute};
 use super::sign::config::SignConfig;
 use super::PLATFORM;
 use crate::platform::contract::{
     AdapterError, AdapterSession, AuthorId, AuthorProfile, FollowedAuthor, FollowingBatch,
     PageCursor,
 };
+use serde_json::Value;
 
-/// ASSUMPTION (module doc): the web following-list endpoint.
+/// The web following-list endpoint (module doc: the reference's own
+/// lane — the crate's `get_following_page` drives it).
 const FOLLOWING_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/user/following/list/";
-
-/// The page size every following page requests (the listings' own
-/// count; ASSUMPTION — see the module doc's ledger).
-const PAGE_SIZE: i64 = 20;
-
-/// ASSUMPTION (module doc): the following listing's source marker —
-/// the profile page's 关注 tab's own spelling.
-const SOURCE_TYPE: i64 = 4;
-
-/// The response body cap (the listings' budget).
-const FOLLOWING_BODY_CAP: usize = 4 * 1024 * 1024;
 
 /// Collects one page of the logged-in account's following listing
 /// (module doc: endpoint, translation, cursor). `cursor` is `None` for
 /// the first page; `route` is the call's routing context (T U.18b's
 /// degrade switch).
 pub(crate) async fn list_following(
-    client: &reqwest::Client,
     route: &WebRoute,
+    api_hooks: &super::api::ApiClientHooks,
     cursor: Option<PageCursor>,
     session: Option<&AdapterSession>,
 ) -> Result<FollowingBatch, AdapterError> {
     // The listing is the login's own data: no session, no anonymous
     // shape (the `my_*` walks' own rule).
-    let Some(_session) = session else {
+    let Some(session) = session else {
         return Err(AdapterError::LoginExpired { platform: PLATFORM });
     };
     let config = SignConfig::load_default()
         .map_err(|error| sign_failure_str(&format!("the sign config failed to load: {error}")))?;
-    let mut web = WebSession::from_session(session);
+    // The crate lane (T 4.0): the factory carries the app's salts, the
+    // session's cookies and this call's routing context; the
+    // own-identity resolution walks the shared `profile/self` lane
+    // (module doc).
+    let factory =
+        ApiClientFactory::new(&config, Some(session.as_cookie_header()), route, api_hooks);
 
-    // — the cursor: `sec:<id>:<offset>` (the `my_*` grammar) — the id
-    //   embeds at the walk's start so later pages skip the resolution —
+    // — the cursor: `sec:<id>:<max_time>` (the `my_*` grammar over the
+    //   time cursor) — the id embeds at the walk's start so later
+    //   pages skip the resolution —
     let raw_cursor = cursor
         .as_ref()
         .map(|cursor| cursor.as_str().to_owned())
         .unwrap_or_default();
-    let (carried_sec, offset) = parse_cursor(&raw_cursor);
+    let (carried_sec, max_time) = parse_cursor(&raw_cursor);
     let sec_uid = match carried_sec {
         Some(sec_uid) => sec_uid,
         None => {
             // The walk's first page: resolve the own identity (the
-            // shared user-info route — one unsigned round-trip).
-            let resolved = super::list::resolve_own_sec_uid(client, &web).await?;
+            // shared crate lane — `profile/self`, one signed round-trip).
+            let resolved = resolve_own_sec_uid(&factory).await?;
             resolved.as_str().to_owned()
         }
     };
 
-    // — the request: the shared web param table plus the following
-    //   walk's own key params, signed exactly like the listings —
-    let mut params: Vec<(String, String)> = super::list::web_param_table()
-        .into_iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
-    params.extend([
-        ("sec_user_id".to_owned(), sec_uid.clone()),
-        ("offset".to_owned(), offset.to_string()),
-        ("count".to_owned(), PAGE_SIZE.to_string()),
-        ("source_type".to_owned(), SOURCE_TYPE.to_string()),
-    ]);
-    let answer = web_send_soft_refresh(
-        client,
-        &mut web,
-        route,
-        // The following face: the shared web param table plus this
-        // walk's key params — session-free, so the builder ignores the
-        // session (the soft refresh re-signs the same pairs).
-        |_web| {
-            WebSendSpec::get(
-                FOLLOWING_ENDPOINT,
-                params
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect(),
-            )
-        },
-        &config,
-        FOLLOWING_BODY_CAP,
-    )
-    .await
-    .map_err(|error| match error {
-        // The direct chain's own sign failure (the unchanged pre-seam
-        // message).
-        WebSendError::Sign(error) => {
-            sign_failure_str(&format!("the following sign failed: {error}"))
-        }
-        // The bridge lane's terminal answer — already classified
-        // (P10/P11/P12); it surfaces as-is.
-        WebSendError::Bridge(error) => error,
-    })?;
-    let data: Value = match answer {
-        WebSendAnswer::Status {
-            status: 429,
-            retry_after,
-        } => {
-            return Err(AdapterError::RateLimited {
-                platform: PLATFORM,
-                retry_after,
-            });
-        }
-        WebSendAnswer::Status { status, .. } => {
-            return Err(sign_failure_str(&format!(
-                "the following endpoint answered {status}"
-            )));
-        }
-        WebSendAnswer::Transport => {
-            return Err(network_error("the following transport failed"));
-        }
-        WebSendAnswer::Unreadable => {
-            return Err(sign_failure_str("the following body was unreadable"));
-        }
-        WebSendAnswer::EmptyBody => {
-            return Err(sign_failure_str(
-                "the following kept answering an empty body after the msToken refresh",
-            ));
-        }
-        WebSendAnswer::Body(body) => match serde_json::from_slice::<Value>(&body) {
-            Ok(data) if data.is_object() => data,
-            _ => return Err(sign_failure_str("the following answered non-JSON")),
-        },
-    };
+    // — the crate lane's call: `get_following_page` under the app's
+    //   routing matrix (a plain lane — the following path never enters
+    //   the 14-path whitelist, so the client stays bridgeless and the
+    //   crate's direct signed channel answers) —
+    let (page, risk_status) = factory
+        .call_paged(
+            FOLLOWING_ENDPOINT,
+            PagedLane::Following {
+                sec_uid: sec_uid.as_str(),
+            },
+            max_time,
+        )
+        .await?;
 
-    if is_login_required(&data) {
-        return Err(AdapterError::LoginExpired { platform: PLATFORM });
-    }
-    let status_code = data["status_code"].as_i64().unwrap_or(0);
-    if status_code != 0 {
+    // — the translation (module doc's 防腐层): the deterministic Argus
+    //   rejection first, then the failed-request family with its 429
+    //   arm, then the entries and the time-cursor continuation —
+    if let Some(failure) = &page.failure {
         return Err(sign_failure_str(&format!(
-            "the following answered status_code {status_code}"
+            "the following was rejected (HTTP {}): {}",
+            failure.status, failure.detail
         )));
     }
+    if page.items_missing {
+        return Err(sign_failure_str(
+            "the following answered a null list (a failed page, never an empty one)",
+        ));
+    }
+    if douyin_api::client::page_request_failed(&page) {
+        return Err(match risk_status {
+            Some(429) => AdapterError::RateLimited {
+                platform: PLATFORM,
+                retry_after: None,
+            },
+            _ => sign_failure_str(
+                "the following request failed (an empty answer or a non-zero status_code)",
+            ),
+        });
+    }
 
-    let authors = following_authors(&data);
-    let next_cursor =
-        has_more(&data).then(|| PageCursor::new(format!("sec:{sec_uid}:{}", offset + PAGE_SIZE)));
+    let authors = following_authors(&page.items);
+    let next_cursor = page
+        .has_more
+        .then(|| PageCursor::new(format!("sec:{sec_uid}:{}", page.min_time)));
     Ok(FollowingBatch {
         authors,
         next_cursor,
     })
 }
 
-/// The cursor's grammar (the `my_*` walks' own): `sec:<id>:<offset>`
-/// — the id embedded at the walk's start, the offset advanced by the
-/// page size each continuation. An empty or foreign-shaped token
-/// degrades to the first page (`("None-sec", 0)`) — a malformed
-/// continuation restarts the walk rather than failing it, the same
-/// tolerance the `my_*` cursor's parser takes.
+/// The cursor's grammar (the `my_*` walks' own, over the reference's
+/// time cursor): `sec:<id>:<max_time>` — the id embedded at the walk's
+/// start, the time cursor passed back as the next request's
+/// `max_time`. An empty or foreign-shaped token degrades to the first
+/// page (`(None, 0)`) — a malformed continuation restarts the walk
+/// rather than failing it, the same tolerance the `my_*` cursor's
+/// parser takes.
 fn parse_cursor(raw: &str) -> (Option<String>, i64) {
-    let (sec, offset) = raw
+    let (sec, max_time) = raw
         .strip_prefix("sec:")
         .and_then(|rest| rest.split_once(':'))
-        .map(|(sec, offset)| {
+        .map(|(sec, max_time)| {
             (
                 (!sec.is_empty()).then(|| sec.to_owned()),
-                offset.parse::<i64>().unwrap_or(0),
+                max_time.parse::<i64>().unwrap_or(0),
             )
         })
         .unwrap_or((None, 0));
-    (sec, offset)
+    (sec, max_time)
 }
 
-/// The page's authors (module doc's translation): each
-/// `following_list` entry → a [`FollowedAuthor`] whose card data is
-/// the entry's own 头像/昵称/简介 and whose `posts_url` is the canonical
+/// The page's authors (module doc's translation): each normalized
+/// entry (the crate's three-key shape — `followings`/`follow_list`/
+/// `user_list`) → a [`FollowedAuthor`] whose card data is the entry's
+/// own 头像/昵称/简介 and whose `posts_url` is the canonical
 /// user-homepage link — the URL the parser round-trips into the
 /// `author_posts` target the expansion creates.
-fn following_authors(data: &Value) -> Vec<FollowedAuthor> {
-    data["following_list"]
-        .as_array()
-        .map(|entries| {
-            entries
-                .iter()
-                .filter_map(followed_author)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
+fn following_authors(items: &[Value]) -> Vec<FollowedAuthor> {
+    items.iter().filter_map(followed_author).collect()
 }
 
 /// One following entry → the standard [`FollowedAuthor`]: entries with
@@ -281,30 +230,26 @@ fn followed_author(entry: &Value) -> Option<FollowedAuthor> {
     })
 }
 
-/// The continuation gate (module doc's ASSUMPTION: `has_more`, the
-/// int-or-bool spelling the listings share).
-fn has_more(data: &Value) -> bool {
-    data["has_more"].as_i64().unwrap_or(0) != 0 || data["has_more"].as_bool().unwrap_or(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use douyin_api::client::PagedResponse;
 
-    /// The cursor grammar round-trips: the id and the advanced offset
+    /// The cursor grammar round-trips: the id and the time cursor
     /// survive one parse; a foreign token degrades to the first page.
     #[test]
     fn the_cursor_grammar_round_trips() {
-        let built = format!("sec:MS4wLjABOWN:{}", 2 * PAGE_SIZE);
+        let built = format!("sec:MS4wLjABOWN:{}", 1_730_000_100);
         assert_eq!(
             parse_cursor(&built),
-            (Some("MS4wLjABOWN".to_owned()), 2 * PAGE_SIZE)
+            (Some("MS4wLjABOWN".to_owned()), 1_730_000_100)
         );
         // The first page: empty or foreign-shaped.
         assert_eq!(parse_cursor(""), (None, 0));
         assert_eq!(parse_cursor("40"), (None, 0));
         assert_eq!(parse_cursor("sec:only-id"), (None, 0));
-        // A malformed offset degrades to the first page, keeping the id.
+        // A malformed time cursor degrades to the first page, keeping
+        // the id.
         assert_eq!(
             parse_cursor("sec:MS4wLjABOWN:not-a-number"),
             (Some("MS4wLjABOWN".to_owned()), 0)
@@ -314,13 +259,16 @@ mod tests {
     /// The payload translation: the entries normalize into the J7
     /// author cards — 头像/昵称/简介 — and each `posts_url` is the
     /// user-homepage link the parser round-trips; entry-level faults
-    /// (no sec_uid, an empty avatar list) never fail the page.
+    /// (no sec_uid, an empty avatar list) never fail the page. The
+    /// three response keys (`followings` / `follow_list` / `user_list`)
+    /// all normalize into the same entries (the crate's own
+    /// three-key shape, pinned here through `PagedResponse::normalize`).
     #[test]
     fn the_following_entries_normalize() {
         let data = serde_json::json!({
             "status_code": 0,
             "has_more": 1,
-            "following_list": [
+            "followings": [
                 {
                     "sec_uid": "MS4wLjABOWN1",
                     "nickname": "关注作者一",
@@ -331,7 +279,8 @@ mod tests {
                 { "sec_uid": "MS4wLjABOWN2" }
             ]
         });
-        let authors = following_authors(&data);
+        let page = PagedResponse::normalize(&data, &["followings", "follow_list", "user_list"]);
+        let authors = following_authors(&page.items);
         assert_eq!(authors.len(), 2, "the sec-less entry is skipped");
         assert_eq!(authors[0].profile.author_id.as_str(), "MS4wLjABOWN1");
         assert_eq!(authors[0].profile.nickname, "关注作者一");
@@ -349,16 +298,28 @@ mod tests {
         assert_eq!(authors[1].profile.nickname, "unknown");
         assert_eq!(authors[1].profile.avatar_url, None);
         assert_eq!(authors[1].profile.bio, None);
-        assert!(has_more(&data));
+        assert!(page.has_more, "the int spelling of has_more normalizes");
     }
 
-    /// The continuation gate's two spellings (int / bool) and the
-    /// absent marker's `false`.
+    /// The three response keys normalize into the same entries, and
+    /// the continuation gate's two spellings (int / bool) and the
+    /// absent marker's `false` (the crate's own normalization — pinned
+    /// here at the app's translation boundary).
     #[test]
     fn the_has_more_gate_reads_both_spellings() {
-        assert!(has_more(&serde_json::json!({ "has_more": 1 })));
-        assert!(has_more(&serde_json::json!({ "has_more": true })));
-        assert!(!has_more(&serde_json::json!({ "has_more": 0 })));
-        assert!(!has_more(&serde_json::json!({})));
+        let keys = ["followings", "follow_list", "user_list"];
+        for key in keys {
+            let body: Value = serde_json::from_str(&format!(
+                r#"{{"status_code":0,"{key}":[{{"sec_uid":"MS4wLjABOWN1"}}]}}"#
+            ))
+            .expect("the per-key body parses");
+            let page = PagedResponse::normalize(&body, &["followings", "follow_list", "user_list"]);
+            assert_eq!(page.items.len(), 1, "the {key} key normalizes");
+        }
+        let gate = |body: Value| PagedResponse::normalize(&body, &[]).has_more;
+        assert!(gate(serde_json::json!({ "has_more": 1 })));
+        assert!(gate(serde_json::json!({ "has_more": true })));
+        assert!(!gate(serde_json::json!({ "has_more": 0 })));
+        assert!(!gate(serde_json::json!({})));
     }
 }

@@ -52,6 +52,84 @@ async fn direct_channel_retries_risk_control_and_exhausts() {
     }
 }
 
+/// The exhausted risk-control answer surfaces its HTTP status through the
+/// per-client observer — the anti-corruption hint for callers whose
+/// error layer distinguishes rate limiting (429) from signature failures
+/// (the payload itself stays empty per the failed⇒`{}` contract). The
+/// happy path answers none, and a terminal Argus 403 never reaches the
+/// observer either: its status rides the [`FailedPayload`]
+/// classification (the deterministic-rejection family) instead — both
+/// non-exhaustion arms are pinned here.
+#[tokio::test]
+async fn risk_control_exhaustion_surfaces_through_the_observer() {
+    // The exhausted 429: three attempts, then the observer answers 429.
+    let server = spawn_mock(vec![MockRoute::new(
+        "GET",
+        COMMENT_PATH,
+        vec![MockResponse::Status(429, "rate limited".to_owned())],
+    )])
+    .await;
+    let client = test_client(server.base(), false).expect("client builds");
+    let page = client
+        .get_aweme_comments("711", 0, 20, false)
+        .await
+        .expect("exhaustion folds, it never raises");
+    assert!(page_request_failed(&page));
+    assert_eq!(client.last_risk_control_status(), Some(429));
+
+    // The happy path: no exhaustion, no status.
+    let server = spawn_mock(vec![MockRoute::new(
+        "GET",
+        COMMENT_PATH,
+        vec![MockResponse::ok(serde_json::json!({
+            "status_code": 0,
+            "comments": [],
+        }))],
+    )])
+    .await;
+    let client = test_client(server.base(), false).expect("client builds");
+    let page = client
+        .get_aweme_comments("711", 0, 20, false)
+        .await
+        .expect("the happy page answers");
+    assert!(!page_request_failed(&page));
+    assert_eq!(client.last_risk_control_status(), None);
+
+    // The terminal Argus 403: the deterministic rejection — one
+    // attempt, the FailedPayload/REJECTED classification on the page,
+    // and the observer stays quiet (the risk-control retry schedule
+    // never ran).
+    let server = spawn_mock(vec![MockRoute::new(
+        "GET",
+        COMMENT_PATH,
+        vec![MockResponse::argus(false)],
+    )])
+    .await;
+    let client = test_client(server.base(), false).expect("client builds");
+    let page = client
+        .get_aweme_comments("711", 0, 20, false)
+        .await
+        .expect("the Argus rejection folds, it never raises");
+    assert!(page.failure.is_some(), "the rejection is classified");
+    assert!(
+        !page
+            .failure
+            .as_ref()
+            .expect("checked some")
+            .websign_rejected
+    );
+    assert!(
+        page_request_failed(&page),
+        "the classified rejection is still a failed page"
+    );
+    assert_eq!(client.last_risk_control_status(), None);
+    assert_eq!(
+        server.requests_for(COMMENT_PATH).len(),
+        1,
+        "an Argus rejection is terminal — the schedule never ran"
+    );
+}
+
 /// An empty 200 is the anti-bot signal: retried with a fresh signature,
 /// then succeeding on the third attempt.
 #[tokio::test]

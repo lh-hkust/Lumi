@@ -293,7 +293,8 @@ where
 }
 
 /// The signing tail: X-Bogus over the full query (the same-engine signer,
-/// read-only reuse), appended last.
+/// read-only reuse), appended last. The douyin facade's `From` bridge
+/// folds the crate's algorithm error into the app's `SignError`.
 fn sign_spec(spec: &WebSendSpec) -> Result<String, SignError> {
     let pairs: Vec<(&str, &str)> = spec
         .query
@@ -303,6 +304,7 @@ fn sign_spec(spec: &WebSendSpec) -> Result<String, SignError> {
     let query = encode_query(&pairs);
     let unsigned = format!("{}?{}", spec.endpoint, query);
     xbogus::sign_url_x_bogus(&unsigned, DESKTOP_USER_AGENT, khronos_u32(now_secs()))
+        .map_err(SignError::from)
 }
 
 /// The shared web parameter table every TikTok request carries (the

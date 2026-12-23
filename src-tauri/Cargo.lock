@@ -2626,6 +2626,7 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "chrono",
+ "douyin-api",
  "hkdf 0.12.4",
  "keyring",
  "md5",

@@ -66,7 +66,7 @@ const DETAIL_LOGIN_REQUIRED: &str = include_str!("fixtures/douyin/detail_login_r
 const POST_LISTING: &str = r#"{"status_code":0,"has_more":false,"max_cursor":1,"aweme_list":[{"aweme_id":"7350549646003625473","desc":"桥接列表示例","create_time":1730200000,"author":{"sec_uid":"MS4wLjABAAAASyntheticSecUid00000001","nickname":"拾光示例作者"}}]}"#;
 
 /// The scripted bridge's following body (the D4 row's direct-lane answer).
-const FOLLOWING_PAGE: &str = r#"{"status_code":0,"has_more":false,"following_list":[{"sec_uid":"MS4wLjABAAAASyntheticSecUid00000001","nickname":"拾光示例作者","signature":"示例签名"}]}"#;
+const FOLLOWING_PAGE: &str = r#"{"status_code":0,"has_more":false,"follow_list":[{"sec_uid":"MS4wLjABAAAASyntheticSecUid00000001","nickname":"拾光示例作者","signature":"示例签名"}]}"#;
 
 // The mock backend serves TLS (the adapter's endpoints are https
 // constants): a self-signed certificate for the mocked hosts — the T 1.4
@@ -91,7 +91,6 @@ const WEB_DETAIL_HOST: &str = "www.douyin.com";
 const WEB_DETAIL_PATH: &str = "/aweme/v1/web/aweme/detail/";
 const POST_LISTING_HOST: &str = "www.douyin.com";
 const POST_LISTING_PATH: &str = "/aweme/v1/web/aweme/post/";
-const FOLLOWING_HOST: &str = "www.douyin.com";
 const FOLLOWING_PATH: &str = "/aweme/v1/web/user/following/list/";
 const APP_REGISTER_HOST: &str = "log.snssdk.com";
 const APP_DETAIL_HOST: &str = "api.amemv.com";
@@ -731,14 +730,19 @@ async fn degrade_verdicts_walk_the_current_signed_chain() {
 
 /// U18B-A2 (D4): a PLAIN-family endpoint — the following listing —
 /// stays on the direct chain even with every fact true: the whitelist
-/// is the router's hard boundary (P4/P13).
+/// is the router's hard boundary (P4/P13). T 4.0: the following walk
+/// rides the `douyin-api` crate client — the app's routing verdict
+/// (the crate lane consults the same matrix before configuring the
+/// client) keeps the port out of a PLAIN lane's way, and the crate's
+/// direct signed channel answers against the plain-HTTP mock its
+/// base-URL hook points at.
 #[tokio::test]
 async fn non_whitelisted_paths_stay_on_the_direct_chain() {
-    let server = MockServer::start(vec![Rule::json(
-        FOLLOWING_HOST,
-        FOLLOWING_PATH,
-        FOLLOWING_PAGE,
-    )]);
+    // T 4.0: the following walk rides the `douyin-api` crate client,
+    // which builds its own transport — the TLS-resolved `mock_client`
+    // cannot reach it, so the crate lane's base-URL hook (the
+    // `with_api_hooks` seam) points it at a plain-HTTP loopback mock.
+    let (base, hits) = plain_json_server(FOLLOWING_PATH, FOLLOWING_PAGE);
     let session = logged_in_session();
     let bridge = Arc::new(ScriptedBridge::new(
         all_true_facts(),
@@ -747,7 +751,26 @@ async fn non_whitelisted_paths_stay_on_the_direct_chain() {
 
     // A cursor-carried sec_uid skips the own-identity resolution — the
     // walk goes straight to the following endpoint.
-    let batch = DouyinAdapter::with_client(mock_client(server.addr))
+    let client = {
+        if rustls::crypto::CryptoProvider::get_default().is_none() {
+            #[allow(deprecated)]
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client")
+    };
+    let hooks = lumicatch_lib::platform::douyin::ApiClientHooks {
+        base_url: Some(base),
+        retry_delays: Some((
+            std::time::Duration::from_millis(1),
+            std::time::Duration::from_millis(1),
+            std::time::Duration::from_millis(1),
+        )),
+    };
+    let batch = DouyinAdapter::with_client(client)
+        .with_api_hooks(hooks)
         .with_bridge(Some(bridge.clone()))
         .list_following(
             Some(PageCursor::new("sec:MS4wLjABAAAASyntheticSecUid00000001:0")),
@@ -761,11 +784,56 @@ async fn non_whitelisted_paths_stay_on_the_direct_chain() {
         batch.authors[0].profile.author_id.as_str(),
         "MS4wLjABAAAASyntheticSecUid00000001"
     );
-    assert_eq!(server.requests_for(FOLLOWING_HOST).len(), 1);
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "the direct lane answered");
     assert!(
         bridge.fetched().is_empty(),
         "a PLAIN endpoint never bridges, whatever the facts"
     );
+}
+
+/// A plain-HTTP one-route mock (T 4.0's crate lane): binds an ephemeral
+/// loopback port, answers every request to `path` with `body`, counts
+/// the hits, and closes each connection (one request per connection,
+/// the same discipline the crate's own offline mocks use). The crate
+/// client builds its own transport, so this is the lane its base-URL
+/// hook points at — the TLS-resolved `mock_client` cannot reach it.
+fn plain_json_server(path: &'static str, body: &'static str) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind((IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+        .expect("the plain mock binds an ephemeral port");
+    let port = listener
+        .local_addr()
+        .expect("the plain mock reports its port");
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut buffer = [0u8; 8192];
+            let read = stream.read(&mut buffer).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buffer[..read]).into_owned();
+            let target = head
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
+            if target.split('?').next() == Some(path) {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(answer.as_bytes());
+                let _ = stream.flush();
+            } else {
+                let answer =
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+                let _ = stream.write_all(answer.as_bytes());
+                let _ = stream.flush();
+            }
+        }
+    });
+    (format!("http://127.0.0.1:{}", port.port()), hits)
 }
 
 // ---------------------------------------------------------------------------

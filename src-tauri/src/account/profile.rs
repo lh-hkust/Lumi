@@ -3,30 +3,30 @@
 //! label comes from the platform nickname instead of a bare
 //! `"douyin"`.
 //!
-//! # The endpoint (reused, not new)
+//! # The endpoint (the probe lane's, mirrored)
 //!
-//! `https://www.douyin.com/aweme/v1/web/im/user/info/` — the exact
-//! route the `my_*` listing walks resolve the own sec_uid through
-//! (`platform::douyin::list::resolve_own_sec_uid`) and the session
-//! probe already rides (`account::probe`). The request shape is
-//! **copied from that lane**, not invented: one unsigned GET carrying
-//! the web chain's [`WEB_HEADERS`] block plus the session's cookie
-//! header — the same bytes `resolve_own_sec_uid` sends (its module
-//! doc: "unsigned … the WEB_HEADERS plus the session's cookie
-//! header"), answered by the shared login-required rule
-//! (`meta::is_login_required`, single source).
+//! `https://www.douyin.com/aweme/v1/web/im/user/info/` — the probe
+//! lane's own route (`account::probe`), mirrored here. The request
+//! shape is **copied from that lane**, not invented: one unsigned GET
+//! carrying the web chain's [`WEB_HEADERS`] block plus the session's
+//! cookie header, answered by the shared login-required rule
+//! (`meta::is_login_required`, single source). The listing walks'
+//! own-identity resolution used to be this route's third consumer —
+//! T4 (commit 8aa5e90) migrated it onto the `douyin-api` crate's
+//! `profile/self` lane (the reference's signed route, whose answer
+//! actually carries the `sec_uid`), so this module and the probe are
+//! the route's two remaining consumers.
 //!
 //! Why a sibling module here and not a call into `list.rs`: that
-//! resolver consumes the engine-side `WebSession` (built from an
-//! `AdapterSession`) and is `pub(super)`-private to the douyin
-//! platform family, while the landing lane holds the account-side
-//! [`KeyCookies`]; the account context's own precedent for calling
-//! this endpoint with key cookies is `account::probe` (the paste and
-//! maintenance lanes' `SessionProbe`). So this module mirrors the
-//! *request shape* exactly — endpoint, headers, cookie injection,
-//! unsigned send, classification — and parses the sibling field
-//! (`nickname`, where `list.rs` reads `sec_uid`: the same dual-path
-//! `data.user.<field>` then `data.<field>`).
+//! resolver now walks the crate lane (engine-side, signed), while the
+//! landing lane holds the account-side [`KeyCookies`]; the account
+//! context's own precedent for calling this endpoint with key cookies
+//! is `account::probe` (the paste and maintenance lanes'
+//! `SessionProbe`). So this module mirrors the probe lane's *request
+//! shape* exactly — endpoint, headers, cookie injection, unsigned
+//! send, classification — and keeps the legacy dual-path field parse
+//! (`data.user.<field>` then `data.<field>`) the route's three
+//! consumers once shared.
 //!
 //! # The answer's contract
 //!
@@ -35,13 +35,23 @@
 //! one, `None` on everything else (non-200, non-JSON, a
 //! login-required body, a missing or empty nickname — the shape
 //! drifts are the caller's degrade signal, never an error to
-//! propagate). **ASSUMPTION** (mirrors `list.rs`'s own sec_uid
-//! ASSUMPTION ledger): the route answers the logged-in user's
-//! nickname at `data.user.nickname` (fallback `data.nickname`) —
-//! the same object the sec_uid read keys on; the live route is the
-//! L5 smoke's to verify. A nickname that fails to resolve is never
+//! propagate). **ASSUMPTION** (this module's own ledger, the probe
+//! lane's caliber): the route answers the logged-in user's
+//! nickname at `data.user.nickname` (fallback `data.nickname`); the
+//! live route is the L5 smoke's to verify. A nickname that fails to
+//! resolve is never
 //! a login failure: the landing degrades the label to the platform
 //! default and the login lands regardless (the task's hard rule).
+//!
+//! # The follow-up (the route's residual, tracked)
+//!
+//! The probe and nickname lanes remain on `im/user/info` with the
+//! probe caliber (a 200 JSON non-login answer is enough — the body's
+//! fields are whatever they are), while the listing walks now resolve
+//! through the crate's `profile/self` lane. Migrating these two
+//! account-side consumers onto the same `profile/self` shape (one
+//! route, one caliber, signed) is follow-up work, registered here the
+//! same way `list.rs` registers its author/variant-lane follow-ups.
 //!
 //! # The budget
 //!
@@ -70,10 +80,10 @@ use url::Url;
 use crate::account::cookies::KeyCookies;
 use crate::platform::douyin::meta::WEB_HEADERS;
 
-/// The user-info route the nickname read rides — the same endpoint
-/// constant `list.rs` (`USER_INFO_ENDPOINT`) and `probe.rs`
-/// (`PROBE_ENDPOINT`) already name: one route, three consumers, one
-/// request shape.
+/// The user-info route the nickname read rides — the probe lane's own
+/// endpoint constant (`probe.rs`'s `PROBE_ENDPOINT`), mirrored: one
+/// route, two remaining consumers, one request shape (the listing
+/// walks' resolve lane moved to the crate's `profile/self`, T4).
 const PROFILE_ENDPOINT: &str = "https://www.douyin.com/aweme/v1/web/im/user/info/";
 
 /// The nickname resolution seam (T U.10): one user-info round-trip
@@ -133,9 +143,9 @@ impl Default for DouyinNicknameResolver {
     }
 }
 
-/// The nickname read off one user-info answer body — the sec_uid
-/// lane's dual-path parse (`list.rs::resolve_own_sec_uid`), one field
-/// over: the nested `data.user.nickname` first, the flat
+/// The nickname read off one user-info answer body — the legacy
+/// dual-path parse the route's three consumers once shared, one field
+/// over the probe's: the nested `data.user.nickname` first, the flat
 /// `data.nickname` fallback second; trimmed, and only a non-empty
 /// answer counts (a whitespace-only nickname is a miss, not a label).
 fn parse_nickname(body: &serde_json::Value) -> Option<String> {
@@ -150,10 +160,10 @@ fn parse_nickname(body: &serde_json::Value) -> Option<String> {
 #[async_trait]
 impl NicknameResolver for DouyinNicknameResolver {
     async fn nickname(&self, cookies: &KeyCookies) -> Option<String> {
-        // The user-info lane's request shape, copied from
-        // `list.rs::resolve_own_sec_uid`: WEB_HEADERS, the cookie
-        // header, unsigned. The cookie values' single sanctioned
-        // egress is this request — never a log line (INV-ACC-01).
+        // The probe lane's request shape, mirrored: WEB_HEADERS, the
+        // cookie header, unsigned. The cookie values' single
+        // sanctioned egress is this request — never a log line
+        // (INV-ACC-01).
         let mut request = self.client.get(self.endpoint.clone());
         for (name, value) in WEB_HEADERS {
             request = request.header(name, value);
@@ -191,10 +201,9 @@ impl NicknameResolver for DouyinNicknameResolver {
             tracing::debug!("the nickname resolution answered login-required");
             return None;
         }
-        // The sec_uid lane's dual-path parse, one field over: the
-        // nested user object first, the flat fallback second (the
-        // ASSUMPTION the module docs flag — L5 verifies the live
-        // route).
+        // The legacy dual-path parse, one field over: the nested user
+        // object first, the flat fallback second (the ASSUMPTION the
+        // module docs flag — L5 verifies the live route).
         let nickname = parse_nickname(&body);
         if nickname.is_none() {
             tracing::debug!("the nickname resolution answer carried no nickname");
@@ -213,9 +222,9 @@ impl NicknameResolver for DouyinNicknameResolver {
 mod tests {
     use super::*;
 
-    /// The production endpoint is the user-info route the probe and
-    /// the `my_*` walks already ride — one route, not a new request
-    /// face.
+    /// The production endpoint is the probe lane's user-info route,
+    /// mirrored — one route, not a new request face (the `my_*` walks
+    /// moved to the crate's `profile/self` lane, T4).
     #[test]
     fn the_production_endpoint_is_the_shared_user_info_route() {
         assert_eq!(
@@ -227,12 +236,13 @@ mod tests {
     }
 
     /// The dual-path nickname parse, table-driven over the answer
-    /// shapes the lane can meet — the sec_uid lane's parse, one field
-    /// over (the fallback path `data.nickname` included).
+    /// shapes the lane can meet — the legacy dual-path parse, one
+    /// field over the probe's (the fallback path `data.nickname`
+    /// included).
     #[test]
     fn the_nickname_parse_reads_both_documented_paths() {
         let parse = |body: serde_json::Value| parse_nickname(&body);
-        // The nested user object (the shape list.rs keys on).
+        // The nested user object (the shape the legacy parse keys on).
         assert_eq!(
             parse(serde_json::json!({
                 "status_code": 0,

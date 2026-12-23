@@ -223,6 +223,15 @@ rand = "~0.9"
 # TOML would silently break on comments/arrays users legitimately write.
 toml = "~0.8"
 
+# T4 (the own-listing fix): the douyin API crate — the reference's
+# endpoint/parameter chain (profile/self, listcollection, the following
+# walk's time cursor) lives here 1:1; the app's own-listing lanes call it
+# through `platform::douyin::api` (the factory injects this package's
+# `sign_config.toml` salts). Path-only edge inside the workspace this
+# package roots — zero new external crates (the lock diff is the
+# workspace edge alone).
+douyin-api = { path = "crates/douyin-api" }
+
 # Civil-date arithmetic for the daily file names and retention sweep
 # (parsing `app-YYYY-MM-DD.log`, day-delta cutoffs) and crash-entry
 # timestamps; chrono's signed Date/Duration API is the boring,
