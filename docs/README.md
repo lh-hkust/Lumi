@@ -25,6 +25,7 @@
 | 理解版本管理与自主发布流程 | [原理：版本管理与发布流程](explanation/release-process.md) |
 | 理解依赖治理（三源检测与 R1–R4 分级） | [原理：依赖治理](explanation/dependency-governance.md) |
 | 理解签名引擎设计 | [原理：签名引擎设计](explanation/sign-engine-design.md) |
+| 理解抖音 API Rust 移植与限流根因 | [原理：抖音 API Rust 移植与限流根因](explanation/douyin-api-rust-port.md) |
 | 理解视频号解密链路设计 | [原理：视频号解密链路设计](explanation/channels-decryption-design.md) |
 | 理解激活码设计 | [原理：激活码设计](explanation/activation.md) |
 | 理解数据模型与三层存储 | [原理：数据模型与存储](explanation/data-model.md) |
