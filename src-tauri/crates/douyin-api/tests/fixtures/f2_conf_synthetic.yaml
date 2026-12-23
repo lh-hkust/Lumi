@@ -1,0 +1,14 @@
+# Synthetic mirror of the F2 project's conf.yaml — the exact document shape
+# the msToken conf parser reads (two-space nesting under f2.douyin.msToken),
+# with a placeholder strData: no real token appears anywhere in this crate
+# (the reference document carries a long opaque payload string; this fixture
+# proves the parser's shape handling, not the payload).
+f2:
+  douyin:
+    msToken:
+      url: https://mssdk.example.invalid/web/r/token?ms_appid=6383&msToken=synthetic-not-real
+      magic: 538969122
+      version: 1
+      dataType: 8
+      ulr: 0
+      strData: placeholder-not-a-real-payload

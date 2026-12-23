@@ -1,0 +1,76 @@
+{
+  "vectors": [
+    {
+      "name": "basic",
+      "query": "aweme_id=7712098280662909291&aid=1128&device_id=1",
+      "khronos": 1764300000,
+      "body": "",
+      "cookie": "",
+      "expected": "0404d0e400019d208d1c1704a5760372721ccf34c46291da37dc"
+    },
+    {
+      "name": "with_body",
+      "query": "aid=1128&app_name=aweme",
+      "khronos": 1764300123,
+      "body": "{\"magic_tag\":\"ss_app_log\",\"header\":{\"aid\":1128}}",
+      "cookie": "",
+      "expected": "0404d0e40001f39731638b4558bd0372721ccf34c462915ae277"
+    },
+    {
+      "name": "with_cookie",
+      "query": "a=1&b=2",
+      "khronos": 1700000001,
+      "body": "",
+      "cookie": "sessionid=abc",
+      "expected": "0404d0e40001117d92271704a58bb48e0041cf34c452cc98ca95"
+    },
+    {
+      "name": "empty_query",
+      "query": "",
+      "khronos": 1764300000,
+      "body": "",
+      "cookie": "",
+      "expected": "0404d0e4000140561b1d1704a5760372721ccf34c46291da3767"
+    },
+    {
+      "name": "zero_khronos",
+      "query": "a=1",
+      "khronos": 0,
+      "body": "",
+      "cookie": "",
+      "expected": "0404d0e40001c59bdff31704a5760372721ccf34c4f46cbbb2b6"
+    },
+    {
+      "name": "max_khronos",
+      "query": "a=1",
+      "khronos": 4294967295,
+      "body": "",
+      "cookie": "",
+      "expected": "0404d0e40001c59bdff31704a5760372721ccf34c40b6cbbb249"
+    },
+    {
+      "name": "unicode_all",
+      "query": "keyword=拾光收藏&测试=试炼",
+      "khronos": 1764300000,
+      "body": "body=数据体",
+      "cookie": "sessionid=会话",
+      "expected": "0404d0e400011cee5f2dabdf3a48930a8cbbcf34c46291da375d"
+    },
+    {
+      "name": "long_query",
+      "query": "q0=yyyyyyyyyy&q1=yyyyyyyyyy&q2=yyyyyyyyyy&q3=yyyyyyyyyy&q4=yyyyyyyyyy&q5=yyyyyyyyyy&q6=yyyyyyyyyy&q7=yyyyyyyyyy&q8=yyyyyyyyyy&q9=yyyyyyyyyy&q10=yyyyyyyyyy&q11=yyyyyyyyyy&q12=yyyyyyyyyy&q13=yyyyyyyyyy&q14=yyyyyyyyyy&q15=yyyyyyyyyy&q16=yyyyyyyyyy&q17=yyyyyyyyyy&q18=yyyyyyyyyy&q19=yyyyyyyyyy&q20=yyyyyyyyyy&q21=yyyyyyyyyy&q22=yyyyyyyyyy&q23=yyyyyyyyyy&q24=yyyyyyyyyy&q25=yyyyyyyyyy&q26=yyyyyyyyyy&q27=yyyyyyyyyy&q28=yyyyyyyyyy&q29=yyyyyyyyyy&q30=yyyyyyyyyy&q31=yyyyyyyyyy&q32=yyyyyyyyyy&q33=yyyyyyyyyy&q34=yyyyyyyyyy&q35=yyyyyyyyyy&q36=yyyyyyyyyy&q37=yyyyyyyyyy&q38=yyyyyyyyyy&q39=yyyyyyyyyy&q40=yyyyyyyyyy&q41=yyyyyyyyyy&q42=yyyyyyyyyy&q43=yyyyyyyyyy&q44=yyyyyyyyyy&q45=yyyyyyyyyy&q46=yyyyyyyyyy&q47=yyyyyyyyyy&q48=yyyyyyyyyy&q49=yyyyyyyyyy&q50=yyyyyyyyyy&q51=yyyyyyyyyy&q52=yyyyyyyyyy&q53=yyyyyyyyyy&q54=yyyyyyyyyy&q55=yyyyyyyyyy&q56=yyyyyyyyyy&q57=yyyyyyyyyy&q58=yyyyyyyyyy&q59=yyyyyyyyyy&q60=yyyyyyyyyy&q61=yyyyyyyyyy&q62=yyyyyyyyyy&q63=yyyyyyyyyy&q64=yyyyyyyyyy&q65=yyyyyyyyyy&q66=yyyyyyyyyy&q67=yyyyyyyyyy&q68=yyyyyyyyyy&q69=yyyyyyyyyy&q70=yyyyyyyyyy&q71=yyyyyyyyyy&q72=yyyyyyyyyy&q73=yyyyyyyyyy&q74=yyyyyyyyyy&q75=yyyyyyyyyy&q76=yyyyyyyyyy&q77=yyyyyyyyyy&q78=yyyyyyyyyy&q79=yyyyyyyyyy&q80=yyyyyyyyyy&q81=yyyyyyyyyy&q82=yyyyyyyyyy&q83=yyyyyyyyyy&q84=yyyyyyyyyy&q85=yyyyyyyyyy&q86=yyyyyyyyyy&q87=yyyyyyyyyy&q88=yyyyyyyyyy&q89=yyyyyyyyyy&q90=yyyyyyyyyy&q91=yyyyyyyyyy&q92=yyyyyyyyyy&q93=yyyyyyyyyy&q94=yyyyyyyyyy&q95=yyyyyyyyyy&q96=yyyyyyyyyy&q97=yyyyyyyyyy&q98=yyyyyyyyyy&q99=yyyyyyyyyy&q100=yyyyyyyyyy&q101=yyyyyyyyyy&q102=yyyyyyyyyy&q103=yyyyyyyyyy&q104=yyyyyyyyyy&q105=yyyyyyyyyy&q106=yyyyyyyyyy&q107=yyyyyyyyyy&q108=yyyyyyyyyy&q109=yyyyyyyyyy&q110=yyyyyyyyyy&q111=yyyyyyyyyy&q112=yyyyyyyyyy&q113=yyyyyyyyyy&q114=yyyyyyyyyy&q115=yyyyyyyyyy&q116=yyyyyyyyyy&q117=yyyyyyyyyy&q118=yyyyyyyyyy&q119=yyyyyyyyyy",
+      "khronos": 1764300000,
+      "body": "",
+      "cookie": "",
+      "expected": "0404d0e4000100e3f7f01704a5760372721ccf34c46291da3765"
+    },
+    {
+      "name": "body_and_cookie",
+      "query": "aid=1128",
+      "khronos": 1764300000,
+      "body": "aweme_type=0&item_id=7467485482314763572",
+      "cookie": "ttwid=abc; s_v_web_id=fp",
+      "expected": "0404d0e40001b03a12567400fdd3816458c6cf34c46291da3768"
+    }
+  ]
+}

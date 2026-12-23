@@ -1,0 +1,60 @@
+{
+  "vectors": [
+    {
+      "name": "basic",
+      "url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7301234567890123456&version_code=290100&cookie_enabled=true&screen_width=1536&screen_height=864",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+      "timestamp": 1764300000,
+      "expected": "DFSzswVYEYJANxu0CTHfNe9WX7Jy",
+      "expected_signed_url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7301234567890123456&version_code=290100&cookie_enabled=true&screen_width=1536&screen_height=864&X-Bogus=DFSzswVYEYJANxu0CTHfNe9WX7Jy"
+    },
+    {
+      "name": "default_ua_and_long_url",
+      "url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?p0=xxxxxxxxxxxx&p1=xxxxxxxxxxxx&p2=xxxxxxxxxxxx&p3=xxxxxxxxxxxx&p4=xxxxxxxxxxxx&p5=xxxxxxxxxxxx&p6=xxxxxxxxxxxx&p7=xxxxxxxxxxxx&p8=xxxxxxxxxxxx&p9=xxxxxxxxxxxx&p10=xxxxxxxxxxxx&p11=xxxxxxxxxxxx&p12=xxxxxxxxxxxx&p13=xxxxxxxxxxxx&p14=xxxxxxxxxxxx&p15=xxxxxxxxxxxx&p16=xxxxxxxxxxxx&p17=xxxxxxxxxxxx&p18=xxxxxxxxxxxx&p19=xxxxxxxxxxxx&p20=xxxxxxxxxxxx&p21=xxxxxxxxxxxx&p22=xxxxxxxxxxxx&p23=xxxxxxxxxxxx&p24=xxxxxxxxxxxx&p25=xxxxxxxxxxxx&p26=xxxxxxxxxxxx&p27=xxxxxxxxxxxx&p28=xxxxxxxxxxxx&p29=xxxxxxxxxxxx&p30=xxxxxxxxxxxx&p31=xxxxxxxxxxxx&p32=xxxxxxxxxxxx&p33=xxxxxxxxxxxx&p34=xxxxxxxxxxxx&p35=xxxxxxxxxxxx&p36=xxxxxxxxxxxx&p37=xxxxxxxxxxxx&p38=xxxxxxxxxxxx&p39=xxxxxxxxxxxx&p40=xxxxxxxxxxxx&p41=xxxxxxxxxxxx&p42=xxxxxxxxxxxx&p43=xxxxxxxxxxxx&p44=xxxxxxxxxxxx&p45=xxxxxxxxxxxx&p46=xxxxxxxxxxxx&p47=xxxxxxxxxxxx&p48=xxxxxxxxxxxx&p49=xxxxxxxxxxxx&p50=xxxxxxxxxxxx&p51=xxxxxxxxxxxx&p52=xxxxxxxxxxxx&p53=xxxxxxxxxxxx&p54=xxxxxxxxxxxx&p55=xxxxxxxxxxxx&p56=xxxxxxxxxxxx&p57=xxxxxxxxxxxx&p58=xxxxxxxxxxxx&p59=xxxxxxxxxxxx&p60=xxxxxxxxxxxx&p61=xxxxxxxxxxxx&p62=xxxxxxxxxxxx&p63=xxxxxxxxxxxx&p64=xxxxxxxxxxxx&p65=xxxxxxxxxxxx&p66=xxxxxxxxxxxx&p67=xxxxxxxxxxxx&p68=xxxxxxxxxxxx&p69=xxxxxxxxxxxx&p70=xxxxxxxxxxxx&p71=xxxxxxxxxxxx&p72=xxxxxxxxxxxx&p73=xxxxxxxxxxxx&p74=xxxxxxxxxxxx&p75=xxxxxxxxxxxx&p76=xxxxxxxxxxxx&p77=xxxxxxxxxxxx&p78=xxxxxxxxxxxx&p79=xxxxxxxxxxxx&p80=xxxxxxxxxxxx&p81=xxxxxxxxxxxx&p82=xxxxxxxxxxxx&p83=xxxxxxxxxxxx&p84=xxxxxxxxxxxx&p85=xxxxxxxxxxxx&p86=xxxxxxxxxxxx&p87=xxxxxxxxxxxx&p88=xxxxxxxxxxxx&p89=xxxxxxxxxxxx",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+      "timestamp": 1764300000,
+      "expected": "DFSzswVYyVbANxu0CTHfNe9WX7jE",
+      "expected_signed_url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?p0=xxxxxxxxxxxx&p1=xxxxxxxxxxxx&p2=xxxxxxxxxxxx&p3=xxxxxxxxxxxx&p4=xxxxxxxxxxxx&p5=xxxxxxxxxxxx&p6=xxxxxxxxxxxx&p7=xxxxxxxxxxxx&p8=xxxxxxxxxxxx&p9=xxxxxxxxxxxx&p10=xxxxxxxxxxxx&p11=xxxxxxxxxxxx&p12=xxxxxxxxxxxx&p13=xxxxxxxxxxxx&p14=xxxxxxxxxxxx&p15=xxxxxxxxxxxx&p16=xxxxxxxxxxxx&p17=xxxxxxxxxxxx&p18=xxxxxxxxxxxx&p19=xxxxxxxxxxxx&p20=xxxxxxxxxxxx&p21=xxxxxxxxxxxx&p22=xxxxxxxxxxxx&p23=xxxxxxxxxxxx&p24=xxxxxxxxxxxx&p25=xxxxxxxxxxxx&p26=xxxxxxxxxxxx&p27=xxxxxxxxxxxx&p28=xxxxxxxxxxxx&p29=xxxxxxxxxxxx&p30=xxxxxxxxxxxx&p31=xxxxxxxxxxxx&p32=xxxxxxxxxxxx&p33=xxxxxxxxxxxx&p34=xxxxxxxxxxxx&p35=xxxxxxxxxxxx&p36=xxxxxxxxxxxx&p37=xxxxxxxxxxxx&p38=xxxxxxxxxxxx&p39=xxxxxxxxxxxx&p40=xxxxxxxxxxxx&p41=xxxxxxxxxxxx&p42=xxxxxxxxxxxx&p43=xxxxxxxxxxxx&p44=xxxxxxxxxxxx&p45=xxxxxxxxxxxx&p46=xxxxxxxxxxxx&p47=xxxxxxxxxxxx&p48=xxxxxxxxxxxx&p49=xxxxxxxxxxxx&p50=xxxxxxxxxxxx&p51=xxxxxxxxxxxx&p52=xxxxxxxxxxxx&p53=xxxxxxxxxxxx&p54=xxxxxxxxxxxx&p55=xxxxxxxxxxxx&p56=xxxxxxxxxxxx&p57=xxxxxxxxxxxx&p58=xxxxxxxxxxxx&p59=xxxxxxxxxxxx&p60=xxxxxxxxxxxx&p61=xxxxxxxxxxxx&p62=xxxxxxxxxxxx&p63=xxxxxxxxxxxx&p64=xxxxxxxxxxxx&p65=xxxxxxxxxxxx&p66=xxxxxxxxxxxx&p67=xxxxxxxxxxxx&p68=xxxxxxxxxxxx&p69=xxxxxxxxxxxx&p70=xxxxxxxxxxxx&p71=xxxxxxxxxxxx&p72=xxxxxxxxxxxx&p73=xxxxxxxxxxxx&p74=xxxxxxxxxxxx&p75=xxxxxxxxxxxx&p76=xxxxxxxxxxxx&p77=xxxxxxxxxxxx&p78=xxxxxxxxxxxx&p79=xxxxxxxxxxxx&p80=xxxxxxxxxxxx&p81=xxxxxxxxxxxx&p82=xxxxxxxxxxxx&p83=xxxxxxxxxxxx&p84=xxxxxxxxxxxx&p85=xxxxxxxxxxxx&p86=xxxxxxxxxxxx&p87=xxxxxxxxxxxx&p88=xxxxxxxxxxxx&p89=xxxxxxxxxxxx&X-Bogus=DFSzswVYyVbANxu0CTHfNe9WX7jE"
+    },
+    {
+      "name": "custom_ua",
+      "url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7301234567890123456&version_code=290100&cookie_enabled=true&screen_width=1536&screen_height=864",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0",
+      "timestamp": 1764300000,
+      "expected": "DFSzswVYEYJANJXJCTHfNe9WX7J4",
+      "expected_signed_url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7301234567890123456&version_code=290100&cookie_enabled=true&screen_width=1536&screen_height=864&X-Bogus=DFSzswVYEYJANJXJCTHfNe9WX7J4"
+    },
+    {
+      "name": "latin1_url",
+      "url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?kw=café",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+      "timestamp": 1764300000,
+      "expected": "DFSzswVYMQ2ANxu0CTHfNe9WX7rE",
+      "expected_signed_url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?kw=café&X-Bogus=DFSzswVYMQ2ANxu0CTHfNe9WX7rE"
+    },
+    {
+      "name": "zero_timestamp",
+      "url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7301234567890123456&version_code=290100&cookie_enabled=true&screen_width=1536&screen_height=864",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+      "timestamp": 0,
+      "expected": "DFSzswVYEYJANxu0La3g-e9WX7rD",
+      "expected_signed_url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7301234567890123456&version_code=290100&cookie_enabled=true&screen_width=1536&screen_height=864&X-Bogus=DFSzswVYEYJANxu0La3g-e9WX7rD"
+    },
+    {
+      "name": "max_timestamp",
+      "url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7301234567890123456&version_code=290100&cookie_enabled=true&screen_width=1536&screen_height=864",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+      "timestamp": 4294967295,
+      "expected": "DFSzswVYEYJANxu0-guaLM9WX7rD",
+      "expected_signed_url": "https://www.douyin.com/aweme/v1/web/aweme/detail/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=7301234567890123456&version_code=290100&cookie_enabled=true&screen_width=1536&screen_height=864&X-Bogus=DFSzswVYEYJANxu0-guaLM9WX7rD"
+    },
+    {
+      "name": "hex_url_short",
+      "url": "deadbeefdeadbeefdeadbeefdeadbeef",
+      "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+      "timestamp": 1764300000,
+      "expected": "DFSzswVYCmbANxu0CTHfNe9WX7JT",
+      "expected_signed_url": "deadbeefdeadbeefdeadbeefdeadbeef&X-Bogus=DFSzswVYCmbANxu0CTHfNe9WX7JT"
+    }
+  ]
+}

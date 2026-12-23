@@ -1,0 +1,115 @@
+[package]
+name = "douyin-api"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.98.0"
+description = "Douyin web/App API client + sign engine (Rust port of jiji262/douyin-downloader, MIT)"
+license = "MIT"
+publish = false
+
+[lib]
+name = "douyin_api"
+path = "src/lib.rs"
+
+# Dependency policy (T2 red line: ZERO new external crates): every line
+# below resolves to a package already locked in the workspace Cargo.lock
+# through the main `lumicatch` package — the lock diff is edges only
+# (`douyin-api -> X`). Verified with `cargo build --offline`.
+[dependencies]
+# HTTP transport for the API client, the mobile App chain and the msToken
+# generation probe. Same feature set as the main package's pin (see
+# src-tauri/Cargo.toml): defaults off + rustls-no-provider keeps the
+# crypto-provider choice with this crate (it installs the ring provider
+# exactly like the main package's url.rs / StreamingDownloader do), and
+# gzip/deflate cover the App-API endpoints that answer compressed bodies.
+reqwest = { version = "~0.13", default-features = false, features = [
+    "rustls-no-provider",
+    "gzip",
+    "deflate",
+] }
+
+# The ring crypto provider for the rustls-no-provider TLS stack above — the
+# same declaration the main package carries. Any reqwest client this crate
+# builds panics until a process-default provider is installed; the crate
+# installs ring before building clients (client/mobile/ms_token), mirroring
+# the main package's own provider-install sites.
+rustls = { version = "~0.23", default-features = false, features = ["ring"] }
+
+# URL grammar: joining the redirect `Location` hops of short-link expansion
+# and building the exact request URLs the signatures cover. Already resolved
+# in the lock through the main package.
+url = "~2.5"
+
+# MD5 digests for websign (x-secsdk-web-signature), XBogus, XGorgon and the
+# mobile X-SS-STUB header. Same pin as the main package.
+md5 = "~0.7"
+
+# SM3 digests for ABogus (the reference hashes via Python gmssl's sm3).
+sm3 = "~0.4"
+
+# Standard Base64 (XBogus packs its UA digest). The sign algorithms' custom
+# alphabets stay hand-rolled inside the sign module.
+base64 = "~0.22"
+
+# Random draws: the msToken fallback string, ABogus's random prefix, the
+# fingerprint dimensions, the client UA pool pick, and the mobile device
+# identifiers (cdid/openudid).
+rand = "~0.9"
+
+# SHA-256 of the msToken manager's cookie-scope key. Already resolved in the
+# lock through the main package (`sha2 ~0.10`); this line only adds the
+# douyin-api->sha2 edge.
+sha2 = "~0.10"
+
+# `#[async_trait]` for the `PageBridge` hook (dyn-compatible async fetch),
+# the same pattern the main package uses for `PlatformAdapter`. Already in
+# the lock through the main package.
+async-trait = "~0.1"
+
+# Serialization of the normalized paged responses (lightweight types) and
+# JSON payload navigation (serde_json::Value). `serde_json` must open
+# `arbitrary_precision` exactly like the main package's pin — the 19-digit
+# aweme_id/collects_id literals above 2^53 must read exactly through
+# `as_i64` and never degrade to f64.
+serde = { version = "~1", features = ["derive"] }
+serde_json = { version = "~1", features = ["arbitrary_precision"] }
+
+# Async runtime primitives: tokio::time for the retry delays and the
+# bounded error-body reads, tokio::sync for the msToken manager's
+# cross-client caches, tokio::fs unused here but kept in the feature list to
+# match the main package's pin shape (features unify per crate anyway).
+tokio = { version = "~1.53", features = [
+    "fs",
+    "io-util",
+    "time",
+    "sync",
+    "macros",
+] }
+
+# Error enums (`LoginRequiredError`, `ApiClientError`, `SignError`).
+thiserror = "~2.0"
+
+# Structured logging. URLs go through the crate's `safe_log_url` (query
+# values dropped, only key names kept); cookies/tokens never reach a log
+# line.
+tracing = "~0.1"
+
+[dev-dependencies]
+# Test runtime: `#[tokio::test]` needs "rt" + "macros"; the loopback mock
+# HTTP servers (client/mobile/ms_token suites) need "net" + "io-util";
+# "time" drives the retry-delay assertions. Feature-unification keeps these
+# out of normal builds. Already in the lock through the main package.
+tokio = { version = "~1.53", features = [
+    "rt",
+    "rt-multi-thread",
+    "macros",
+    "net",
+    "io-util",
+    "time",
+] }
+
+# The mock-server tests build `no_proxy()` reqwest clients (loopback traffic
+# must never be rerouted through a machine proxy), and any client build
+# needs the process-default rustls provider installed first — same pin as
+# [dependencies] above, so this entry adds no crates.
+rustls = { version = "~0.23", default-features = false, features = ["ring"] }

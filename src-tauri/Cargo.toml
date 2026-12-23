@@ -1,3 +1,13 @@
+# T2 (douyin-api crate): the workspace this package roots. `crates/douyin-api`
+# is the Rust port of jiji262/douyin-downloader's douyin API surface (sign
+# engine + API client + mobile chain) as a standalone library — additive
+# wiring only; the app keeps consuming its own modules until T4 repoints it.
+# The root package is a member by definition; the lock at src-tauri/Cargo.lock
+# becomes the workspace lock (the crate resolves every dependency to a
+# version already locked here — zero new packages).
+[workspace]
+members = ["crates/douyin-api"]
+
 [package]
 name = "lumicatch"
 version = "1.6.0"

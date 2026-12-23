@@ -140,7 +140,7 @@ src-tauri/
 │       ├── Cargo.toml
 │       └── src/
 │           ├── lib.rs
-│           ├── client.rs       # DouyinApiClient：全部 24 端点方法
+│           ├── client.rs       # DouyinApiClient：全部 25 端点方法
 │           ├── error.rs        # LoginRequired / FailedPayload / RiskControl… 语义化错误
 │           ├── ms_token.rs     # MsTokenManager（真实 msToken + fallback）
 │           ├── mobile.rs       # App 设备注册 + story 详情 X-Gorgon 链
@@ -175,7 +175,7 @@ src-tauri/
 - **`mobile.rs`**：App 设备注册（`log.snssdk.com/service/2/device_register/`，X-Gorgon POST）+ story 详情（`story_25_filter` 兜底，对齐 `core/douyin_mobile.py` 与现有 `meta.rs` App 链 L882-1105 的既有移植）。
 - **`error.rs`**：`LoginRequired{status_code, status_msg, path}` / `FailedPayload{kind: rejected|bridge_error, status, detail, websign_rejected, uifid_missing}` / 传输错误——对齐参考的语义三分（登录态 / 确定性拒绝 / 暂时性失败），供应用层映射 `AdapterError`。
 
-### 4.3 端点清单表（24 方法）
+### 4.3 端点清单表（25 方法）
 
 gated = 参考实现经 `_request_json_gated`（Argus 门禁端点，桥白名单 14 路径）；plain = `_request_json` 直连签名。LumiCatch 现状对照列描述应用侧现有等价物。
 
@@ -205,10 +205,10 @@ gated = 参考实现经 `_request_json_gated`（Argus 门禁端点，桥白名�
 | 22 | `get_aweme_comments` | GET `/aweme/v1/web/comment/list/` | `aweme_id`+`cursor`+`count`+`item_type=0` 等 | cursor | `comments` | plain | ❌ 无 |
 | 23 | `get_aweme_comment_replies` | GET `/aweme/v1/web/comment/list/reply/` | `item_id`+`comment_id`+`cursor`+`count` | cursor | `comments` | plain | ❌ 无 |
 | 24 | `resolve_short_url` | GET（裸跟随 302，无签名） | 任意 v.douyin.com 短链 | — | 最终 URL（≥400 视为失败） | —（不签名） | ✅ 应用侧已有等价物（短链展开链），不重复移植 |
+| 25 | `get_user_info_via_page` | GET `/aweme/v1/web/user/profile/other/`（同 #11，经登录窗口页通道） | `sec_user_id` | — | `user` | plain（页通道变体：无 `PageBridge` 时返回 `None`） | 保留为 crate 方法：全量移植口径（T2 交叉审查裁决）——参考实现有意不并入 `get_user_info`（避免每分钟监控常开隐藏窗口），何时降级页通道由应用侧路由矩阵（D1–D5）决定 |
 
 **明确不在移植范围**（参考实现中的应用层/浏览器依赖能力，LumiCatch 由 Tauri WebView 桥或引擎等价物承担）：
 
-- `get_user_info_via_page`（`api_client.py` L1410，`get_user_info` 的页桥降级变体：直连被空 200 打回时由登录窗口取同一份资料；参考实现有意不并入 `get_user_info`——避免每分钟监控把隐藏窗口一直开着）——归入**桥能力**而非 crate 方法：crate 的 gated/plain 双通道 + `PageBridge` hook 已表达"同一端点的通道切换"语义，"直连失败后何时降级页面通道"是应用侧路由决策，由应用层桥路由矩阵（D1–D5）承担等价能力，不单列 crate 方法。
 - `save_user_homepage_screenshot` / `collect_user_post_ids_via_browser`（`api_client.py` L1914+/L2060+，Electron/Playwright 浏览器采集）——LumiCatch 的 `PageBridge`（T U.18a/U.19 隐藏窗口）与采集引擎已覆盖等价能力。
 - cookie_fetcher（浏览器登录取 cookie）——LumiCatch 用 Tauri WebView 登录流（`account/login.rs`）。
 - user_modes 下载策略、live 下载/ffmpeg/whisper 等 CLI 应用层——LumiCatch 引擎已有等价物（增量、判重、水印选择等，见 `meta.rs` 模块文档）。
