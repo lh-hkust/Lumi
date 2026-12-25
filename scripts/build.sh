@@ -60,6 +60,97 @@ run_pnpm() {
   fi
 }
 
+# --- Tauri npm/crate line parity --------------------------------------
+# Tauri aborts the build when the npm packages and the Rust crate disagree
+# on major.minor ("version mismatched Tauri packages"). A stale
+# node_modules/ left over from a crate bump produces exactly that, and the
+# error only surfaces mid-build. Detect it in preflight instead so
+# --install repairs it and a plain run fails fast with the exact command.
+major_minor() {
+  printf '%s' "$1" | awk -F. 'NF >= 2 { print $1 "." $2; next } { print $0 }'
+}
+
+tauri_parity_check() {
+  local lock="${ROOT_DIR}/src-tauri/Cargo.lock"
+  local api_pkg="${ROOT_DIR}/node_modules/@tauri-apps/api/package.json"
+  local cli_pkg="${ROOT_DIR}/node_modules/@tauri-apps/cli/package.json"
+  [ -f "$lock" ] && [ -f "$api_pkg" ] && [ -f "$cli_pkg" ] || return 0
+  local crate api cli
+  crate="$(awk '
+    $0 == "[[package]]" { in_tauri = 0 }
+    $0 == "name = \"tauri\"" { in_tauri = 1 }
+    in_tauri && /^version = / { gsub(/^version = |"/, ""); print; exit }
+  ' "$lock")"
+  [ -n "$crate" ] || return 0
+  api="$(node -p "require('./node_modules/@tauri-apps/api/package.json').version" 2>/dev/null || true)"
+  cli="$(node -p "require('./node_modules/@tauri-apps/cli/package.json').version" 2>/dev/null || true)"
+  if [ "$(major_minor "$crate")" != "$(major_minor "$api")" ] ||
+     [ "$(major_minor "$crate")" != "$(major_minor "$cli")" ]; then
+    echo "    Tauri version mismatch: crate ${crate}, @tauri-apps/api ${api}, @tauri-apps/cli ${cli}." >&2
+    echo "    node_modules/ is stale against pnpm-lock.yaml; the npm packages must share the crate's major.minor." >&2
+    return 1
+  fi
+  return 0
+}
+
+# --- build-environment bootstrap (MSVC / MinGW) ------------------------
+# rust-toolchain.toml pins the channel but not the host triple, and neither
+# linker environment is guaranteed when the script is launched from a bare
+# shell. Prepare the session in place so the build behaves the same on an
+# MSVC and on a MinGW host.
+add_mingw_to_path() {
+  local d
+  # rustup's rust-mingw component ships dlltool alongside the gnu toolchain.
+  for d in "${RUSTUP_HOME:-$HOME/.rustup}"/toolchains/*/lib/rustlib/x86_64-pc-windows-gnu/bin; do
+    if [ -f "$d/dlltool.exe" ]; then
+      export PATH="$d:$PATH"
+      echo "    [toolchain] added '$d' to PATH for dlltool"
+      return 0
+    fi
+  done
+  for d in /c/msys64/mingw64/bin /c/msys64/ucrt64/bin /c/msys64/clang64/bin \
+           /c/msys64/usr/bin /c/ProgramData/mingw64/mingw64/bin; do
+    if [ -f "$d/dlltool.exe" ]; then
+      case ":$PATH:" in
+        *":$d:"*) ;;
+        *) export PATH="$d:$PATH"; echo "    [toolchain] added '$d' to PATH for dlltool" ;;
+      esac
+      return 0
+    fi
+  done
+  return 1
+}
+
+import_vcvars() {
+  # Guarded so `set -e` never aborts on a missing link.exe.
+  if command -v link.exe >/dev/null 2>&1; then return 0; fi
+  local vswhere="" install vcvars dump k v
+  for p in "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" \
+           "/c/Program Files/Microsoft Visual Studio/Installer/vswhere.exe"; do
+    if [ -f "$p" ]; then vswhere="$p"; break; fi
+  done
+  [ -n "$vswhere" ] || return 1
+  install="$("$vswhere" -latest -products '*' \
+      -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 \
+      -property installationPath 2>/dev/null | head -n1)"
+  [ -n "$install" ] || install="$("$vswhere" -latest -property installationPath 2>/dev/null | head -n1)"
+  [ -n "$install" ] || return 1
+  vcvars="$(cygpath -u "$install" 2>/dev/null || printf '%s' "$install")/VC/Auxiliary/Build/vcvars64.bat"
+  [ -f "$vcvars" ] || return 1
+  dump="$(cmd //c "\"$(cygpath -w "$vcvars" 2>/dev/null || printf '%s' "$vcvars")\" >nul 2>&1 && set" 2>/dev/null || true)"
+  [ -n "$dump" ] || return 1
+  while IFS='=' read -r k v; do
+    case "$k" in
+      PATH)
+        export PATH="$(cygpath -p "$v" 2>/dev/null || printf '%s' "$v")" ;;
+      INCLUDE|LIB|LIBPATH|VSINSTALLDIR|VCINSTALLDIR|UCRTVersion|WindowsSdkDir|WindowsSDKVersion|VCToolsInstallDir|VCToolsVersion)
+        export "$k=$v" ;;
+    esac
+  done <<< "$dump"
+  if command -v link.exe >/dev/null 2>&1; then return 0; fi
+  return 1
+}
+
 echo "==> [build] preflight"
 
 # cargo — always required
@@ -97,6 +188,14 @@ elif [ ! -x "${ROOT_DIR}/node_modules/.bin/tauri" ]; then
   NEED_INSTALL=true
 fi
 
+# Tauri npm/crate parity — a stale node_modules/ (an older @tauri-apps/api
+# left behind by a crate bump) passes the existence check above but fails
+# the build with the version-mismatch overlay, so treat it as a missing
+# install and let --install run pnpm install.
+if ! tauri_parity_check; then
+  NEED_INSTALL=true
+fi
+
 # Rust toolchain 1.98.0 (only checked when rustup is present)
 NEED_TOOLCHAIN=false
 if command -v rustup >/dev/null 2>&1; then
@@ -116,23 +215,23 @@ if command -v rustc >/dev/null 2>&1; then
   if printf '%s' "$HOST_TRIPLE" | grep -qi "windows-gnu"; then
     # MinGW host — requires dlltool from MinGW binutils
     if ! command -v dlltool >/dev/null 2>&1; then
-      echo "    WARNING: dlltool not found on PATH. MinGW (gnu) builds need it." >&2
-      echo "    If the build fails with 'dlltool not found', either:" >&2
-      echo "      (1) Add MinGW bin/ to PATH" >&2
-      echo "      (2) Switch to MSVC: 'rustup default 1.98.0-x86_64-pc-windows-msvc'" >&2
-      echo "    Or run this script with --install to auto-switch to MSVC." >&2
-      NEED_MSWITCH=true
+      if add_mingw_to_path; then
+        echo "    [toolchain] dlltool resolved from the MinGW bin dir above."
+      else
+        echo "    WARNING: dlltool not found on PATH. MinGW (gnu) builds need it." >&2
+        echo "    If the build fails with 'dlltool not found', either:" >&2
+        echo "      (1) Add MinGW bin/ to PATH" >&2
+        echo "      (2) Switch to MSVC: 'rustup default 1.98.0-x86_64-pc-windows-msvc'" >&2
+        echo "    Or run this script with --install to auto-switch to MSVC." >&2
+        NEED_MSWITCH=true
+      fi
     fi
   elif printf '%s' "$HOST_TRIPLE" | grep -qi "windows-msvc"; then
     # MSVC host — verify the MSVC linker or VS Build Tools are reachable
     if ! command -v link.exe >/dev/null 2>&1 && ! command -v cl.exe >/dev/null 2>&1; then
-      VSWHERE=""
-      for p in \
-        "/c/Program Files (x86)/Microsoft Visual Studio/Installer/vswhere.exe" \
-        "/c/Program Files/Microsoft Visual Studio/Installer/vswhere.exe"; do
-        if [ -f "$p" ]; then VSWHERE="$p"; break; fi
-      done
-      if [ -z "$VSWHERE" ] || ! "$VSWHERE" -latest -property installationPath >/dev/null 2>&1; then
+      if import_vcvars; then
+        echo "    [toolchain] imported vcvars64 (PATH/INCLUDE/LIB) for the MSVC linker."
+      else
         echo "    WARNING: MSVC host detected but Visual Studio Build Tools not found on PATH." >&2
         echo "    If the build fails, install VS Build Tools (C++ workload) or run" >&2
         echo "    'vcvarsall.bat x64' to set up the MSVC environment." >&2
@@ -156,6 +255,13 @@ if [ "$NEED_INSTALL" = true ] || [ "$NEED_TOOLCHAIN" = true ] || [ "$NEED_MSWITC
     # Re-check tauri CLI after install
     if [ ! -x "${ROOT_DIR}/node_modules/.bin/tauri" ]; then
       echo "    tauri CLI still not found after pnpm install. Check @tauri-apps/cli in devDependencies." >&2
+      exit 1
+    fi
+    # Re-check parity after install; a mismatch here means the manifest and
+    # the crate really disagree (not just a stale node_modules).
+    if ! tauri_parity_check; then
+      echo "    Tauri npm/crate versions still disagree after pnpm install." >&2
+      echo "    Align package.json + pnpm-lock.yaml with the crate, then re-run." >&2
       exit 1
     fi
     if [ "$NEED_MSWITCH" = true ]; then

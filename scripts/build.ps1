@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
 LumiCatch production build: pnpm tauri build.
@@ -67,6 +67,106 @@ function Invoke-Pnpm {
     }
 }
 
+# --- Tauri npm/crate line parity --------------------------------------
+# Tauri aborts the build when the npm packages and the Rust crate disagree
+# on major.minor ("version mismatched Tauri packages"). A stale
+# node_modules/ left over from a crate bump produces exactly that, and the
+# error only surfaces mid-build. Detect it in preflight instead so
+# -Install repairs it and a plain run fails fast with the exact command.
+function Get-MajorMinor {
+    param([string]$Version)
+    if ([string]::IsNullOrWhiteSpace($Version)) { return '' }
+    $parts = $Version.Split('.')
+    if ($parts.Length -lt 2) { return $Version }
+    return "$($parts[0]).$($parts[1])"
+}
+
+function Get-TauriParity {
+    param([string]$Root)
+    $lock = Join-Path $Root 'src-tauri\Cargo.lock'
+    $apiPkg = Join-Path $Root 'node_modules\@tauri-apps\api\package.json'
+    $cliPkg = Join-Path $Root 'node_modules\@tauri-apps\cli\package.json'
+    if (-not (Test-Path $lock) -or -not (Test-Path $apiPkg) -or -not (Test-Path $cliPkg)) {
+        return $null
+    }
+    $raw = Get-Content $lock -Raw
+    $crate = ''
+    if ($raw -match '(?ms)^\[\[package\]\]\s*\r?\nname = "tauri"\r?\nversion = "([^"]+)"') {
+        $crate = $Matches[1]
+    }
+    if ([string]::IsNullOrWhiteSpace($crate)) { return $null }
+    $api = (Get-Content $apiPkg -Raw | ConvertFrom-Json).version
+    $cli = (Get-Content $cliPkg -Raw | ConvertFrom-Json).version
+    return [pscustomobject]@{ Crate = $crate; Api = $api; Cli = $cli }
+}
+
+# --- build-environment bootstrap (MSVC / MinGW) ------------------------
+# rust-toolchain.toml pins the channel but not the host triple, and neither
+# linker environment is guaranteed when the script is launched from a bare
+# shell. Prepare the session in place so the build behaves the same on an
+# MSVC and on a MinGW host:
+#   * MSVC host: import vcvars64.bat (PATH/INCLUDE/LIB) when link.exe is
+#     missing, so Visual Studio need not be opened first.
+#   * MinGW host: put a dlltool-bearing bin dir on PATH — rustup's
+#     rust-mingw component first, then common system MinGW installs.
+function Import-VcVars {
+    param([string]$Arch = '64')
+    if (Get-Command link.exe -ErrorAction SilentlyContinue) { return $true }
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (-not (Test-Path $vswhere)) {
+        $vswhere = "${env:ProgramFiles}\Microsoft Visual Studio\Installer\vswhere.exe"
+    }
+    if (-not (Test-Path $vswhere)) { return $false }
+    $install = (& $vswhere -latest -products * `
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+        -property installationPath 2>$null) | Select-Object -First 1
+    if (-not $install) {
+        $install = (& $vswhere -latest -property installationPath 2>$null) | Select-Object -First 1
+    }
+    if (-not $install) { return $false }
+    $vcvars = Join-Path $install "VC\Auxiliary\Build\vcvars$Arch.bat"
+    if (-not (Test-Path $vcvars)) { return $false }
+    $dump = & cmd.exe /c "`"$vcvars`" >nul 2>&1 && set"
+    if (-not $dump) { return $false }
+    foreach ($line in $dump) {
+        if ($line -match '^([A-Za-z_][A-Za-z0-9_]*)=(.*)$') {
+            $name = $Matches[1]
+            $value = $Matches[2]
+            if ($name -in @('PROMPT', 'CMDCMDLINE', 'COMSPEC', 'CMDEXTVERSION', 'ERRORLEVEL')) { continue }
+            Set-Item -Path "Env:$name" -Value $value
+        }
+    }
+    return [bool](Get-Command link.exe -ErrorAction SilentlyContinue)
+}
+
+function Add-MinGWToPath {
+    $candidates = @()
+    $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE '.rustup' }
+    $toolchains = Join-Path $rustupHome 'toolchains'
+    if (Test-Path $toolchains) {
+        $candidates += Get-ChildItem -Path $toolchains -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName 'lib\rustlib\x86_64-pc-windows-gnu\bin' }
+    }
+    $candidates += @(
+        'C:\msys64\mingw64\bin',
+        'C:\msys64\ucrt64\bin',
+        'C:\msys64\clang64\bin',
+        'C:\msys64\usr\bin',
+        'C:\ProgramData\mingw64\mingw64\bin',
+        'C:\ProgramData\chocolatey\bin'
+    )
+    foreach ($dir in $candidates) {
+        if (Test-Path (Join-Path $dir 'dlltool.exe')) {
+            if ($env:PATH -notlike "*$dir*") {
+                $env:PATH = "$dir;$env:PATH"
+                Write-Host "    [toolchain] added '$dir' to PATH for dlltool"
+            }
+            return $true
+        }
+    }
+    return $false
+}
+
 Write-Host "==> [build] preflight"
 
 # cargo — always required
@@ -104,6 +204,22 @@ if (-not (Test-Path (Join-Path $RootDir 'node_modules'))) {
     $NeedInstall = $true
 }
 
+# Tauri npm/crate parity — a stale node_modules/ (an older @tauri-apps/api
+# left behind by a crate bump) passes the existence check above but fails
+# the build with the version-mismatch overlay, so treat it as a missing
+# install and let -Install run pnpm install.
+$Parity = Get-TauriParity -Root $RootDir
+if ($null -ne $Parity) {
+    $crateLine = Get-MajorMinor $Parity.Crate
+    $apiLine = Get-MajorMinor $Parity.Api
+    $cliLine = Get-MajorMinor $Parity.Cli
+    if ($crateLine -ne $apiLine -or $crateLine -ne $cliLine) {
+        Write-Host "    Tauri version mismatch: crate $($Parity.Crate), @tauri-apps/api $($Parity.Api), @tauri-apps/cli $($Parity.Cli)."
+        Write-Host "    node_modules/ is stale against pnpm-lock.yaml; the npm packages must share the crate's major.minor."
+        $NeedInstall = $true
+    }
+}
+
 # Rust toolchain 1.98.0 (only checked when rustup is present)
 $NeedToolchain = $false
 if (Get-Command rustup -ErrorAction SilentlyContinue) {
@@ -129,22 +245,24 @@ if (Get-Command rustc -ErrorAction SilentlyContinue) {
     if ($HostTriple -match 'windows-gnu') {
         # MinGW host — requires dlltool from MinGW binutils
         if (-not (Get-Command dlltool -ErrorAction SilentlyContinue)) {
-            Write-Host "    WARNING: dlltool not found on PATH. MinGW (gnu) builds need it."
-            Write-Host "    If the build fails with 'dlltool not found', either:"
-            Write-Host "      (1) Add MinGW bin/ to PATH"
-            Write-Host "      (2) Switch to MSVC: 'rustup default 1.98.0-x86_64-pc-windows-msvc'"
-            Write-Host "    Or run this script with -Install to auto-switch to MSVC."
-            $NeedMSwitch = $true
+            if (Add-MinGWToPath) {
+                Write-Host "    [toolchain] dlltool resolved from the MinGW bin dir above."
+            } else {
+                Write-Host "    WARNING: dlltool not found on PATH. MinGW (gnu) builds need it."
+                Write-Host "    If the build fails with 'dlltool not found', either:"
+                Write-Host "      (1) Add MinGW bin/ to PATH"
+                Write-Host "      (2) Switch to MSVC: 'rustup default 1.98.0-x86_64-pc-windows-msvc'"
+                Write-Host "    Or run this script with -Install to auto-switch to MSVC."
+                $NeedMSwitch = $true
+            }
         }
     } elseif ($HostTriple -match 'windows-msvc') {
         # MSVC host — verify the MSVC linker or VS Build Tools are reachable
         if (-not (Get-Command link.exe -ErrorAction SilentlyContinue) -and
             -not (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
-            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-            if (-not (Test-Path $vswhere)) {
-                $vswhere = "${env:ProgramFiles}\Microsoft Visual Studio\Installer\vswhere.exe"
-            }
-            if (-not (Test-Path $vswhere) -or -not (& $vswhere -latest -property installationPath 2>$null)) {
+            if (Import-VcVars) {
+                Write-Host "    [toolchain] imported vcvars64 (PATH/INCLUDE/LIB) for the MSVC linker."
+            } else {
                 Write-Host "    WARNING: MSVC host detected but Visual Studio Build Tools not found on PATH."
                 Write-Host "    If the build fails, install VS Build Tools (C++ workload) or run"
                 Write-Host "    'vcvarsall.bat x64' to set up the MSVC environment."
@@ -169,6 +287,17 @@ if ($NeedInstall -or $NeedToolchain -or $NeedMSwitch) {
         # Re-check tauri CLI after install
         if (-not (Test-Path (Join-Path $RootDir 'node_modules\.bin\tauri.CMD'))) {
             Write-Host "    tauri CLI still not found after pnpm install. Check @tauri-apps/cli in devDependencies."
+            exit 1
+        }
+        # Re-check parity after install; a mismatch here means the manifest
+        # and the crate really disagree (not just a stale node_modules).
+        $Parity = Get-TauriParity -Root $RootDir
+        if ($null -ne $Parity -and
+            ((Get-MajorMinor $Parity.Crate) -ne (Get-MajorMinor $Parity.Api) -or
+             (Get-MajorMinor $Parity.Crate) -ne (Get-MajorMinor $Parity.Cli))) {
+            Write-Host "    Tauri npm/crate versions still disagree after pnpm install:"
+            Write-Host "      crate $($Parity.Crate), @tauri-apps/api $($Parity.Api), @tauri-apps/cli $($Parity.Cli)."
+            Write-Host "    Align package.json + pnpm-lock.yaml with the crate, then re-run."
             exit 1
         }
         if ($NeedMSwitch) {

@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
 LumiCatch dev launcher: tauri dev (Vite HMR + Rust rebuild).
